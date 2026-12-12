@@ -301,19 +301,12 @@ func AnalyzeAll(ctx context.Context, dirs []string) []Analysis {
 		return results
 	}
 
-	limit := runtime.NumCPU()
-	if limit < 2 {
-		limit = 2
-	}
-	if limit > 8 {
-		limit = 8
-	}
+	limit := min(max(runtime.NumCPU(), 2), 8)
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(limit)
 
 	for i, dir := range dirs {
-		i, dir := i, dir
 		g.Go(func() error {
 			if gctx.Err() != nil {
 				return nil

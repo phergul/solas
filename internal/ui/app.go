@@ -12,6 +12,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gio"
 	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/steam"
@@ -35,6 +36,17 @@ type GameEntry struct {
 // ScanFunc loads read-only Steam games and binary analyses for the UI to present.
 type ScanFunc func(ctx context.Context) ([]GameEntry, error)
 
+// Actions injects domain operations so internal/ui remains presentation-only.
+type Actions struct {
+	Scan        ScanFunc
+	LoadConfig  func(appID string) (config.GameConfig, bool, error)
+	SaveConfig  func(cfg config.GameConfig) error
+	ResetConfig func(appID string) error
+	PlayGame    func(appID string) error
+	HookCommand func() string
+	AutoHook    func(entry GameEntry) (steam.HookResult, error)
+}
+
 type scanResultMsg struct {
 	gen     uint64
 	entries []GameEntry
@@ -43,13 +55,14 @@ type scanResultMsg struct {
 
 // App owns the GTK4 / Libadwaita application shell and retains signal handler closures.
 type App struct {
-	adwApp      *adw.Application
-	window      *adw.ApplicationWindow
-	splitView   *adw.NavigationSplitView
-	cssProvider *gtk.CssProvider
-	hostInfo    host.Info
-	scanFn      ScanFunc
-	smokeExit   bool
+	adwApp       *adw.Application
+	window       *adw.ApplicationWindow
+	toastOverlay *adw.ToastOverlay
+	splitView    *adw.NavigationSplitView
+	cssProvider  *gtk.CssProvider
+	hostInfo     host.Info
+	actions      Actions
+	smokeExit    bool
 
 	sidebar *Sidebar
 	detail  *Detail
@@ -66,7 +79,7 @@ type App struct {
 }
 
 // Run initializes and runs the Solas GTK4/Libadwaita GUI.
-func Run(info host.Info, scanFn ScanFunc) int {
+func Run(info host.Info, actions Actions) int {
 	smokeExit := os.Getenv("SOLAS_SMOKE_EXIT") == "1"
 
 	flags := gio.GApplicationFlagsNoneValue
@@ -77,7 +90,7 @@ func Run(info host.Info, scanFn ScanFunc) int {
 	app := &App{
 		adwApp:    adw.NewApplication(AppID, flags),
 		hostInfo:  info,
-		scanFn:    scanFn,
+		actions:   actions,
 		smokeExit: smokeExit,
 	}
 
@@ -112,11 +125,20 @@ func (a *App) activate() {
 	}
 
 	a.window = adw.ApplicationWindowNewFromInternalPtr(winObj.GoPointer())
+	if toastObj := builder.GetObject("toast_overlay"); toastObj != nil {
+		a.toastOverlay = adw.ToastOverlayNewFromInternalPtr(toastObj.GoPointer())
+	}
 	if splitObj := builder.GetObject("split_view"); splitObj != nil {
 		a.splitView = adw.NavigationSplitViewNewFromInternalPtr(splitObj.GoPointer())
 	}
 
-	a.detail = newDetail(builder)
+	detailActions := a.actions
+	if a.smokeExit {
+		// Smoke mode must not read or mutate user config/Steam files.
+		detailActions = smokeActions()
+	}
+
+	a.detail = newDetail(builder, a.window, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated)
 	a.sidebar = newSidebar(builder, a.handleGameSelected, a.startScan)
 
 	a.onScanApplied = func(_ uintptr) bool {
@@ -128,6 +150,13 @@ func (a *App) activate() {
 	a.window.Present()
 
 	if a.smokeExit {
+		entry := syntheticSmokeEntry()
+		if a.sidebar != nil {
+			a.sidebar.SetEntries([]GameEntry{entry}, nil)
+		}
+		if a.detail != nil {
+			a.detail.ShowGame(entry)
+		}
 		a.onSmokeExit = func(_ uintptr) bool {
 			a.adwApp.Quit()
 			return glib.SOURCE_REMOVE
@@ -137,6 +166,32 @@ func (a *App) activate() {
 	}
 
 	a.startScan()
+}
+
+func (a *App) showToast(message string) {
+	if a.toastOverlay == nil || message == "" {
+		return
+	}
+	toast := adw.NewToast(message)
+	a.toastOverlay.AddToast(toast)
+}
+
+func (a *App) handleEntryUpdated(updated GameEntry) {
+	if a.sidebar == nil {
+		return
+	}
+	for i := range a.sidebar.allEntries {
+		if a.sidebar.allEntries[i].Game.AppID == updated.Game.AppID {
+			a.sidebar.allEntries[i] = updated
+			break
+		}
+	}
+	for i := range a.sidebar.filtered {
+		if a.sidebar.filtered[i].Game.AppID == updated.Game.AppID {
+			a.sidebar.filtered[i] = updated
+			break
+		}
+	}
 }
 
 func (a *App) handleGameSelected(entry GameEntry) {
@@ -149,7 +204,7 @@ func (a *App) handleGameSelected(entry GameEntry) {
 }
 
 func (a *App) startScan() {
-	if a.scanFn == nil {
+	if a.actions.Scan == nil {
 		if a.sidebar != nil {
 			a.sidebar.SetEntries(nil, nil)
 		}
@@ -174,7 +229,7 @@ func (a *App) startScan() {
 	}
 
 	go func() {
-		entries, err := a.scanFn(ctx)
+		entries, err := a.actions.Scan(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -230,4 +285,48 @@ func (a *App) loadCSS() {
 		a.cssProvider,
 		uint32(gtk.STYLE_PROVIDER_PRIORITY_APPLICATION),
 	)
+}
+
+func syntheticSmokeEntry() GameEntry {
+	return GameEntry{
+		Game: steam.Game{
+			AppID:         "1091500",
+			Name:          "Cyberpunk 2077 (Smoke)",
+			InstallDir:    "/tmp/solas-smoke/Cyberpunk 2077",
+			PrefixPath:    "/tmp/solas-smoke/compatdata/1091500/pfx",
+			ProtonVersion: "9.0-4",
+			LaunchOptions: "solas run -- %command%",
+		},
+		Analysis: inspect.Analysis{
+			InstallDir:    "/tmp/solas-smoke/Cyberpunk 2077",
+			PrimaryExe:    "/tmp/solas-smoke/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe",
+			PrimaryRelExe: "bin/x64/Cyberpunk2077.exe",
+			TargetDir:     "/tmp/solas-smoke/Cyberpunk 2077/bin/x64",
+			Arch:          inspect.ArchX64,
+			GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX12},
+			Engine:        inspect.EngineRED,
+			Upscalers:     []inspect.Upscaler{inspect.UpscalerDLSS, inspect.UpscalerFSR31},
+			AntiCheat:     []inspect.AntiCheat{inspect.AntiCheatEAC},
+		},
+	}
+}
+
+func smokeActions() Actions {
+	return Actions{
+		LoadConfig: func(appID string) (config.GameConfig, bool, error) {
+			cfg := config.DefaultGameConfig(appID)
+			cfg.HDRMode = config.HDRWayland
+			cfg.NTSync = true
+			cfg.Mods.OptiScaler = true
+			cfg.Mods.RenoDX = true
+			return cfg, true, nil
+		},
+		SaveConfig:  func(config.GameConfig) error { return nil },
+		ResetConfig: func(string) error { return nil },
+		PlayGame:    func(string) error { return nil },
+		HookCommand: func() string { return "solas run -- %command%" },
+		AutoHook: func(entry GameEntry) (steam.HookResult, error) {
+			return steam.HookResult{Changed: false, NewOptions: "solas run -- %command%"}, nil
+		},
+	}
 }

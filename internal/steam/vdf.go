@@ -65,7 +65,7 @@ func ParseLibraryFoldersReader(r io.Reader) ([]string, error) {
 		var libPath string
 
 		switch v := raw.(type) {
-		case map[string]interface{}:
+		case map[string]any:
 			// Modern format: "0" { "path" "/path/to/library" ... }
 			libPath = lookupStringCI(v, "path")
 		case string:
@@ -134,10 +134,10 @@ func ParseAppManifestReader(r io.Reader) (AppManifest, error) {
 	return manifest, nil
 }
 
-func lookupMapCI(m map[string]interface{}, key string) (map[string]interface{}, bool) {
+func lookupMapCI(m map[string]any, key string) (map[string]any, bool) {
 	for k, v := range m {
 		if strings.EqualFold(k, key) {
-			if sub, ok := v.(map[string]interface{}); ok {
+			if sub, ok := v.(map[string]any); ok {
 				return sub, true
 			}
 		}
@@ -145,7 +145,7 @@ func lookupMapCI(m map[string]interface{}, key string) (map[string]interface{}, 
 	return nil, false
 }
 
-func lookupStringCI(m map[string]interface{}, key string) string {
+func lookupStringCI(m map[string]any, key string) string {
 	for k, v := range m {
 		if strings.EqualFold(k, key) {
 			if s, ok := v.(string); ok {

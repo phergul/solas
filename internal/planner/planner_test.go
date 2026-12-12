@@ -1,0 +1,367 @@
+package planner
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/inspect"
+)
+
+func TestBuildDLLChainingMatrix(t *testing.T) {
+	dx12x64 := inspect.Analysis{
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+	}
+	dx9x86 := inspect.Analysis{
+		Arch:         inspect.ArchX86,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX9},
+	}
+	glx64 := inspect.Analysis{
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIOpenGL},
+	}
+
+	tests := []struct {
+		name           string
+		mods           config.ModsConfig
+		analysis       inspect.Analysis
+		wantPrimary    string
+		wantPrimaryPrv string
+		wantChained    []string
+		wantOverrides  string
+		wantINIFiles   []string
+	}{
+		{
+			name:        "no mods",
+			mods:        config.ModsConfig{},
+			analysis:    dx12x64,
+			wantPrimary: "",
+		},
+		{
+			name:           "reshade only DX12",
+			mods:           config.ModsConfig{ReShade: true},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "ReShade",
+			wantChained:    []string{"d3dcompiler_47.dll"},
+			wantOverrides:  "dxgi=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"ReShade.ini"},
+		},
+		{
+			name:           "renodx DX12",
+			mods:           config.ModsConfig{RenoDX: true},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "ReShade Addon",
+			wantChained:    []string{"d3dcompiler_47.dll", "renodx-*.addon64"},
+			wantOverrides:  "dxgi=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"ReShade.ini"},
+		},
+		{
+			name:           "optiscaler only DX12",
+			mods:           config.ModsConfig{OptiScaler: true},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "OptiScaler",
+			wantChained:    nil,
+			wantOverrides:  "dxgi=n,b",
+			wantINIFiles:   []string{"OptiScaler.ini"},
+		},
+		{
+			name:           "optiscaler only alt proxy winmm",
+			mods:           config.ModsConfig{OptiScaler: true, AltProxyFallback: true},
+			analysis:       dx12x64,
+			wantPrimary:    "winmm.dll",
+			wantPrimaryPrv: "OptiScaler",
+			wantChained:    nil,
+			wantOverrides:  "winmm=n,b",
+			wantINIFiles:   []string{"OptiScaler.ini"},
+		},
+		{
+			name:           "optiscaler + reshade standard chain",
+			mods:           config.ModsConfig{OptiScaler: true, ReShade: true},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "OptiScaler",
+			wantChained:    []string{"ReShade64.dll", "d3dcompiler_47.dll"},
+			wantOverrides:  "dxgi=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"OptiScaler.ini", "ReShade.ini"},
+		},
+		{
+			name:           "optiscaler + renodx standard chain",
+			mods:           config.ModsConfig{OptiScaler: true, RenoDX: true, RenoDXAddon: "renodx-cp2077.addon64"},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "OptiScaler",
+			wantChained:    []string{"ReShade64.dll", "d3dcompiler_47.dll", "renodx-cp2077.addon64"},
+			wantOverrides:  "dxgi=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"OptiScaler.ini", "ReShade.ini"},
+		},
+		{
+			name:           "alt proxy fallback + reshade + renodx",
+			mods:           config.ModsConfig{OptiScaler: true, ReShade: true, RenoDX: true, AltProxyFallback: true},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "ReShade Addon",
+			wantChained:    []string{"winmm.dll", "d3dcompiler_47.dll", "renodx-*.addon64"},
+			wantOverrides:  "dxgi=n,b;winmm=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"OptiScaler.ini", "ReShade.ini"},
+		},
+		{
+			name:           "DX9 x86 reshade + optiscaler",
+			mods:           config.ModsConfig{OptiScaler: true, ReShade: true},
+			analysis:       dx9x86,
+			wantPrimary:    "d3d9.dll",
+			wantPrimaryPrv: "OptiScaler",
+			wantChained:    []string{"ReShade32.dll", "d3dcompiler_47.dll"},
+			wantOverrides:  "d3d9=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"OptiScaler.ini", "ReShade.ini"},
+		},
+		{
+			name:           "OpenGL reshade",
+			mods:           config.ModsConfig{ReShade: true},
+			analysis:       glx64,
+			wantPrimary:    "opengl32.dll",
+			wantPrimaryPrv: "ReShade",
+			wantChained:    []string{"d3dcompiler_47.dll"},
+			wantOverrides:  "opengl32=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"ReShade.ini"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.DefaultGameConfig("1091500")
+			cfg.Mods = tc.mods
+			plan := Build(cfg, tc.analysis)
+
+			if plan.PrimaryProxy.Filename != tc.wantPrimary {
+				t.Errorf("PrimaryProxy.Filename = %q, want %q", plan.PrimaryProxy.Filename, tc.wantPrimary)
+			}
+			if tc.wantPrimaryPrv != "" && plan.PrimaryProxy.Provider != tc.wantPrimaryPrv {
+				t.Errorf("PrimaryProxy.Provider = %q, want %q", plan.PrimaryProxy.Provider, tc.wantPrimaryPrv)
+			}
+
+			var gotChained []string
+			for _, f := range plan.ChainedFiles {
+				gotChained = append(gotChained, f.Filename)
+			}
+			if !reflect.DeepEqual(gotChained, tc.wantChained) {
+				t.Errorf("ChainedFiles = %v, want %v", gotChained, tc.wantChained)
+			}
+
+			if plan.WineDLLOverrides != tc.wantOverrides {
+				t.Errorf("WineDLLOverrides = %q, want %q", plan.WineDLLOverrides, tc.wantOverrides)
+			}
+			if tc.wantOverrides != "" && plan.Env["WINEDLLOVERRIDES"] != tc.wantOverrides {
+				t.Errorf("Env[WINEDLLOVERRIDES] = %q, want %q", plan.Env["WINEDLLOVERRIDES"], tc.wantOverrides)
+			}
+
+			var gotINI []string
+			for _, e := range plan.INIEdits {
+				gotINI = append(gotINI, e.File)
+			}
+			if !reflect.DeepEqual(gotINI, tc.wantINIFiles) {
+				t.Errorf("INIEdits = %v, want %v", gotINI, tc.wantINIFiles)
+			}
+		})
+	}
+}
+
+func TestResolvePrimaryProxyAPIPriority(t *testing.T) {
+	tests := []struct {
+		name string
+		apis []inspect.GraphicsAPI
+		want string
+	}{
+		{"DX12 beats DX9 and OpenGL", []inspect.GraphicsAPI{inspect.APIOpenGL, inspect.APIDX9, inspect.APIDX12}, "dxgi.dll"},
+		{"DX11 beats DX9 and OpenGL", []inspect.GraphicsAPI{inspect.APIOpenGL, inspect.APIDX9, inspect.APIDX11}, "dxgi.dll"},
+		{"DX10 uses dxgi", []inspect.GraphicsAPI{inspect.APIDX10, inspect.APIDX9}, "dxgi.dll"},
+		{"DX9 beats OpenGL", []inspect.GraphicsAPI{inspect.APIOpenGL, inspect.APIDX9}, "d3d9.dll"},
+		{"OpenGL only", []inspect.GraphicsAPI{inspect.APIOpenGL}, "opengl32.dll"},
+		{"Vulkan defaults to dxgi", []inspect.GraphicsAPI{inspect.APIVulkan}, "dxgi.dll"},
+		{"Empty defaults to dxgi", nil, "dxgi.dll"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolvePrimaryProxy(config.DefaultGameConfig("1"), inspect.Analysis{GraphicsAPIs: tc.apis})
+			if got != tc.want {
+				t.Errorf("ResolvePrimaryProxy(%v) = %q, want %q", tc.apis, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildHDRRuntimeEnvAndWrapperOrder(t *testing.T) {
+	tests := []struct {
+		name         string
+		cfg          config.GameConfig
+		wantEnv      map[string]string
+		wantWrappers []string
+	}{
+		{
+			name: "Wayland HDR + NTSync + FSR4 + LSFG",
+			cfg: config.GameConfig{
+				AppID:       "1",
+				HDRMode:     config.HDRWayland,
+				NTSync:      true,
+				FSR4Upgrade: true,
+				LSFGVK:      true,
+			},
+			wantEnv: map[string]string{
+				"PROTON_ENABLE_WAYLAND": "1",
+				"PROTON_ENABLE_HDR":     "1",
+				"DXVK_HDR":              "1",
+				"PROTON_USE_NTSYNC":     "1",
+				"PROTON_FSR4_UPGRADE":   "1",
+				"ENABLE_LSFG":           "1",
+			},
+		},
+		{
+			name: "Gamescope HDR + VRR + GameMode + MangoHud ordering",
+			cfg: config.GameConfig{
+				AppID:   "2",
+				HDRMode: config.HDRGamescope,
+				Gamescope: config.GamescopeConfig{
+					Width:       2560,
+					Height:      1440,
+					RefreshRate: 144,
+					VRR:         true,
+				},
+				GameMode: true,
+				MangoHud: true,
+			},
+			wantEnv: map[string]string{
+				"DXVK_HDR": "1",
+			},
+			wantWrappers: []string{
+				"gamescope", "-W", "2560", "-H", "1440", "-r", "144", "-f", "--hdr-enabled", "--adaptive-sync", "--",
+				"gamemoderun",
+				"mangohud",
+			},
+		},
+		{
+			name: "Standalone SDR Gamescope + MangoHud",
+			cfg: config.GameConfig{
+				AppID:   "3",
+				HDRMode: config.HDROff,
+				Gamescope: config.GamescopeConfig{
+					Enabled: true,
+					Width:   1920,
+					Height:  1080,
+				},
+				MangoHud: true,
+			},
+			wantEnv: nil,
+			wantWrappers: []string{
+				"gamescope", "-W", "1920", "-H", "1080", "-f", "--",
+				"mangohud",
+			},
+		},
+		{
+			name: "Wayland driver without HDR",
+			cfg: config.GameConfig{
+				AppID:         "4",
+				WaylandDriver: true,
+			},
+			wantEnv: map[string]string{
+				"PROTON_ENABLE_WAYLAND": "1",
+			},
+		},
+		{
+			name: "ExtraEnv merges WINEDLLOVERRIDES",
+			cfg: config.GameConfig{
+				AppID: "5",
+				Mods:  config.ModsConfig{ReShade: true},
+				ExtraEnv: map[string]string{
+					"WINEDLLOVERRIDES": "nvapi64=n;dxgi=n,b",
+					"PROTON_LOG":       "1",
+				},
+			},
+			wantEnv: map[string]string{
+				"WINEDLLOVERRIDES": "dxgi=n,b;d3dcompiler_47=n;nvapi64=n",
+				"PROTON_LOG":       "1",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := Build(tc.cfg, inspect.Analysis{GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12}})
+			if !reflect.DeepEqual(plan.Env, tc.wantEnv) {
+				t.Errorf("Env =\n  %v\nwant:\n  %v", plan.Env, tc.wantEnv)
+			}
+			if !reflect.DeepEqual(plan.Wrappers, tc.wantWrappers) {
+				t.Errorf("Wrappers = %v, want %v", plan.Wrappers, tc.wantWrappers)
+			}
+		})
+	}
+}
+
+func TestBuildWarnings(t *testing.T) {
+	eacAnalysis := inspect.Analysis{
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+		AntiCheat:    []inspect.AntiCheat{inspect.AntiCheatEAC, inspect.AntiCheatBattlEye},
+	}
+
+	// No DLL mods -> no anti-cheat DLL injection warning.
+	safeCfg := config.DefaultGameConfig("100")
+	safeCfg.HDRMode = config.HDRWayland
+	safePlan := Build(safeCfg, eacAnalysis)
+	if safePlan.HasWarningCode("anti_cheat_dll_injection") {
+		t.Errorf("unexpected anti-cheat DLL injection warning when no mods are enabled")
+	}
+
+	// Enabling a DLL mod triggers Danger anti-cheat warning.
+	modCfg := config.DefaultGameConfig("100")
+	modCfg.Mods.ReShade = true
+	modPlan := Build(modCfg, eacAnalysis)
+	if !modPlan.HasWarningCode("anti_cheat_dll_injection") {
+		t.Fatalf("expected anti_cheat_dll_injection warning, got %+v", modPlan.Warnings)
+	}
+	if modPlan.Warnings[0].Severity != SeverityDanger {
+		t.Errorf("anti-cheat warning severity = %q, want %q", modPlan.Warnings[0].Severity, SeverityDanger)
+	}
+
+	// Native Linux + DLL mod warns.
+	linuxPlan := Build(modCfg, inspect.Analysis{IsNativeLinux: true})
+	if !linuxPlan.HasWarningCode("native_linux_dll_mods") {
+		t.Errorf("expected native_linux_dll_mods warning, got %+v", linuxPlan.Warnings)
+	}
+
+	// Gamescope + WaylandDriver warns.
+	conflictCfg := config.DefaultGameConfig("200")
+	conflictCfg.HDRMode = config.HDRGamescope
+	conflictCfg.WaylandDriver = true
+	conflictPlan := Build(conflictCfg, inspect.Analysis{})
+	if !conflictPlan.HasWarningCode("wayland_with_gamescope") {
+		t.Errorf("expected wayland_with_gamescope warning, got %+v", conflictPlan.Warnings)
+	}
+}
+
+func TestPlanPreviewAndSummary(t *testing.T) {
+	cfg := config.GameConfig{
+		AppID:     "1091500",
+		HDRMode:   config.HDRWayland,
+		GameMode:  true,
+		Mods:      config.ModsConfig{OptiScaler: true, RenoDX: true},
+		ExtraArgs: []string{"--launcher-skip"},
+	}
+	plan := Build(cfg, inspect.Analysis{
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+	})
+
+	wantSummary := "dxgi.dll (OptiScaler) → ReShade64.dll (ReShade Addon) + d3dcompiler_47.dll + renodx-*.addon64"
+	if got := plan.DLLChainSummary(); got != wantSummary {
+		t.Errorf("DLLChainSummary() = %q, want %q", got, wantSummary)
+	}
+
+	wantCmd := `DXVK_HDR=1 PROTON_ENABLE_HDR=1 PROTON_ENABLE_WAYLAND=1 WINEDLLOVERRIDES="dxgi=n,b;d3dcompiler_47=n" gamemoderun %command% --launcher-skip`
+	if got := plan.CommandPreview(); got != wantCmd {
+		t.Errorf("CommandPreview() =\n  %q\nwant:\n  %q", got, wantCmd)
+	}
+}

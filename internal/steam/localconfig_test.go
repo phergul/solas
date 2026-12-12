@@ -1,0 +1,242 @@
+package steam
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const sampleLocalConfig = `// Steam user config header comment
+"UserLocalConfigStore"
+{
+	"WebStorage"
+	{
+		"Note"		"line one with {braces}
+line two with // fake comment"
+	}
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				// User apps section comment
+				"apps"
+				{
+					"1091500"
+					{
+						"LastPlayed"		"1735000000"
+						// Existing launch options comment
+						"LaunchOptions"		"MANGOHUD=1 %command% --launcher-skip"
+						"cloud"
+						{
+							"last_sync_state"		"synchronized"
+						}
+					}
+					"1245620"
+					{
+						"LastPlayed"		"1734000000"
+					}
+				}
+			}
+		}
+	}
+}
+`
+
+func TestReadLaunchOptionsContent(t *testing.T) {
+	opts, found, err := ReadLaunchOptionsContent(sampleLocalConfig, "1091500")
+	if err != nil {
+		t.Fatalf("ReadLaunchOptionsContent(1091500) failed: %v", err)
+	}
+	if !found || opts != "MANGOHUD=1 %command% --launcher-skip" {
+		t.Fatalf("got (%q, %v), want (%q, true)", opts, found, "MANGOHUD=1 %command% --launcher-skip")
+	}
+
+	opts2, found2, err := ReadLaunchOptionsContent(sampleLocalConfig, "1245620")
+	if err != nil {
+		t.Fatalf("ReadLaunchOptionsContent(1245620) failed: %v", err)
+	}
+	if found2 || opts2 != "" {
+		t.Fatalf("got (%q, %v), want (\"\", false)", opts2, found2)
+	}
+}
+
+func TestPatchLocalConfigSurgicalPreservationAndIdempotency(t *testing.T) {
+	// Case 1: Update existing LaunchOptions in place while preserving all comments, formatting, and multi-line strings.
+	patched, changed, prev, next, err := PatchLocalConfigContent(sampleLocalConfig, "1091500", "solas")
+	if err != nil {
+		t.Fatalf("PatchLocalConfigContent(1091500) failed: %v", err)
+	}
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	if prev != "MANGOHUD=1 %command% --launcher-skip" {
+		t.Errorf("prev = %q", prev)
+	}
+	wantNext := "solas run -- %command%"
+	if next != wantNext {
+		t.Errorf("next = %q, want %q", next, wantNext)
+	}
+
+	// Verify untouched comments, key order, and multiline value survived verbatim.
+	for _, mustKeep := range []string{
+		"// Steam user config header comment",
+		"line one with {braces}\nline two with // fake comment",
+		"// User apps section comment",
+		"// Existing launch options comment",
+		`"LastPlayed"		"1735000000"`,
+		`"last_sync_state"		"synchronized"`,
+	} {
+		if !strings.Contains(patched, mustKeep) {
+			t.Errorf("patched localconfig missing preserved fragment %q", mustKeep)
+		}
+	}
+
+	// Idempotency: patching again must report changed=false and return byte-identical output.
+	patched2, changed2, prev2, next2, err := PatchLocalConfigContent(patched, "1091500", "solas")
+	if err != nil {
+		t.Fatalf("second PatchLocalConfigContent failed: %v", err)
+	}
+	if changed2 || patched2 != patched || prev2 != wantNext || next2 != wantNext {
+		t.Fatalf("second patch not idempotent: changed=%v prev=%q next=%q", changed2, prev2, next2)
+	}
+
+	// Case 2: Insert LaunchOptions into existing app block without LaunchOptions.
+	patchedApp2, changedApp2, _, nextApp2, err := PatchLocalConfigContent(sampleLocalConfig, "1245620", "solas")
+	if err != nil {
+		t.Fatalf("PatchLocalConfigContent(1245620) failed: %v", err)
+	}
+	if !changedApp2 || nextApp2 != "solas run -- %command%" {
+		t.Fatalf("1245620 patch = (changed=%v, next=%q)", changedApp2, nextApp2)
+	}
+	readBack, found, err := ReadLaunchOptionsContent(patchedApp2, "1245620")
+	if err != nil || !found || readBack != "solas run -- %command%" {
+		t.Fatalf("read back 1245620 = (%q, %v, %v)", readBack, found, err)
+	}
+	// Idempotent on second pass.
+	patchedApp2Again, changedAgain, _, _, err := PatchLocalConfigContent(patchedApp2, "1245620", "solas")
+	if err != nil || changedAgain || patchedApp2Again != patchedApp2 {
+		t.Fatalf("1245620 second patch not idempotent: changed=%v err=%v", changedAgain, err)
+	}
+
+	// Case 3: Insert brand-new app block under apps when appID is absent.
+	patchedNew, changedNew, _, nextNew, err := PatchLocalConfigContent(sampleLocalConfig, "999999", "solas")
+	if err != nil {
+		t.Fatalf("PatchLocalConfigContent(999999) failed: %v", err)
+	}
+	if !changedNew || nextNew != "solas run -- %command%" {
+		t.Fatalf("999999 patch = (changed=%v, next=%q)", changedNew, nextNew)
+	}
+	readNew, foundNew, err := ReadLaunchOptionsContent(patchedNew, "999999")
+	if err != nil || !foundNew || readNew != "solas run -- %command%" {
+		t.Fatalf("read back 999999 = (%q, %v, %v)", readNew, foundNew, err)
+	}
+	// Existing app 1091500 untouched.
+	read1091500, found1091500, err := ReadLaunchOptionsContent(patchedNew, "1091500")
+	if err != nil || !found1091500 || read1091500 != "MANGOHUD=1 %command% --launcher-skip" {
+		t.Fatalf("1091500 was disturbed: (%q, %v, %v)", read1091500, found1091500, err)
+	}
+}
+
+func TestPatchLocalConfigPreservesCRLFAndEscapes(t *testing.T) {
+	crlf := strings.ReplaceAll(sampleLocalConfig, "\n", "\r\n")
+	patched, changed, _, _, err := PatchLocalConfigContent(crlf, "1245620", "/opt/my solas/solas")
+	if err != nil {
+		t.Fatalf("CRLF patch failed: %v", err)
+	}
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	if strings.Contains(strings.ReplaceAll(patched, "\r\n", ""), "\n") {
+		t.Fatalf("CRLF file acquired bare LF newlines")
+	}
+	got, found, err := ReadLaunchOptionsContent(patched, "1245620")
+	if err != nil || !found {
+		t.Fatalf("read back failed: (%q, %v, %v)", got, found, err)
+	}
+	want := `"/opt/my solas/solas" run -- %command%`
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestHookLocalConfigRefusesWhenSteamRunningAndBacksUpFirst(t *testing.T) {
+	dir := t.TempDir()
+	vdfPath := filepath.Join(dir, "localconfig.vdf")
+	if err := os.WriteFile(vdfPath, []byte(sampleLocalConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuse while Steam is running — file must remain untouched and no backup created.
+	_, err := HookLocalConfigWithOptions(vdfPath, "1245620", "solas", HookOptions{
+		SteamRunningCheck: func() bool { return true },
+	})
+	if !errors.Is(err, ErrSteamRunning) {
+		t.Fatalf("expected ErrSteamRunning, got %v", err)
+	}
+	afterRefusal, err := os.ReadFile(vdfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterRefusal) != sampleLocalConfig {
+		t.Fatalf("localconfig.vdf was modified despite Steam running")
+	}
+
+	// Succeed when Steam is stopped — backup must contain exact original bytes.
+	fixedTime := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	res, err := HookLocalConfigWithOptions(vdfPath, "1245620", "solas", HookOptions{
+		SteamRunningCheck: func() bool { return false },
+		Now:               func() time.Time { return fixedTime },
+	})
+	if err != nil {
+		t.Fatalf("HookLocalConfigWithOptions failed: %v", err)
+	}
+	if !res.Changed || res.BackupPath == "" {
+		t.Fatalf("unexpected HookResult: %+v", res)
+	}
+
+	backupBytes, err := os.ReadFile(res.BackupPath)
+	if err != nil {
+		t.Fatalf("read backup failed: %v", err)
+	}
+	if string(backupBytes) != sampleLocalConfig {
+		t.Fatalf("backup content does not match original localconfig.vdf")
+	}
+
+	// Second call is idempotent and does not create another backup or modify file.
+	res2, err := HookLocalConfigWithOptions(vdfPath, "1245620", "solas", HookOptions{
+		SteamRunningCheck: func() bool { return false },
+		Now:               func() time.Time { return fixedTime.Add(time.Second) },
+	})
+	if err != nil {
+		t.Fatalf("second HookLocalConfigWithOptions failed: %v", err)
+	}
+	if res2.Changed || res2.BackupPath != "" {
+		t.Fatalf("expected no-op on second hook, got %+v", res2)
+	}
+}
+
+func TestHookLaunchOptionsCases(t *testing.T) {
+	tests := []struct {
+		existing string
+		want     string
+	}{
+		{"", "solas run -- %command%"},
+		{"--skip-launcher -novid", "solas run -- %command%"},
+		{"PROTON_LOG=1 %command% -dx12", "solas run -- %command%"},
+		{"DXVK_HDR=1 mangohud /usr/local/bin/solas run -- %command%", "solas run -- %command%"},
+		{"solas run -- %command%", "solas run -- %command%"},
+		{"/usr/local/bin/solas run -- %command%", "/usr/local/bin/solas run -- %command%"},
+		{`"/opt/my solas/solas" run -- %command%`, `"/opt/my solas/solas" run -- %command%`},
+	}
+
+	for _, tc := range tests {
+		if got := HookLaunchOptions(tc.existing, "solas"); got != tc.want {
+			t.Errorf("HookLaunchOptions(%q) = %q, want %q", tc.existing, got, tc.want)
+		}
+	}
+}

@@ -57,3 +57,20 @@
   color: #ffd57a;
   font-weight: 700;
 }
+
+.plan-warning-card {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background-color: rgba(229, 165, 10, 0.14);
+  border: 1px solid rgba(229, 165, 10, 0.35);
+}
+
+.plan-warning-danger {
+  background-color: rgba(224, 27, 36, 0.15);
+  border-color: rgba(224, 27, 36, 0.42);
+}
+
+.plan-warning-info {
+  background-color: rgba(53, 132, 228, 0.12);
+  border-color: rgba(53, 132, 228, 0.32);
+}

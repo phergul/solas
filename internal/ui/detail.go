@@ -1,19 +1,32 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
-	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/steam"
 )
 
-// Detail owns the read-only hero banner and inspection metadata pane.
+// Detail owns the hero banner, action buttons, and coordinates per-game controls and live preview.
 type Detail struct {
-	headerTitle *adw.WindowTitle
-	stack       *gtk.Stack
-	emptyPage   *adw.StatusPage
+	parentWindow  *adw.ApplicationWindow
+	headerTitle   *adw.WindowTitle
+	headerActions *gtk.Box
+	btnInfo       *gtk.Button
+	btnPlay       *gtk.Button
+	btnReset      *gtk.Button
+	btnCopyHook   *gtk.Button
+	btnAutoHook   *gtk.Button
+
+	stack     *gtk.Stack
+	emptyPage *adw.StatusPage
 
 	heroPicture    *gtk.Picture
 	heroLogoWrap   *gtk.Overlay
@@ -23,26 +36,63 @@ type Detail struct {
 	heroBadges     *gtk.Box
 	logos          logoCache
 
-	rowExecutable   *adw.ActionRow
-	rowTargetDir    *adw.ActionRow
-	rowAPIs         *adw.ActionRow
-	rowEngine       *adw.ActionRow
-	rowUpscalers    *adw.ActionRow
-	rowAntiCheat    *adw.ActionRow
-	rowAppID        *adw.ActionRow
-	rowInstallDir   *adw.ActionRow
-	rowPrefix       *adw.ActionRow
-	rowProton       *adw.ActionRow
-	rowExistingMods *adw.ActionRow
+	controls *detailControls
+	preview  *detailPreview
+
+	hostInfo       host.Info
+	actions        Actions
+	notifyToast    func(string)
+	onEntryUpdated func(GameEntry)
+
+	hasCurrent bool
+	current    GameEntry
+	currentCfg config.GameConfig
+
+	// Retained GTK signal closures.
+	cbInfoClicked     func(gtk.Button)
+	cbPlayClicked     func(gtk.Button)
+	cbResetClicked    func(gtk.Button)
+	cbCopyHookClicked func(gtk.Button)
+	cbAutoHookClicked func(gtk.Button)
 }
 
-func newDetail(builder *gtk.Builder) *Detail {
+func newDetail(
+	builder *gtk.Builder,
+	parentWindow *adw.ApplicationWindow,
+	hostInfo host.Info,
+	actions Actions,
+	notifyToast func(string),
+	onEntryUpdated func(GameEntry),
+) *Detail {
 	d := &Detail{
-		logos: make(logoCache),
+		parentWindow:   parentWindow,
+		logos:          make(logoCache),
+		hostInfo:       hostInfo,
+		actions:        actions,
+		notifyToast:    notifyToast,
+		onEntryUpdated: onEntryUpdated,
 	}
 
 	if obj := builder.GetObject("detail_title"); obj != nil {
 		d.headerTitle = adw.WindowTitleNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("detail_header_actions"); obj != nil {
+		d.headerActions = gtk.BoxNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("btn_info"); obj != nil {
+		d.btnInfo = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("btn_play"); obj != nil {
+		d.btnPlay = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("btn_reset"); obj != nil {
+		d.btnReset = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("btn_copy_hook"); obj != nil {
+		d.btnCopyHook = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("btn_auto_hook"); obj != nil {
+		d.btnAutoHook = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("detail_stack"); obj != nil {
 		d.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
@@ -69,25 +119,121 @@ func newDetail(builder *gtk.Builder) *Detail {
 		d.heroBadges = gtk.BoxNewFromInternalPtr(obj.GoPointer())
 	}
 
-	d.rowExecutable = getActionRow(builder, "row_executable")
-	d.rowTargetDir = getActionRow(builder, "row_target_dir")
-	d.rowAPIs = getActionRow(builder, "row_apis")
-	d.rowEngine = getActionRow(builder, "row_engine")
-	d.rowUpscalers = getActionRow(builder, "row_upscalers")
-	d.rowAntiCheat = getActionRow(builder, "row_anticheat")
-	d.rowAppID = getActionRow(builder, "row_appid")
-	d.rowInstallDir = getActionRow(builder, "row_install_dir")
-	d.rowPrefix = getActionRow(builder, "row_prefix")
-	d.rowProton = getActionRow(builder, "row_proton")
-	d.rowExistingMods = getActionRow(builder, "row_existing_mods")
+	d.controls = newDetailControls(builder, hostInfo, d.handleControlsChanged)
+	d.preview = newDetailPreview(builder)
+	d.wireActionButtons()
 
 	return d
 }
 
+func (d *Detail) wireActionButtons() {
+	if d.btnInfo != nil {
+		d.cbInfoClicked = func(_ gtk.Button) {
+			if !d.hasCurrent {
+				return
+			}
+			d.preview.presentInfo(d.parentWindow, d.current.Game.Name)
+		}
+		d.btnInfo.ConnectClicked(&d.cbInfoClicked)
+	}
+
+	if d.btnPlay != nil {
+		d.cbPlayClicked = func(_ gtk.Button) {
+			if !d.hasCurrent || d.actions.PlayGame == nil {
+				return
+			}
+			if err := d.actions.PlayGame(d.current.Game.AppID); err != nil {
+				d.toast("Failed to launch game: " + err.Error())
+				return
+			}
+			d.toast("Launching " + d.current.Game.Name + " via Steam")
+		}
+		d.btnPlay.ConnectClicked(&d.cbPlayClicked)
+	}
+
+	if d.btnReset != nil {
+		d.cbResetClicked = func(_ gtk.Button) {
+			if !d.hasCurrent {
+				return
+			}
+			if d.actions.ResetConfig != nil {
+				if err := d.actions.ResetConfig(d.current.Game.AppID); err != nil {
+					d.toast("Reset failed: " + err.Error())
+					return
+				}
+			}
+			d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
+			d.controls.populate(d.currentCfg, d.current.Analysis)
+			d.refreshPreview()
+			d.toast("Reset settings for " + d.current.Game.Name)
+		}
+		d.btnReset.ConnectClicked(&d.cbResetClicked)
+	}
+
+	if d.btnCopyHook != nil {
+		d.cbCopyHookClicked = func(_ gtk.Button) {
+			hookCmd := "solas run -- %command%"
+			if d.actions.HookCommand != nil {
+				hookCmd = d.actions.HookCommand()
+			}
+			if display := gdk.DisplayGetDefault(); display != nil {
+				if clip := display.GetClipboard(); clip != nil {
+					clip.SetText(hookCmd)
+					d.toast("Copied launch command to clipboard")
+					return
+				}
+			}
+			d.toast("Launch command: " + hookCmd)
+		}
+		d.btnCopyHook.ConnectClicked(&d.cbCopyHookClicked)
+	}
+
+	if d.btnAutoHook != nil {
+		d.cbAutoHookClicked = func(_ gtk.Button) {
+			if !d.hasCurrent || d.actions.AutoHook == nil {
+				return
+			}
+			res, err := d.actions.AutoHook(d.current)
+			if err != nil {
+				if errors.Is(err, steam.ErrSteamRunning) {
+					d.toast("Close Steam before updating Steam launch options")
+				} else {
+					d.toast("Failed to update Steam launch options: " + err.Error())
+				}
+				return
+			}
+			d.current.Game.LaunchOptions = res.NewOptions
+			if res.VDFPath != "" {
+				d.current.Game.LocalConfigPath = res.VDFPath
+			}
+			if d.onEntryUpdated != nil {
+				d.onEntryUpdated(d.current)
+			}
+			d.updateHookStatus()
+			if !res.Changed {
+				d.toast("Steam launch options already configured")
+			} else {
+				d.toast("Updated Steam launch options (backup created)")
+			}
+		}
+		d.btnAutoHook.ConnectClicked(&d.cbAutoHookClicked)
+	}
+}
+
+func (d *Detail) toast(msg string) {
+	if d.notifyToast != nil {
+		d.notifyToast(msg)
+	}
+}
+
 func (d *Detail) ShowEmpty(title, description string) {
+	d.hasCurrent = false
 	if d.headerTitle != nil {
 		d.headerTitle.SetTitle("")
 		d.headerTitle.SetSubtitle("")
+	}
+	if d.headerActions != nil {
+		d.headerActions.SetVisible(false)
 	}
 	if d.emptyPage != nil {
 		if title != "" {
@@ -103,6 +249,8 @@ func (d *Detail) ShowEmpty(title, description string) {
 }
 
 func (d *Detail) ShowGame(entry GameEntry) {
+	d.hasCurrent = true
+	d.current = entry
 	game := entry.Game
 	analysis := entry.Analysis
 
@@ -110,8 +258,72 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		d.headerTitle.SetTitle(game.Name)
 		d.headerTitle.SetSubtitle("App ID " + game.AppID)
 	}
+	if d.headerActions != nil {
+		d.headerActions.SetVisible(true)
+	}
 
-	// Hero background: prefer library_hero, fallback to capsule, otherwise gradient backdrop.
+	// Load per-game config (or default when unconfigured).
+	cfg := config.DefaultGameConfig(game.AppID)
+	if d.actions.LoadConfig != nil {
+		if loaded, _, err := d.actions.LoadConfig(game.AppID); err == nil {
+			cfg = loaded
+		}
+	}
+	d.currentCfg = cfg
+
+	d.renderHero(entry)
+	d.controls.populate(cfg, analysis)
+	d.updateHookStatus()
+	d.refreshPreview()
+	d.preview.renderInspection(entry)
+
+	if d.stack != nil {
+		d.stack.SetVisibleChildName("game")
+	}
+}
+
+func (d *Detail) handleControlsChanged() {
+	if !d.hasCurrent {
+		return
+	}
+	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis)
+	d.currentCfg = cfg
+
+	if d.actions.SaveConfig != nil {
+		if err := d.actions.SaveConfig(cfg); err != nil {
+			d.toast("Failed to save config: " + err.Error())
+		}
+	}
+	d.refreshPreview()
+}
+
+func (d *Detail) refreshPreview() {
+	if !d.hasCurrent {
+		return
+	}
+	plan := planner.Build(d.currentCfg, d.current.Analysis)
+	d.preview.renderPlan(plan)
+
+	if d.btnReset != nil {
+		d.btnReset.SetSensitive(!d.currentCfg.IsDefault())
+	}
+}
+
+func (d *Detail) updateHookStatus() {
+	if !d.hasCurrent {
+		return
+	}
+	d.preview.renderHookStatus(d.current.Game.LaunchOptions)
+
+	if d.btnAutoHook != nil {
+		canAutoHook := d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != ""
+		d.btnAutoHook.SetSensitive(canAutoHook)
+	}
+}
+
+func (d *Detail) renderHero(entry GameEntry) {
+	game := entry.Game
+
 	if d.heroPicture != nil {
 		heroPath := game.Artwork.Hero
 		if heroPath == "" {
@@ -120,11 +332,10 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		if heroPath != "" {
 			d.heroPicture.SetFilename(heroPath)
 		} else {
-			d.heroPicture.SetPaintable(nil)
+			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
 		}
 	}
 
-	// Hero logo vs text title fallback.
 	if game.Artwork.Logo != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
 		if logo, ok := d.logos.loadTrimmed(game.Artwork.Logo); ok {
 			if d.heroLogoSpacer != nil {
@@ -143,7 +354,7 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		}
 	} else {
 		if d.heroLogo != nil {
-			d.heroLogo.SetPaintable(nil)
+			d.heroLogo.SetPaintable((*gdk.PaintableBase)(nil))
 		}
 		if d.heroLogoWrap != nil {
 			d.heroLogoWrap.SetVisible(false)
@@ -154,59 +365,7 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		}
 	}
 
-	// Hero badge pills.
 	d.populateHeroBadges(entry)
-
-	// Binary & Engine rows.
-	exeText := "Not detected"
-	if analysis.PrimaryRelExe != "" {
-		archLabel := string(analysis.Arch)
-		if analysis.IsNativeLinux {
-			archLabel = "Native Linux"
-		}
-		if archLabel != "" && archLabel != string(inspect.ArchUnknown) {
-			exeText = fmt.Sprintf("%s (%s)", analysis.PrimaryRelExe, archLabel)
-		} else {
-			exeText = analysis.PrimaryRelExe
-		}
-	}
-	setRowSubtitle(d.rowExecutable, exeText)
-	setRowSubtitle(d.rowTargetDir, fallbackDash(analysis.TargetDir))
-	setRowSubtitle(d.rowAPIs, joinAPINames(analysis.GraphicsAPIs))
-	setRowSubtitle(d.rowEngine, fallbackUnknown(string(analysis.Engine)))
-	setRowSubtitle(d.rowUpscalers, joinUpscalerNames(analysis.Upscalers))
-	if analysis.HasAntiCheat() {
-		setRowSubtitle(d.rowAntiCheat, joinAntiCheatNames(analysis.AntiCheat))
-	} else {
-		setRowSubtitle(d.rowAntiCheat, "None detected")
-	}
-
-	// Steam & Proton rows.
-	setRowSubtitle(d.rowAppID, game.AppID)
-	setRowSubtitle(d.rowInstallDir, fallbackDash(game.InstallDir))
-	if game.PrefixPath != "" {
-		setRowSubtitle(d.rowPrefix, game.PrefixPath)
-	} else if analysis.IsNativeLinux {
-		setRowSubtitle(d.rowPrefix, "Not applicable (Native Linux)")
-	} else {
-		setRowSubtitle(d.rowPrefix, "Not initialized")
-	}
-	if game.ProtonVersion != "" {
-		setRowSubtitle(d.rowProton, game.ProtonVersion)
-	} else if analysis.IsNativeLinux {
-		setRowSubtitle(d.rowProton, "Native Linux")
-	} else {
-		setRowSubtitle(d.rowProton, "Unknown")
-	}
-	if len(analysis.ExistingModFiles) > 0 {
-		setRowSubtitle(d.rowExistingMods, strings.Join(analysis.ExistingModFiles, ", "))
-	} else {
-		setRowSubtitle(d.rowExistingMods, "None detected")
-	}
-
-	if d.stack != nil {
-		d.stack.SetVisibleChildName("game")
-	}
 }
 
 func (d *Detail) populateHeroBadges(entry GameEntry) {
@@ -270,65 +429,4 @@ func clearBoxChildren(box *gtk.Box) {
 		}
 		box.Remove(child)
 	}
-}
-
-func getActionRow(builder *gtk.Builder, id string) *adw.ActionRow {
-	obj := builder.GetObject(id)
-	if obj == nil {
-		return nil
-	}
-	return adw.ActionRowNewFromInternalPtr(obj.GoPointer())
-}
-
-func setRowSubtitle(row *adw.ActionRow, text string) {
-	if row != nil {
-		row.SetSubtitle(text)
-	}
-}
-
-func fallbackDash(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "—"
-	}
-	return s
-}
-
-func fallbackUnknown(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "Unknown"
-	}
-	return s
-}
-
-func joinAPINames(apis []inspect.GraphicsAPI) string {
-	if len(apis) == 0 {
-		return "Unknown"
-	}
-	parts := make([]string, len(apis))
-	for i, a := range apis {
-		parts[i] = string(a)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func joinUpscalerNames(upscalers []inspect.Upscaler) string {
-	if len(upscalers) == 0 {
-		return "None detected"
-	}
-	parts := make([]string, len(upscalers))
-	for i, u := range upscalers {
-		parts[i] = string(u)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func joinAntiCheatNames(acs []inspect.AntiCheat) string {
-	if len(acs) == 0 {
-		return "None detected"
-	}
-	parts := make([]string, len(acs))
-	for i, ac := range acs {
-		parts[i] = string(ac)
-	}
-	return strings.Join(parts, ", ")
 }

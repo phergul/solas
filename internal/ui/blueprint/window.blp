@@ -3,15 +3,16 @@ using Adw 1;
 
 Adw.ApplicationWindow main_window {
   title: "Solas";
-  default-width: 1120;
-  default-height: 740;
+  default-width: 1160;
+  default-height: 780;
   width-request: 720;
-  height-request: 520;
+  height-request: 540;
 
-  content: Adw.NavigationSplitView split_view {
-    min-sidebar-width: 280;
-    max-sidebar-width: 360;
-    sidebar-width-fraction: 0.29;
+  content: Adw.ToastOverlay toast_overlay {
+    child: Adw.NavigationSplitView split_view {
+      min-sidebar-width: 280;
+      max-sidebar-width: 360;
+      sidebar-width-fraction: 0.28;
 
       sidebar: Adw.NavigationPage {
         title: "Library";
@@ -110,6 +111,33 @@ Adw.ApplicationWindow main_window {
               title: "";
               subtitle: "";
             };
+
+            [end]
+            Box detail_header_actions {
+              orientation: horizontal;
+              spacing: 6;
+              visible: false;
+
+              Button btn_info {
+                icon-name: "dialog-information-symbolic";
+                tooltip-text: "Game & Proton details";
+              }
+
+              Button btn_reset {
+                icon-name: "edit-undo-symbolic";
+                tooltip-text: "Reset game settings to defaults";
+              }
+
+              Button btn_play {
+                tooltip-text: "Launch game via Steam";
+                styles ["suggested-action"]
+
+                child: Adw.ButtonContent {
+                  icon-name: "media-playback-start-symbolic";
+                  label: "Play";
+                };
+              }
+            }
           }
 
           content: Stack detail_stack {
@@ -122,21 +150,35 @@ Adw.ApplicationWindow main_window {
               child: Adw.StatusPage detail_empty {
                 icon-name: "preferences-desktop-display-symbolic";
                 title: "Solas";
-                description: "Select a Steam game from the sidebar to inspect its binary, engine, and runtime details.";
+                description: "Select a Steam game from the sidebar to configure HDR, runtime wrappers, and graphics mods.";
               };
             }
 
             StackPage {
               name: "game";
-              child: ScrolledWindow detail_scroll {
-                hscrollbar-policy: never;
-                vexpand: true;
+              child: Adw.BreakpointBin {
+                width-request: 360;
+                height-request: 200;
+
+                Adw.Breakpoint {
+                  condition ("min-width: 940sp")
+
+                  setters {
+                    detail_columns.orientation: horizontal;
+                    detail_columns.homogeneous: true;
+                    detail_columns.spacing: 24;
+                  }
+                }
+
+                child: ScrolledWindow detail_scroll {
+                  hscrollbar-policy: never;
+                  vexpand: true;
 
                   child: Adw.Clamp {
-                    maximum-size: 920;
-                    tightening-threshold: 640;
-                    margin-start: 20;
-                    margin-end: 20;
+                    maximum-size: 1440;
+                    tightening-threshold: 1100;
+                    margin-start: 24;
+                    margin-end: 24;
                     margin-top: 16;
                     margin-bottom: 24;
 
@@ -149,7 +191,7 @@ Adw.ApplicationWindow main_window {
                         styles ["hero-card"]
 
                         child: Box {
-                          height-request: 230;
+                          height-request: 240;
                           hexpand: true;
                           styles ["hero-backdrop"]
                         };
@@ -211,102 +253,339 @@ Adw.ApplicationWindow main_window {
                         }
                       }
 
-                      Adw.PreferencesGroup {
-                        title: "Binary &amp; Engine";
-
-                        Adw.ActionRow row_executable {
-                          title: "Primary Executable";
-                          subtitle: "—";
-                          subtitle-selectable: true;
-                          use-markup: false;
-                          styles ["property"]
-                        }
-
-                        Adw.ActionRow row_target_dir {
-                          title: "Target Directory";
-                          subtitle: "—";
-                          subtitle-selectable: true;
-                          use-markup: false;
-                          styles ["property"]
-                        }
-
-                        Adw.ActionRow row_apis {
-                          title: "Graphics APIs";
-                          subtitle: "—";
-                          use-markup: false;
-                          styles ["property"]
-                        }
-
-                        Adw.ActionRow row_engine {
-                          title: "Engine";
-                          subtitle: "—";
-                          use-markup: false;
-                          styles ["property"]
-                        }
-
-                        Adw.ActionRow row_upscalers {
-                          title: "Detected Upscalers";
-                          subtitle: "—";
-                          use-markup: false;
-                          styles ["property"]
-                        }
-
-                        Adw.ActionRow row_anticheat {
-                          title: "Anti-Cheat";
-                          subtitle: "None detected";
-                          use-markup: false;
-                          styles ["property"]
-                        }
+                      Box plan_warnings_box {
+                        orientation: vertical;
+                        spacing: 8;
+                        visible: false;
                       }
 
                       Adw.PreferencesGroup {
-                        title: "Steam &amp; Proton";
+                        title: "Steam Launch &amp; Preview";
 
-                        Adw.ActionRow row_appid {
-                          title: "Steam App ID";
-                          subtitle: "—";
+                        header-suffix: Box {
+                          orientation: horizontal;
+                          spacing: 6;
+
+                          Button btn_copy_hook {
+                            label: "Copy Command";
+                            tooltip-text: "Copy Steam Launch Options command to clipboard";
+                          }
+
+                          Button btn_auto_hook {
+                            label: "Set in Steam";
+                            tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
+                          }
+                        };
+
+                        Adw.ActionRow row_hook_status {
+                          title: "Steam Launch Options";
+                          subtitle: "Not configured";
                           subtitle-selectable: true;
                           use-markup: false;
                           styles ["property"]
                         }
 
-                        Adw.ActionRow row_install_dir {
-                          title: "Install Directory";
-                          subtitle: "—";
+                        Adw.ActionRow row_preview_dll_chain {
+                          title: "Planned DLL Chain";
+                          subtitle: "None";
                           subtitle-selectable: true;
                           use-markup: false;
                           styles ["property"]
                         }
 
-                        Adw.ActionRow row_prefix {
-                          title: "Wine / Proton Prefix";
-                          subtitle: "—";
+                        Adw.ActionRow row_preview_overrides {
+                          title: "WINEDLLOVERRIDES";
+                          subtitle: "None";
                           subtitle-selectable: true;
                           use-markup: false;
-                          styles ["property"]
+                          styles ["property", "monospace"]
                         }
 
-                        Adw.ActionRow row_proton {
-                          title: "Proton Version";
-                          subtitle: "—";
-                          use-markup: false;
-                          styles ["property"]
-                        }
-
-                        Adw.ActionRow row_existing_mods {
-                          title: "Existing Mod Files";
-                          subtitle: "None detected";
+                        Adw.ActionRow row_preview_command {
+                          title: "Effective Launch Command";
+                          subtitle: "%command%";
                           subtitle-selectable: true;
                           use-markup: false;
-                          styles ["property"]
+                          styles ["property", "monospace"]
+                        }
+                      }
+
+                      Box detail_columns {
+                        orientation: vertical;
+                        spacing: 20;
+
+                        Box detail_col_left {
+                          orientation: vertical;
+                          spacing: 20;
+                          hexpand: true;
+                          valign: start;
+
+                          Adw.PreferencesGroup {
+                            title: "Display &amp; HDR";
+
+                            Adw.ComboRow row_hdr_mode {
+                              title: "HDR Mode";
+                              subtitle: "Configure HDR environment and wrapper for Proton";
+                              use-markup: false;
+                              model: StringList {
+                                strings [
+                                  "Off",
+                                  "Wayland Native",
+                                  "Gamescope"
+                                ]
+                              };
+                            }
+
+                            Adw.SwitchRow row_wayland_driver {
+                              title: "Native Wayland Driver";
+                              subtitle: "PROTON_ENABLE_WAYLAND=1";
+                              use-markup: false;
+                            }
+
+                            Adw.ExpanderRow row_gamescope {
+                              title: "Gamescope";
+                              subtitle: "Run game inside a Gamescope micro-compositor";
+                              show-enable-switch: true;
+                              use-markup: false;
+
+                              Adw.SpinRow row_gs_width {
+                                title: "Output Width";
+                                subtitle: "0 = auto";
+                                use-markup: false;
+                                numeric: true;
+                                adjustment: Adjustment {
+                                  lower: 0;
+                                  upper: 7680;
+                                  step-increment: 10;
+                                  page-increment: 100;
+                                };
+                              }
+
+                              Adw.SpinRow row_gs_height {
+                                title: "Output Height";
+                                subtitle: "0 = auto";
+                                use-markup: false;
+                                numeric: true;
+                                adjustment: Adjustment {
+                                  lower: 0;
+                                  upper: 4320;
+                                  step-increment: 10;
+                                  page-increment: 100;
+                                };
+                              }
+
+                              Adw.SpinRow row_gs_hz {
+                                title: "Refresh Rate (Hz)";
+                                subtitle: "0 = auto";
+                                use-markup: false;
+                                numeric: true;
+                                adjustment: Adjustment {
+                                  lower: 0;
+                                  upper: 500;
+                                  step-increment: 1;
+                                  page-increment: 10;
+                                };
+                              }
+
+                              Adw.SwitchRow row_gs_vrr {
+                                title: "Adaptive Sync (VRR)";
+                                subtitle: "Pass --adaptive-sync to Gamescope";
+                                use-markup: false;
+                              }
+                            }
+                          }
+
+                          Adw.PreferencesGroup {
+                            title: "Graphics Mods";
+                            description: "Plan proxy DLL chaining and Wine overrides (file deployment is not active yet).";
+
+                            Adw.SwitchRow row_mod_reshade {
+                              title: "ReShade";
+                              subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_mod_renodx {
+                              title: "RenoDX";
+                              subtitle: "Native HDR tone-mapping addon (uses ReShade Addon)";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_mod_optiscaler {
+                              title: "OptiScaler";
+                              subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_mod_alt_proxy {
+                              title: "Alt Proxy Fallback (winmm.dll)";
+                              subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
+                              use-markup: false;
+                            }
+                          }
+                        }
+
+                        Box detail_col_right {
+                          orientation: vertical;
+                          spacing: 20;
+                          hexpand: true;
+                          valign: start;
+
+                          Adw.PreferencesGroup {
+                            title: "Runtime &amp; Performance";
+
+                            Adw.SwitchRow row_ntsync {
+                              title: "Proton NTSync";
+                              subtitle: "PROTON_USE_NTSYNC=1";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_fsr4 {
+                              title: "FSR 4 Upgrade";
+                              subtitle: "PROTON_FSR4_UPGRADE=1 (FSR 3.1+ DX12 games)";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_gamemode {
+                              title: "GameMode";
+                              subtitle: "Wrap launch with gamemoderun";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_mangohud {
+                              title: "MangoHud";
+                              subtitle: "Wrap launch with mangohud";
+                              use-markup: false;
+                            }
+
+                            Adw.SwitchRow row_lsfgvk {
+                              title: "Lossless Scaling (lsfg-vk)";
+                              subtitle: "ENABLE_LSFG=1";
+                              use-markup: false;
+                            }
+
+                            Adw.EntryRow row_extra_env {
+                              title: "Extra Environment Variables (KEY=VALUE …)";
+                              show-apply-button: true;
+                              use-markup: false;
+                            }
+
+                            Adw.EntryRow row_extra_args {
+                              title: "Extra Game Arguments";
+                              show-apply-button: true;
+                              use-markup: false;
+                            }
+                          }
                         }
                       }
                     };
                   };
                 };
+              };
             }
           };
         };
       };
     };
+  };
+}
+
+Adw.PreferencesDialog info_dialog {
+  title: "Game Details";
+  search-enabled: false;
+
+  Adw.PreferencesPage {
+    title: "Details";
+
+    Adw.PreferencesGroup {
+      title: "Binary &amp; Engine";
+
+      Adw.ActionRow row_executable {
+        title: "Primary Executable";
+        subtitle: "—";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_target_dir {
+        title: "Target Directory";
+        subtitle: "—";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_apis {
+        title: "Graphics APIs";
+        subtitle: "—";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_engine {
+        title: "Engine";
+        subtitle: "—";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_upscalers {
+        title: "Detected Upscalers";
+        subtitle: "—";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_anticheat {
+        title: "Anti-Cheat";
+        subtitle: "None detected";
+        use-markup: false;
+        styles ["property"]
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: "Steam &amp; Proton";
+
+      Adw.ActionRow row_appid {
+        title: "Steam App ID";
+        subtitle: "—";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_install_dir {
+        title: "Install Directory";
+        subtitle: "—";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_prefix {
+        title: "Wine / Proton Prefix";
+        subtitle: "—";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_proton {
+        title: "Proton Version";
+        subtitle: "—";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_existing_mods {
+        title: "Existing Mod Files";
+        subtitle: "None detected";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+    }
+  }
 }

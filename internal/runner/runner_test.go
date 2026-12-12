@@ -1,0 +1,235 @@
+package runner
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+)
+
+func TestResolveAppIDPriority(t *testing.T) {
+	tests := []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{
+			name: "STEAM_COMPAT_APP_ID wins over SteamAppId and SteamGameId",
+			env:  []string{"SteamGameId=300", "SteamAppId=200", "STEAM_COMPAT_APP_ID=100"},
+			want: "100",
+		},
+		{
+			name: "SteamAppId wins over SteamGameId",
+			env:  []string{"SteamGameId=300", "SteamAppId=200"},
+			want: "200",
+		},
+		{
+			name: "SteamGameId fallback",
+			env:  []string{"SteamGameId=300"},
+			want: "300",
+		},
+		{
+			name: "ignores zero and empty values",
+			env:  []string{"STEAM_COMPAT_APP_ID=0", "SteamAppId=", "SteamGameId=1091500"},
+			want: "1091500",
+		},
+		{
+			name: "missing returns empty",
+			env:  []string{"PATH=/usr/bin"},
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveAppID(tc.env); got != tc.want {
+				t.Errorf("ResolveAppID() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMergeEnvAppendsWineDLLOverrides(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"WINEDLLOVERRIDES=nvapi64=n;d3d11=b",
+		"DXVK_HDR=0",
+	}
+	planEnv := map[string]string{
+		"WINEDLLOVERRIDES": "dxgi=n,b;d3dcompiler_47=n;nvapi64=n",
+		"DXVK_HDR":         "1",
+		"PROTON_USE_NTSYNC": "1",
+	}
+
+	got := MergeEnv(base, planEnv)
+	gotMap := envToMap(got)
+
+	// Base slice must not be mutated.
+	if base[1] != "WINEDLLOVERRIDES=nvapi64=n;d3d11=b" {
+		t.Fatalf("MergeEnv mutated base slice: %q", base[1])
+	}
+
+	wantOverrides := "nvapi64=n;d3d11=b;dxgi=n,b;d3dcompiler_47=n"
+	if gotMap["WINEDLLOVERRIDES"] != wantOverrides {
+		t.Errorf("WINEDLLOVERRIDES = %q, want %q", gotMap["WINEDLLOVERRIDES"], wantOverrides)
+	}
+	if gotMap["DXVK_HDR"] != "1" {
+		t.Errorf("DXVK_HDR = %q, want 1", gotMap["DXVK_HDR"])
+	}
+	if gotMap["PROTON_USE_NTSYNC"] != "1" {
+		t.Errorf("PROTON_USE_NTSYNC = %q, want 1", gotMap["PROTON_USE_NTSYNC"])
+	}
+	if gotMap["PATH"] != "/usr/bin" {
+		t.Errorf("PATH = %q, want /usr/bin", gotMap["PATH"])
+	}
+}
+
+func TestPreparePassThroughWhenUnconfigured(t *testing.T) {
+	store := config.NewStore(t.TempDir())
+	baseEnv := []string{"STEAM_COMPAT_APP_ID=1245620", "WINEDLLOVERRIDES=foo=n"}
+	args := []string{"--", "/usr/bin/reaper", "SteamLaunch", "--", "game.exe"}
+
+	argv, env, err := Prepare(args, baseEnv, store)
+	if err != nil {
+		t.Fatalf("Prepare failed: %v", err)
+	}
+
+	wantArgv := []string{"/usr/bin/reaper", "SteamLaunch", "--", "game.exe"}
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("argv = %v, want %v", argv, wantArgv)
+	}
+	if !reflect.DeepEqual(env, baseEnv) {
+		t.Errorf("env = %v, want %v", env, baseEnv)
+	}
+}
+
+func TestPrepareConfiguredGame(t *testing.T) {
+	store := config.NewStore(t.TempDir())
+	cfg := config.GameConfig{
+		AppID:    "1091500",
+		HDRMode:  config.HDRGamescope,
+		GameMode: true,
+		MangoHud: true,
+		NTSync:   true,
+		Gamescope: config.GamescopeConfig{
+			Width:       2560,
+			Height:      1440,
+			RefreshRate: 144,
+			VRR:         true,
+		},
+		Mods:      config.ModsConfig{OptiScaler: true, RenoDX: true},
+		ExtraArgs: []string{"--launcher-skip"},
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	baseEnv := []string{
+		"SteamAppId=1091500",
+		"WINEDLLOVERRIDES=existing=n",
+	}
+	args := []string{"--", "/path/to/proton", "waitforexitandrun", "Cyberpunk2077.exe"}
+
+	argv, env, err := Prepare(args, baseEnv, store)
+	if err != nil {
+		t.Fatalf("Prepare failed: %v", err)
+	}
+
+	wantArgv := []string{
+		"gamescope", "-W", "2560", "-H", "1440", "-r", "144", "-f", "--hdr-enabled", "--adaptive-sync", "--",
+		"gamemoderun",
+		"mangohud",
+		"/path/to/proton", "waitforexitandrun", "Cyberpunk2077.exe",
+		"--launcher-skip",
+	}
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("argv =\n  %v\nwant:\n  %v", argv, wantArgv)
+	}
+
+	gotMap := envToMap(env)
+	if gotMap["WINEDLLOVERRIDES"] != "existing=n;dxgi=n,b;d3dcompiler_47=n" {
+		t.Errorf("WINEDLLOVERRIDES = %q", gotMap["WINEDLLOVERRIDES"])
+	}
+	if gotMap["DXVK_HDR"] != "1" {
+		t.Errorf("DXVK_HDR = %q, want 1", gotMap["DXVK_HDR"])
+	}
+	if gotMap["PROTON_USE_NTSYNC"] != "1" {
+		t.Errorf("PROTON_USE_NTSYNC = %q, want 1", gotMap["PROTON_USE_NTSYNC"])
+	}
+}
+
+func TestPreparePersistedProxyDLLForDX9AndOpenGL(t *testing.T) {
+	tests := []struct {
+		name     string
+		appID    string
+		api      inspect.GraphicsAPI
+		proxyDLL string
+		wantOV   string
+	}{
+		{
+			name:     "DX9 persisted d3d9.dll",
+			appID:    "22380",
+			api:      inspect.APIDX9,
+			proxyDLL: "d3d9.dll",
+			wantOV:   "d3d9=n,b;d3dcompiler_47=n",
+		},
+		{
+			name:     "OpenGL persisted opengl32.dll",
+			appID:    "2280",
+			api:      inspect.APIOpenGL,
+			proxyDLL: "opengl32.dll",
+			wantOV:   "opengl32=n,b;d3dcompiler_47=n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := config.NewStore(t.TempDir())
+			cfg := config.DefaultGameConfig(tc.appID)
+			cfg.Mods = config.ModsConfig{
+				ReShade:  true,
+				ProxyDLL: tc.proxyDLL,
+			}
+			if err := store.Save(cfg); err != nil {
+				t.Fatalf("Save failed: %v", err)
+			}
+
+			// Verify runner matches what planner.Build produces with full binary analysis.
+			previewPlan := planner.Build(cfg, inspect.Analysis{GraphicsAPIs: []inspect.GraphicsAPI{tc.api}})
+			_, env, err := Prepare([]string{"--", "/path/to/proton", "run", "game.exe"}, []string{"SteamAppId=" + tc.appID}, store)
+			if err != nil {
+				t.Fatalf("Prepare failed: %v", err)
+			}
+			gotOV := envToMap(env)["WINEDLLOVERRIDES"]
+			if gotOV != tc.wantOV {
+				t.Errorf("WINEDLLOVERRIDES = %q, want %q", gotOV, tc.wantOV)
+			}
+			if gotOV != previewPlan.WineDLLOverrides {
+				t.Errorf("runner WINEDLLOVERRIDES %q != preview %q", gotOV, previewPlan.WineDLLOverrides)
+			}
+		})
+	}
+}
+
+func TestPrepareMissingCommandErrors(t *testing.T) {
+	store := config.NewStore(t.TempDir())
+	if _, _, err := Prepare([]string{"--"}, nil, store); err == nil {
+		t.Fatalf("expected error for missing command after --")
+	}
+	if _, _, err := Prepare(nil, nil, store); err == nil {
+		t.Fatalf("expected error for empty args")
+	}
+}
+
+func envToMap(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}

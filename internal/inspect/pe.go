@@ -99,7 +99,7 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 		baseOff, ok := rvaToFileOffset(f.Sections, importDir.VirtualAddress)
 		if ok {
 			var desc [descSize]byte
-			for i := 0; i < maxEntries; i++ {
+			for i := range maxEntries {
 				if importDir.Size > 0 && uint32((i+1)*descSize) > importDir.Size {
 					break
 				}
@@ -130,7 +130,7 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 		baseOff, ok := rvaToFileOffset(f.Sections, delayDir.VirtualAddress)
 		if ok {
 			var desc [descSize]byte
-			for i := 0; i < maxEntries; i++ {
+			for i := range maxEntries {
 				if delayDir.Size > 0 && uint32((i+1)*descSize) > delayDir.Size {
 					break
 				}
@@ -166,10 +166,7 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 
 func rvaToFileOffset(sections []*pe.Section, rva uint32) (int64, bool) {
 	for _, s := range sections {
-		span := s.VirtualSize
-		if s.Size > span {
-			span = s.Size
-		}
+		span := max(s.Size, s.VirtualSize)
 		if rva >= s.VirtualAddress && rva < s.VirtualAddress+span {
 			rel := rva - s.VirtualAddress
 			if rel >= s.Size {

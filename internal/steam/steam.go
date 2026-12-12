@@ -23,15 +23,17 @@ type Root struct {
 
 // Game holds read-only Steam library metadata for an installed game.
 type Game struct {
-	AppID         string
-	Name          string
-	InstallDir    string
-	LibraryPath   string
-	SteamRoot     string
-	PrefixPath    string
-	ProtonVersion string
-	SizeOnDisk    int64
-	Artwork       Artwork
+	AppID           string
+	Name            string
+	InstallDir      string
+	LibraryPath     string
+	SteamRoot       string
+	PrefixPath      string
+	ProtonVersion   string
+	LaunchOptions   string
+	LocalConfigPath string
+	SizeOnDisk      int64
+	Artwork         Artwork
 }
 
 // knownToolAppIDs lists non-game Steam tools and runtimes that live in steamapps.
@@ -150,18 +152,21 @@ func ScanRoots(roots []Root) ([]Game, error) {
 				}
 
 				prefixPath, protonVersion := resolveCompatData(lib, root.Path, manifest.AppID)
+				launchOpts, localCfgPath, _ := ReadLaunchOptions(root.Path, manifest.AppID)
 
 				seenApp[manifest.AppID] = struct{}{}
 				games = append(games, Game{
-					AppID:         manifest.AppID,
-					Name:          manifest.Name,
-					InstallDir:    installPath,
-					LibraryPath:   lib,
-					SteamRoot:     root.Path,
-					PrefixPath:    prefixPath,
-					ProtonVersion: protonVersion,
-					SizeOnDisk:    manifest.SizeOnDisk,
-					Artwork:       FindArtwork(root.Path, manifest.AppID),
+					AppID:           manifest.AppID,
+					Name:            manifest.Name,
+					InstallDir:      installPath,
+					LibraryPath:     lib,
+					SteamRoot:       root.Path,
+					PrefixPath:      prefixPath,
+					ProtonVersion:   protonVersion,
+					LaunchOptions:   launchOpts,
+					LocalConfigPath: localCfgPath,
+					SizeOnDisk:      manifest.SizeOnDisk,
+					Artwork:         FindArtwork(root.Path, manifest.AppID),
 				})
 			}
 		}

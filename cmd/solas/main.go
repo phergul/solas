@@ -3,15 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/runner"
 	"github.com/phergul/solas/internal/steam"
 	"github.com/phergul/solas/internal/ui"
 )
@@ -23,19 +28,46 @@ type scanOutputEntry struct {
 	Analysis inspect.Analysis `json:"analysis"`
 }
 
+type previewOutput struct {
+	AppID      string            `json:"app_id"`
+	Game       *steam.Game       `json:"game,omitempty"`
+	Analysis   *inspect.Analysis `json:"analysis,omitempty"`
+	Configured bool              `json:"configured"`
+	Config     config.GameConfig `json:"config"`
+	Plan       planner.Plan      `json:"plan"`
+	Command    string            `json:"command_preview"`
+	DLLChain   string            `json:"dll_chain_summary"`
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(args []string) int {
 	if len(args) == 0 {
-		loader := func(ctx context.Context) ([]ui.GameEntry, error) {
-			return scanLibrary(ctx, "")
+		actions := ui.Actions{
+			Scan: func(ctx context.Context) ([]ui.GameEntry, error) {
+				return scanLibrary(ctx, "")
+			},
+			LoadConfig:  config.Load,
+			SaveConfig:  config.Save,
+			ResetConfig: config.Delete,
+			PlayGame:    launchSteamGame,
+			HookCommand: func() string { return steam.HookCommand(resolveSolasBin()) },
+			AutoHook:    autoHookGame,
 		}
-		return ui.Run(host.Detect(), loader)
+		return ui.Run(host.Detect(), actions)
 	}
 
 	switch args[0] {
+	case "run":
+		if err := runner.Run(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "solas run: %v\n", err)
+			return 1
+		}
+		return 0
+	case "preview":
+		return runPreview(args[1:])
 	case "scan":
 		return runScan(args[1:])
 	case "-h", "--help", "help":
@@ -48,6 +80,161 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "solas: unknown command or flag %q\n\n", args[0])
 		printUsageTo(os.Stderr)
 		return 2
+	}
+}
+
+func runPreview(args []string) int {
+	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	asJSON := fs.Bool("json", false, "output plan preview as JSON")
+	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
+	configDir := fs.String("config-dir", "", "override Solas config directory")
+
+	// Allow <appid> either before or after flags (e.g. `solas preview 1091500 --json`).
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"--steam-root": true,
+		"-steam-root":  true,
+		"--config-dir": true,
+		"-config-dir":  true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	if fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: solas preview [flags] <appid>")
+		return 2
+	}
+	appID := strings.TrimSpace(fs.Arg(0))
+
+	var (
+		store *config.Store
+		err   error
+	)
+	if strings.TrimSpace(*configDir) != "" {
+		store = config.NewStore(*configDir)
+	} else {
+		store, err = config.DefaultStore()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "solas preview: %v\n", err)
+			return 1
+		}
+	}
+
+	cfg, configured, err := store.Load(appID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "solas preview: %v\n", err)
+		return 1
+	}
+
+	var (
+		foundGame *steam.Game
+		analysis  inspect.Analysis
+	)
+	if games, scanErr := scanGames(*steamRoot); scanErr == nil {
+		for i := range games {
+			if games[i].AppID == appID {
+				g := games[i]
+				foundGame = &g
+				if a, aErr := inspect.Analyze(g.InstallDir); aErr == nil {
+					analysis = a
+				}
+				break
+			}
+		}
+	}
+
+	if foundGame == nil && !configured {
+		fmt.Fprintf(os.Stderr, "solas preview: app %s not found in Steam libraries and has no saved config\n", appID)
+		return 1
+	}
+
+	plan := planner.Build(cfg, analysis)
+
+	if *asJSON {
+		out := previewOutput{
+			AppID:      appID,
+			Game:       foundGame,
+			Configured: configured,
+			Config:     cfg,
+			Plan:       plan,
+			Command:    plan.CommandPreview(),
+			DLLChain:   plan.DLLChainSummary(),
+		}
+		if foundGame != nil {
+			a := analysis
+			out.Analysis = &a
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			fmt.Fprintf(os.Stderr, "solas preview: encode json: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	printPreview(os.Stdout, appID, foundGame, analysis, configured, plan)
+	return 0
+}
+
+func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, configured bool, plan planner.Plan) {
+	if game != nil {
+		fmt.Fprintf(w, "Game:             %s (AppID %s)\n", game.Name, appID)
+		if analysis.TargetDir != "" {
+			fmt.Fprintf(w, "Target Dir:       %s\n", analysis.TargetDir)
+		}
+		if len(analysis.GraphicsAPIs) > 0 {
+			fmt.Fprintf(w, "Graphics APIs:    %s (%s)\n", joinGraphicsAPIs(analysis.GraphicsAPIs), analysis.Arch)
+		}
+		hookStatus := "Not hooked"
+		if steam.IsHooked(game.LaunchOptions) {
+			hookStatus = "Hooked (" + game.LaunchOptions + ")"
+		} else if strings.TrimSpace(game.LaunchOptions) != "" {
+			hookStatus = "Not hooked (current: " + game.LaunchOptions + ")"
+		}
+		fmt.Fprintf(w, "Steam Hook:       %s\n", hookStatus)
+	} else {
+		fmt.Fprintf(w, "Game:             AppID %s (not installed locally)\n", appID)
+	}
+
+	if configured {
+		fmt.Fprintln(w, "Config State:     Saved")
+	} else {
+		fmt.Fprintln(w, "Config State:     Default (unconfigured)")
+	}
+
+	fmt.Fprintf(w, "DLL Chain:        %s\n", plan.DLLChainSummary())
+	if plan.WineDLLOverrides != "" {
+		fmt.Fprintf(w, "WINEDLLOVERRIDES: %s\n", plan.WineDLLOverrides)
+	} else {
+		fmt.Fprintln(w, "WINEDLLOVERRIDES: None")
+	}
+	if len(plan.INIEdits) > 0 {
+		edits := make([]string, len(plan.INIEdits))
+		for i, e := range plan.INIEdits {
+			edits[i] = e.File + " (" + e.Summary + ")"
+		}
+		fmt.Fprintf(w, "Planned INI:      %s\n", strings.Join(edits, "; "))
+	}
+
+	if keys := plan.EnvKeys(); len(keys) > 0 {
+		fmt.Fprintln(w, "Environment:")
+		for _, k := range keys {
+			fmt.Fprintf(w, "  %s=%s\n", k, plan.Env[k])
+		}
+	}
+
+	fmt.Fprintf(w, "Command Preview:  %s\n", plan.CommandPreview())
+
+	if len(plan.Warnings) > 0 {
+		fmt.Fprintln(w, "Warnings:")
+		for _, warn := range plan.Warnings {
+			fmt.Fprintf(w, "  [%s] %s\n", strings.ToUpper(string(warn.Severity)), warn.Message)
+		}
 	}
 }
 
@@ -96,16 +283,15 @@ func runScan(args []string) int {
 	return 0
 }
 
-func scanLibrary(ctx context.Context, steamRoot string) ([]ui.GameEntry, error) {
-	var (
-		games []steam.Game
-		err   error
-	)
+func scanGames(steamRoot string) ([]steam.Game, error) {
 	if strings.TrimSpace(steamRoot) != "" {
-		games, err = steam.ScanRoot(steamRoot)
-	} else {
-		games, err = steam.Scan()
+		return steam.ScanRoot(steamRoot)
 	}
+	return steam.Scan()
+}
+
+func scanLibrary(ctx context.Context, steamRoot string) ([]ui.GameEntry, error) {
+	games, err := scanGames(steamRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +313,65 @@ func scanLibrary(ctx context.Context, steamRoot string) ([]ui.GameEntry, error) 
 		}
 	}
 	return entries, nil
+}
+
+func resolveSolasBin() string {
+	if _, err := exec.LookPath("solas"); err == nil {
+		return "solas"
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	return "solas"
+}
+
+func launchSteamGame(appID string) error {
+	uri := "steam://rungameid/" + strings.TrimSpace(appID)
+	if path, err := exec.LookPath("xdg-open"); err == nil {
+		return exec.Command(path, uri).Start()
+	}
+	if path, err := exec.LookPath("steam"); err == nil {
+		return exec.Command(path, uri).Start()
+	}
+	return errors.New("neither xdg-open nor steam found in PATH")
+}
+
+func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
+	vdfPath := strings.TrimSpace(entry.Game.LocalConfigPath)
+	if vdfPath == "" && strings.TrimSpace(entry.Game.SteamRoot) != "" {
+		paths, err := steam.FindLocalConfigPaths(entry.Game.SteamRoot)
+		if err != nil {
+			return steam.HookResult{}, err
+		}
+		if len(paths) > 0 {
+			vdfPath = paths[0]
+		}
+	}
+	if vdfPath == "" {
+		return steam.HookResult{}, errors.New("no Steam localconfig.vdf found for this installation")
+	}
+	return steam.HookLocalConfig(vdfPath, entry.Game.AppID, resolveSolasBin())
+}
+
+func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			flags = append(flags, arg)
+			if valueFlags[arg] && !strings.Contains(arg, "=") && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return append(flags, positional...)
 }
 
 func printScanTable(w io.Writer, entries []ui.GameEntry) {
@@ -205,12 +450,15 @@ func printUsageTo(w *os.File) {
 
 Usage:
   solas                         Launch the GTK4 / Libadwaita GUI
+  solas run -- <command> ...    Steam launch wrapper (syscall.Exec)
+  solas preview [flags] <appid> Preview planned DLL chain, env, and command
   solas scan [flags]            Scan Steam libraries and inspect game binaries
   solas help                    Show this help message
   solas version                 Print version information
 
-Scan flags:
-  --json                        Output scan results as JSON
+Preview / Scan flags:
+  --json                        Output results as JSON
   --steam-root <path>           Override Steam root directory
+  --config-dir <path>           Override Solas config directory (preview only)
 `)
 }

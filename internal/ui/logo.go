@@ -55,9 +55,9 @@ func (c logoCache) loadTrimmed(path string) (cachedLogo, bool) {
 
 	minX, minY := srcW, srcH
 	maxX, maxY := -1, -1
-	for y := 0; y < srcH; y++ {
+	for y := range srcH {
 		rowOff := y * rgba.Stride
-		for x := 0; x < srcW; x++ {
+		for x := range srcW {
 			if rgba.Pix[rowOff+x*4+3] >= heroLogoAlphaMin {
 				if x < minX {
 					minX = x
