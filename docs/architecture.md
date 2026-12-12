@@ -1,0 +1,62 @@
+# Architecture
+
+## Binary Modes
+
+One `CGO_ENABLED=0` Go binary serves three entrypoints:
+- `solas` — GTK4 / Libadwaita GUI
+- `solas run -- %command%` — Steam launch wrapper (`syscall.Exec`, `<2ms`)
+- `solas scan` / `solas preview <appid>` / `solas apply <appid>` / `solas restore <appid>` — CLI
+
+## Domains
+
+| Domain | Scope | Mutates |
+| :--- | :--- | :--- |
+| **Discovery & Inspection** | Steam libraries, artwork, `compatdata`, PE binary analysis, Linux host probe | Nothing (read-only) |
+| **Catalog & Artifacts** | Remote manifests, RenoDX/Luma/ReShade/OptiScaler/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
+| **Game Files & DLL Injection** | Proxy chaining, `OptiScaler.ini` / `ReShade.ini` patching, atomic backup & restore | Game install dir, `~/.local/share/solas/backups/` |
+| **Wine / Proton Prefix** | `user.reg` `[Software\\Wine\\DllOverrides]`, prefix AppData configs (e.g. UE `Engine.ini`) | `compatdata/<appid>/pfx/` |
+| **Launch Environment & Wrappers** | HDR/Proton env vars, `gamescope`/`gamemoderun`/`mangohud`, extra game args | Nothing (runtime `execve`) |
+| **Launcher / Compatibility Integration** | `localconfig.vdf` `LaunchOptions` hook or `compatibilitytools.d` wrapper | Steam config (explicit user action) |
+
+Glue:
+- **Desired State (`internal/config`):** Per-game switches in `~/.config/solas/games/<appid>.json`.
+- **Planner (`internal/planner`):** Pure function `(GameConfig, GameAnalysis, CatalogMatch) -> Plan` shared by UI preview, `apply`, and `runner`.
+
+## Package Layout
+
+```text
+cmd/solas/main.go           # Subcommand dispatch (GUI, run, CLI)
+internal/
+├── steam/                  # Steam paths, VDF/ACF scanning, artwork, compatdata, hooks
+├── inspect/                # PE analysis (debug/pe), engine/upscaler/anti-cheat detection
+├── host/                   # Wayland/X11, GPU vendor, host tool availability
+├── catalog/                # Remote manifest & RenoDX index
+├── fetch/                  # HTTP download, SHA256 verification, zip/.7z extraction
+├── config/                 # XDG JSON read/write/delete
+├── planner/                # Pure DLL chain + env/wrapper plan builder
+├── apply/                  # Transactional file deploy/restore, INI & user.reg edits
+├── runner/                 # Steam launch wrapper (syscall.Exec)
+└── ui/                     # GTK4 / Libadwaita shell + Blueprint .blp + style.css
+```
+
+## XDG Paths
+
+```text
+~/.config/solas/config.json           # Global settings
+~/.config/solas/games/<appid>.json    # Per-game desired state
+~/.local/share/solas/backups/<appid>/ # Backed-up originals + applied file manifest
+~/.local/share/solas/shaders/         # Shared ReShade shaders/textures
+~/.cache/solas/downloads/             # Verified downloaded archives & DLLs
+~/.cache/solas/catalog.json           # Cached remote manifest & RenoDX index
+```
+
+## Approved Dependencies
+
+- `codeberg.org/puregotk/puregotk` — GTK4 / Libadwaita bindings (`CGO_ENABLED=0`)
+- `github.com/bodgit/sevenzip` — Pure-Go `.7z` extraction (OptiScaler)
+- `github.com/andygrunwald/vdf` — Read-only Steam VDF/ACF parsing
+- `golang.org/x/sync/errgroup` — Bounded concurrent scans and downloads
+
+Stdlib-only by rule:
+- `debug/pe` (binary inspection), `archive/zip` (ReShade `.exe` zip extraction), `net/http`, `crypto/sha256`, `encoding/json`, `flag`, `log/slog`, `syscall`.
+- Custom surgical line-preserving editors for `localconfig.vdf`, `.ini`, and Wine `user.reg`.
