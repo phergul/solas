@@ -8,6 +8,14 @@
 - State: plain XDG JSON files (`~/.config/solas/`). No SQLite, no ORM, no background daemon, no webview.
 - Prefer Go stdlib. Approved third-party deps are listed in `docs/architecture.md`.
 
+## Go Style (Go 1.27+)
+
+- Use modern Go stdlib idioms:
+  - `slices.Sorted(maps.Keys(m))` / `slices.Collect(maps.Keys(m))` instead of manual `make` + `range` + `append` + `sort.Strings`.
+  - `slices` (`Sort`, `SortFunc`, `Contains`, `DeleteFunc`, `Compact`) and `maps` (`Keys`, `Values`, `Clone`, `Copy`, `Equal`) instead of `sort.*` and manual loops.
+  - `any`, `min`/`max`, `clear`, `for i := range n`, `strings.Cut`/`CutPrefix`/`SplitSeq`, `errors.AsType[T]`, `wg.Go`, `t.Context()`, `new(expr)`, and `omitzero`.
+- Run `go fix ./...` if `make lint` reports modernizer diffs.
+
 ## Package Boundaries
 
 - `internal/ui` is presentation only. Zero domain logic, zero file/prefix/Steam mutations directly in UI handlers.
@@ -49,7 +57,8 @@ Run after changes:
 ```bash
 make build
 make test
+make lint
 SOLAS_SMOKE_EXIT=1 ./bin/solas
 ```
 
-All three must exit `0` with zero GTK/CSS warnings.
+All four must exit `0` with zero GTK/CSS warnings.
