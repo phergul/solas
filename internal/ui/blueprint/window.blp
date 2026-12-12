@@ -1,0 +1,83 @@
+using Gtk 4.0;
+using Adw 1;
+
+Adw.ApplicationWindow main_window {
+  title: "Solas";
+  default-width: 1120;
+  default-height: 740;
+  width-request: 720;
+  height-request: 520;
+
+  content: Adw.ToolbarView {
+    bottom-bar-style: flat;
+
+    content: Adw.NavigationSplitView split_view {
+      min-sidebar-width: 260;
+      max-sidebar-width: 340;
+      sidebar-width-fraction: 0.28;
+
+      sidebar: Adw.NavigationPage {
+        title: "Library";
+        tag: "sidebar";
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            title-widget: Adw.WindowTitle {
+              title: "Solas";
+            };
+          }
+
+          content: Adw.StatusPage sidebar_placeholder {
+            icon-name: "applications-games-symbolic";
+            title: "Library";
+            description: "Game scanning arrives in the next slice.";
+            styles ["compact"]
+          };
+        };
+      };
+
+      content: Adw.NavigationPage {
+        title: "Overview";
+        tag: "detail";
+
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            show-title: false;
+          }
+
+          content: Adw.StatusPage detail_placeholder {
+            icon-name: "preferences-desktop-display-symbolic";
+            title: "Solas";
+            description: "Linux-native graphics mod and Steam Proton launch manager.";
+          };
+        };
+      };
+    };
+
+    [bottom]
+    Box host_footer {
+      orientation: horizontal;
+      spacing: 12;
+      styles ["host-footer"]
+
+      Label host_session_label {
+        label: "Session: Unknown";
+        styles ["caption", "host-pill"]
+      }
+
+      Label host_gpu_label {
+        label: "GPU: Unknown";
+        styles ["caption", "host-pill"]
+      }
+
+      Box host_tools_box {
+        orientation: horizontal;
+        spacing: 6;
+        hexpand: true;
+        halign: end;
+      }
+    }
+  };
+}

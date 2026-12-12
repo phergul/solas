@@ -29,6 +29,12 @@
 - Never use map-based round-trip serializers for `localconfig.vdf`, `.ini`, or Wine `user.reg`; edit surgically to preserve comments, formatting, and headers.
 - Detect anti-cheat (`EasyAntiCheat`, `BattlEye`) and warn before enabling DLL injection.
 
+## Testing
+
+- Test risky invariants and real file formats only: transactional apply/restore (`t.TempDir()`), surgical `localconfig.vdf` / `user.reg` / `.ini` preservation & idempotency, `internal/planner` DLL/env matrix, and archive/VDF/catalog parsers with small fixtures.
+- Do not write unit tests for `internal/ui`, `internal/host`, stdlib behavior, or mock interfaces invented only for tests.
+- Validate UI via the smoke check (`SOLAS_SMOKE_EXIT=1 ./bin/solas`), not widget mocks.
+
 ## Documentation
 
 - Docs must be objective and current-state only: contracts, paths, invariants, tables, and commands.
