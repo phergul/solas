@@ -1,0 +1,269 @@
+package steam
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// InstallType identifies how Steam is installed on the host.
+type InstallType string
+
+const (
+	InstallNative  InstallType = "Native"
+	InstallFlatpak InstallType = "Flatpak"
+)
+
+// Root describes a discovered Steam installation root directory.
+type Root struct {
+	Path string
+	Type InstallType
+}
+
+// Game holds read-only Steam library metadata for an installed game.
+type Game struct {
+	AppID         string
+	Name          string
+	InstallDir    string
+	LibraryPath   string
+	SteamRoot     string
+	PrefixPath    string
+	ProtonVersion string
+	SizeOnDisk    int64
+	Artwork       Artwork
+}
+
+// knownToolAppIDs lists non-game Steam tools and runtimes that live in steamapps.
+var knownToolAppIDs = map[string]bool{
+	"228980":  true, // Steamworks Common Redistributables
+	"250820":  true, // SteamVR
+	"1070560": true, // Steam Linux Runtime 1.0 (scout)
+	"1391110": true, // Steam Linux Runtime 2.0 (soldier)
+	"1628350": true, // Steam Linux Runtime 3.0 (sniper)
+}
+
+// DiscoverRoots locates native and Flatpak Steam installations for the current user.
+func DiscoverRoots() []Root {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	return DiscoverRootsFromHome(home, os.Getenv("XDG_DATA_HOME"))
+}
+
+// DiscoverRootsFromHome locates Steam roots relative to home and optional xdgDataHome.
+func DiscoverRootsFromHome(home, xdgDataHome string) []Root {
+	var candidates []Root
+
+	if xdgDataHome = strings.TrimSpace(xdgDataHome); xdgDataHome != "" {
+		candidates = append(candidates, Root{
+			Path: filepath.Join(xdgDataHome, "Steam"),
+			Type: InstallNative,
+		})
+	}
+
+	candidates = append(candidates,
+		Root{Path: filepath.Join(home, ".local", "share", "Steam"), Type: InstallNative},
+		Root{Path: filepath.Join(home, ".steam", "steam"), Type: InstallNative},
+		Root{Path: filepath.Join(home, ".steam", "root"), Type: InstallNative},
+		Root{Path: filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"), Type: InstallFlatpak},
+	)
+
+	var roots []Root
+	seen := make(map[string]struct{})
+
+	for _, c := range candidates {
+		if !isDir(filepath.Join(c.Path, "steamapps")) {
+			continue
+		}
+		canonical := canonicalPath(c.Path)
+		if _, exists := seen[canonical]; exists {
+			continue
+		}
+		seen[canonical] = struct{}{}
+
+		installType := c.Type
+		if strings.Contains(canonical, filepath.Join(".var", "app", "com.valvesoftware.Steam")) {
+			installType = InstallFlatpak
+		}
+		roots = append(roots, Root{
+			Path: canonical,
+			Type: installType,
+		})
+	}
+
+	return roots
+}
+
+// Scan discovers all Steam installations on the host and returns all installed games.
+func Scan() ([]Game, error) {
+	roots := DiscoverRoots()
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	return ScanRoots(roots)
+}
+
+// ScanRoot scans a single explicit Steam root directory and its configured libraries.
+func ScanRoot(rootPath string) ([]Game, error) {
+	canonical := canonicalPath(rootPath)
+	installType := InstallNative
+	if strings.Contains(canonical, filepath.Join(".var", "app", "com.valvesoftware.Steam")) {
+		installType = InstallFlatpak
+	}
+	return ScanRoots([]Root{{Path: canonical, Type: installType}})
+}
+
+// ScanRoots scans the provided Steam roots and returns deduplicated, sorted games.
+func ScanRoots(roots []Root) ([]Game, error) {
+	var (
+		games   []Game
+		seenApp = make(map[string]struct{})
+	)
+
+	for _, root := range roots {
+		libs := resolveLibraries(root.Path)
+		for _, lib := range libs {
+			steamappsDir := filepath.Join(lib, "steamapps")
+			matches, err := filepath.Glob(filepath.Join(steamappsDir, "appmanifest_*.acf"))
+			if err != nil {
+				continue
+			}
+			sort.Strings(matches)
+
+			for _, acfPath := range matches {
+				manifest, err := ParseAppManifest(acfPath)
+				if err != nil {
+					continue
+				}
+				if isSteamTool(manifest.AppID, manifest.Name, manifest.InstallDir) {
+					continue
+				}
+				if _, exists := seenApp[manifest.AppID]; exists {
+					continue
+				}
+
+				installPath := filepath.Join(steamappsDir, "common", manifest.InstallDir)
+				if !isDir(installPath) {
+					continue
+				}
+
+				prefixPath, protonVersion := resolveCompatData(lib, root.Path, manifest.AppID)
+
+				seenApp[manifest.AppID] = struct{}{}
+				games = append(games, Game{
+					AppID:         manifest.AppID,
+					Name:          manifest.Name,
+					InstallDir:    installPath,
+					LibraryPath:   lib,
+					SteamRoot:     root.Path,
+					PrefixPath:    prefixPath,
+					ProtonVersion: protonVersion,
+					SizeOnDisk:    manifest.SizeOnDisk,
+					Artwork:       FindArtwork(root.Path, manifest.AppID),
+				})
+			}
+		}
+	}
+
+	sort.Slice(games, func(i, j int) bool {
+		ni := strings.ToLower(games[i].Name)
+		nj := strings.ToLower(games[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return games[i].AppID < games[j].AppID
+	})
+
+	return games, nil
+}
+
+func resolveLibraries(rootPath string) []string {
+	var (
+		libs []string
+		seen = make(map[string]struct{})
+	)
+
+	add := func(p string) {
+		if !isDir(filepath.Join(p, "steamapps")) {
+			return
+		}
+		canonical := canonicalPath(p)
+		if _, exists := seen[canonical]; exists {
+			return
+		}
+		seen[canonical] = struct{}{}
+		libs = append(libs, canonical)
+	}
+
+	add(rootPath)
+
+	vdfPath := filepath.Join(rootPath, "steamapps", "libraryfolders.vdf")
+	if parsedLibs, err := ParseLibraryFolders(vdfPath); err == nil {
+		for _, lib := range parsedLibs {
+			add(lib)
+		}
+	}
+
+	return libs
+}
+
+func resolveCompatData(libraryPath, steamRoot, appID string) (prefixPath, protonVersion string) {
+	candidates := []string{
+		filepath.Join(libraryPath, "steamapps", "compatdata", appID),
+	}
+	if steamRoot != "" && canonicalPath(steamRoot) != canonicalPath(libraryPath) {
+		candidates = append(candidates, filepath.Join(steamRoot, "steamapps", "compatdata", appID))
+	}
+
+	for _, compatDir := range candidates {
+		pfx := filepath.Join(compatDir, "pfx")
+		if isDir(pfx) {
+			prefixPath = pfx
+			if raw, err := os.ReadFile(filepath.Join(compatDir, "version")); err == nil {
+				protonVersion = strings.TrimSpace(string(raw))
+			}
+			return prefixPath, protonVersion
+		}
+	}
+
+	return "", ""
+}
+
+func isSteamTool(appID, name, installDir string) bool {
+	if knownToolAppIDs[appID] {
+		return true
+	}
+
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	lowerDir := strings.ToLower(strings.TrimSpace(installDir))
+
+	switch {
+	case strings.HasPrefix(lowerName, "proton "),
+		strings.HasPrefix(lowerName, "proton-"),
+		lowerName == "proton",
+		strings.HasPrefix(lowerDir, "proton "),
+		strings.HasPrefix(lowerDir, "proton-"):
+		return true
+	case strings.HasPrefix(lowerName, "steam linux runtime"):
+		return true
+	case lowerName == "steamworks common redistributables":
+		return true
+	}
+
+	return false
+}
+
+func canonicalPath(path string) string {
+	cleaned := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	return cleaned
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}

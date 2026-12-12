@@ -8,13 +8,10 @@ Adw.ApplicationWindow main_window {
   width-request: 720;
   height-request: 520;
 
-  content: Adw.ToolbarView {
-    bottom-bar-style: flat;
-
-    content: Adw.NavigationSplitView split_view {
-      min-sidebar-width: 260;
-      max-sidebar-width: 340;
-      sidebar-width-fraction: 0.28;
+  content: Adw.NavigationSplitView split_view {
+    min-sidebar-width: 280;
+    max-sidebar-width: 360;
+    sidebar-width-fraction: 0.29;
 
       sidebar: Adw.NavigationPage {
         title: "Library";
@@ -23,61 +20,293 @@ Adw.ApplicationWindow main_window {
         child: Adw.ToolbarView {
           [top]
           Adw.HeaderBar {
-            title-widget: Adw.WindowTitle {
+            title-widget: Adw.WindowTitle sidebar_title {
               title: "Solas";
+              subtitle: "";
             };
+
+            [end]
+            Button rescan_button {
+              icon-name: "view-refresh-symbolic";
+              tooltip-text: "Rescan Steam libraries";
+            }
           }
 
-          content: Adw.StatusPage sidebar_placeholder {
-            icon-name: "applications-games-symbolic";
-            title: "Library";
-            description: "Game scanning arrives in the next slice.";
-            styles ["compact"]
+          content: Box {
+            orientation: vertical;
+
+            Box {
+              margin-start: 10;
+              margin-end: 10;
+              margin-top: 6;
+              margin-bottom: 6;
+
+              SearchEntry sidebar_search {
+                placeholder-text: "Filter games…";
+                hexpand: true;
+              }
+            }
+
+            Stack sidebar_stack {
+              vexpand: true;
+              transition-type: crossfade;
+
+              StackPage {
+                name: "loading";
+                child: Box {
+                  orientation: vertical;
+                  spacing: 12;
+                  valign: center;
+                  halign: center;
+
+                  Spinner {
+                    spinning: true;
+                    width-request: 28;
+                    height-request: 28;
+                  }
+
+                  Label {
+                    label: "Scanning Steam libraries…";
+                    styles ["dim-label"]
+                  }
+                };
+              }
+
+              StackPage {
+                name: "empty";
+                child: Adw.StatusPage sidebar_empty {
+                  icon-name: "applications-games-symbolic";
+                  title: "No Games Found";
+                  description: "No installed Steam games were detected.";
+                  styles ["compact"]
+                };
+              }
+
+              StackPage {
+                name: "list";
+                child: ScrolledWindow {
+                  hscrollbar-policy: never;
+                  vexpand: true;
+
+                  child: ListBox game_list {
+                    selection-mode: single;
+                    styles ["navigation-sidebar"]
+                  };
+                };
+              }
+            }
           };
         };
       };
 
-      content: Adw.NavigationPage {
+      content: Adw.NavigationPage detail_nav_page {
         title: "Overview";
         tag: "detail";
 
         child: Adw.ToolbarView {
           [top]
           Adw.HeaderBar {
-            show-title: false;
+            title-widget: Adw.WindowTitle detail_title {
+              title: "";
+              subtitle: "";
+            };
           }
 
-          content: Adw.StatusPage detail_placeholder {
-            icon-name: "preferences-desktop-display-symbolic";
-            title: "Solas";
-            description: "Linux-native graphics mod and Steam Proton launch manager.";
+          content: Stack detail_stack {
+            vexpand: true;
+            hexpand: true;
+            transition-type: crossfade;
+
+            StackPage {
+              name: "empty";
+              child: Adw.StatusPage detail_empty {
+                icon-name: "preferences-desktop-display-symbolic";
+                title: "Solas";
+                description: "Select a Steam game from the sidebar to inspect its binary, engine, and runtime details.";
+              };
+            }
+
+            StackPage {
+              name: "game";
+              child: ScrolledWindow detail_scroll {
+                hscrollbar-policy: never;
+                vexpand: true;
+
+                  child: Adw.Clamp {
+                    maximum-size: 920;
+                    tightening-threshold: 640;
+                    margin-start: 20;
+                    margin-end: 20;
+                    margin-top: 16;
+                    margin-bottom: 24;
+
+                    child: Box {
+                      orientation: vertical;
+                      spacing: 20;
+
+                      Overlay hero_card {
+                        overflow: hidden;
+                        styles ["hero-card"]
+
+                        child: Box {
+                          height-request: 230;
+                          hexpand: true;
+                          styles ["hero-backdrop"]
+                        };
+
+                        [overlay]
+                        Picture hero_picture {
+                          content-fit: cover;
+                          can-shrink: true;
+                          hexpand: true;
+                          vexpand: true;
+                        }
+
+                        [overlay]
+                        Box {
+                          hexpand: true;
+                          vexpand: true;
+                          styles ["hero-scrim"]
+                        }
+
+                        [overlay]
+                        Box {
+                          orientation: vertical;
+                          spacing: 10;
+                          valign: end;
+                          halign: fill;
+                          margin-start: 20;
+                          margin-end: 20;
+                          margin-bottom: 18;
+
+                          Overlay hero_logo_wrap {
+                            halign: start;
+                            visible: false;
+
+                            child: Box hero_logo_spacer {
+                              width-request: 360;
+                              height-request: 84;
+                            };
+
+                            [overlay]
+                            Picture hero_logo {
+                              content-fit: contain;
+                              can-shrink: true;
+                              halign: fill;
+                              valign: fill;
+                            }
+                          }
+
+                          Label hero_title {
+                            label: "";
+                            xalign: 0;
+                            wrap: true;
+                            styles ["title-1", "hero-title"]
+                          }
+
+                          Box hero_badges_box {
+                            orientation: horizontal;
+                            spacing: 6;
+                          }
+                        }
+                      }
+
+                      Adw.PreferencesGroup {
+                        title: "Binary &amp; Engine";
+
+                        Adw.ActionRow row_executable {
+                          title: "Primary Executable";
+                          subtitle: "—";
+                          subtitle-selectable: true;
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_target_dir {
+                          title: "Target Directory";
+                          subtitle: "—";
+                          subtitle-selectable: true;
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_apis {
+                          title: "Graphics APIs";
+                          subtitle: "—";
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_engine {
+                          title: "Engine";
+                          subtitle: "—";
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_upscalers {
+                          title: "Detected Upscalers";
+                          subtitle: "—";
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_anticheat {
+                          title: "Anti-Cheat";
+                          subtitle: "None detected";
+                          use-markup: false;
+                          styles ["property"]
+                        }
+                      }
+
+                      Adw.PreferencesGroup {
+                        title: "Steam &amp; Proton";
+
+                        Adw.ActionRow row_appid {
+                          title: "Steam App ID";
+                          subtitle: "—";
+                          subtitle-selectable: true;
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_install_dir {
+                          title: "Install Directory";
+                          subtitle: "—";
+                          subtitle-selectable: true;
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_prefix {
+                          title: "Wine / Proton Prefix";
+                          subtitle: "—";
+                          subtitle-selectable: true;
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_proton {
+                          title: "Proton Version";
+                          subtitle: "—";
+                          use-markup: false;
+                          styles ["property"]
+                        }
+
+                        Adw.ActionRow row_existing_mods {
+                          title: "Existing Mod Files";
+                          subtitle: "None detected";
+                          subtitle-selectable: true;
+                          use-markup: false;
+                          styles ["property"]
+                        }
+                      }
+                    };
+                  };
+                };
+            }
           };
         };
       };
     };
-
-    [bottom]
-    Box host_footer {
-      orientation: horizontal;
-      spacing: 12;
-      styles ["host-footer"]
-
-      Label host_session_label {
-        label: "Session: Unknown";
-        styles ["caption", "host-pill"]
-      }
-
-      Label host_gpu_label {
-        label: "GPU: Unknown";
-        styles ["caption", "host-pill"]
-      }
-
-      Box host_tools_box {
-        orientation: horizontal;
-        spacing: 6;
-        hexpand: true;
-        halign: end;
-      }
-    }
-  };
 }

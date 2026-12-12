@@ -14,6 +14,7 @@
 - Core packages under `internal/` (outside `internal/ui`) must never import `puregotk` and must pass `go test ./...` headless.
 - `internal/planner` is pure: no filesystem, network, or env mutation. GUI preview, `internal/apply`, and `internal/runner` consume the same `Plan`.
 - Split `internal/ui` by area (`app.go`, `sidebar.go`, `detail.go`) rather than one monolithic file.
+- Keep files focused (~150–400 lines); split same-package files by concern when a file mixes unrelated jobs, without creating extra sub-packages.
 
 ## puregotk & Blueprint Rules
 

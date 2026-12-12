@@ -54,6 +54,7 @@ Primary proxy defaults to `dxgi.dll` (`d3d9.dll` for DX9, `opengl32.dll` for Ope
 | HDR — Gamescope | `DXVK_HDR=1` | `gamescope -W <w> -H <h> -r <hz> -f --hdr-enabled [--adaptive-sync] --` |
 | Native Wayland Driver | `PROTON_ENABLE_WAYLAND=1` | — |
 | Proton NTSync | `PROTON_USE_NTSYNC=1` | — |
+| FSR 4 Upgrade (FSR 3.1+ DX12 games) | `PROTON_FSR4_UPGRADE=1` | — |
 | Lossless Scaling (`lsfg-vk`) | `ENABLE_LSFG=1` | — |
 | GameMode | — | `gamemoderun` |
 | MangoHud | — | `mangohud` |

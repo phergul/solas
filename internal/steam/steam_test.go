@@ -1,0 +1,247 @@
+package steam
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseLibraryFoldersModernAndLegacy(t *testing.T) {
+	modernVDF := `"libraryfolders"
+{
+	"0"
+	{
+		"path"		"/home/user/.local/share/Steam"
+		"label"		""
+		"apps"
+		{
+			"1245620"		"51200000000"
+		}
+	}
+	"1"
+	{
+		"path"		"/mnt/games/SteamLibrary"
+		"label"		"Games SSD"
+	}
+}`
+
+	paths, err := ParseLibraryFoldersReader(strings.NewReader(modernVDF))
+	if err != nil {
+		t.Fatalf("ParseLibraryFoldersReader(modern) failed: %v", err)
+	}
+	want := []string{"/home/user/.local/share/Steam", "/mnt/games/SteamLibrary"}
+	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
+		t.Fatalf("modern paths = %v, want %v", paths, want)
+	}
+
+	legacyVDF := `"LibraryFolders"
+{
+	"TimeNextStatsReport"		"1600000000"
+	"ContentStatsID"		"-123456"
+	"1"		"/mnt/hdd/SteamLibrary"
+	"2"		"/mnt/nvme/SteamLibrary"
+}`
+
+	legacyPaths, err := ParseLibraryFoldersReader(strings.NewReader(legacyVDF))
+	if err != nil {
+		t.Fatalf("ParseLibraryFoldersReader(legacy) failed: %v", err)
+	}
+	wantLegacy := []string{"/mnt/hdd/SteamLibrary", "/mnt/nvme/SteamLibrary"}
+	if len(legacyPaths) != len(wantLegacy) || legacyPaths[0] != wantLegacy[0] || legacyPaths[1] != wantLegacy[1] {
+		t.Fatalf("legacy paths = %v, want %v", legacyPaths, wantLegacy)
+	}
+}
+
+func TestParseAppManifest(t *testing.T) {
+	acf := `"AppState"
+{
+	"appid"		"1091500"
+	"Universe"		"1"
+	"name"		"Cyberpunk 2077"
+	"StateFlags"		"4"
+	"installdir"		"Cyberpunk 2077"
+	"LastUpdated"		"1735000000"
+	"SizeOnDisk"		"85000000000"
+}`
+
+	m, err := ParseAppManifestReader(strings.NewReader(acf))
+	if err != nil {
+		t.Fatalf("ParseAppManifestReader failed: %v", err)
+	}
+	if m.AppID != "1091500" {
+		t.Errorf("AppID = %q, want %q", m.AppID, "1091500")
+	}
+	if m.Name != "Cyberpunk 2077" {
+		t.Errorf("Name = %q, want %q", m.Name, "Cyberpunk 2077")
+	}
+	if m.InstallDir != "Cyberpunk 2077" {
+		t.Errorf("InstallDir = %q, want %q", m.InstallDir, "Cyberpunk 2077")
+	}
+	if m.SizeOnDisk != 85000000000 {
+		t.Errorf("SizeOnDisk = %d, want %d", m.SizeOnDisk, int64(85000000000))
+	}
+	if m.StateFlags != 4 {
+		t.Errorf("StateFlags = %d, want 4", m.StateFlags)
+	}
+
+	// Missing appid must fail.
+	if _, err := ParseAppManifestReader(strings.NewReader(`"AppState" { "name" "Broken" }`)); err == nil {
+		t.Fatalf("expected error for manifest missing appid")
+	}
+}
+
+func TestFindArtworkLayouts(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "appcache", "librarycache")
+
+	// App 100: modern hashed subdirectory + direct hero
+	writeTestFile(t, filepath.Join(cache, "100", "library_hero.jpg"), "hero")
+	writeTestFile(t, filepath.Join(cache, "100", "abcdef1234", "library_600x900.jpg"), "capsule")
+	writeTestFile(t, filepath.Join(cache, "100", "abcdef1234", "logo.png"), "logo")
+
+	art100 := FindArtwork(root, "100")
+	if filepath.Base(art100.Hero) != "library_hero.jpg" {
+		t.Errorf("Hero = %q, want library_hero.jpg", art100.Hero)
+	}
+	if !strings.Contains(art100.Capsule, "abcdef1234") || filepath.Base(art100.Capsule) != "library_600x900.jpg" {
+		t.Errorf("Capsule = %q, want hashed subdir library_600x900.jpg", art100.Capsule)
+	}
+	if filepath.Base(art100.Logo) != "logo.png" {
+		t.Errorf("Logo = %q, want logo.png", art100.Logo)
+	}
+
+	// App 200: legacy flat fallback naming
+	writeTestFile(t, filepath.Join(cache, "200_header.jpg"), "legacy-capsule")
+	writeTestFile(t, filepath.Join(cache, "200_library_hero.png"), "legacy-hero")
+
+	art200 := FindArtwork(root, "200")
+	if filepath.Base(art200.Capsule) != "200_header.jpg" {
+		t.Errorf("legacy Capsule = %q, want 200_header.jpg", art200.Capsule)
+	}
+	if filepath.Base(art200.Hero) != "200_library_hero.png" {
+		t.Errorf("legacy Hero = %q, want 200_library_hero.png", art200.Hero)
+	}
+	if art200.Logo != "" {
+		t.Errorf("legacy Logo = %q, want empty", art200.Logo)
+	}
+}
+
+func TestDiscoverRootsAndScanLibraries(t *testing.T) {
+	home := t.TempDir()
+	nativeRoot := filepath.Join(home, ".local", "share", "Steam")
+	flatpakRoot := filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam")
+	extraLib := filepath.Join(t.TempDir(), "GamesDrive")
+
+	mustMkdirAll(t, filepath.Join(nativeRoot, "steamapps", "common", "Alpha Game"))
+	mustMkdirAll(t, filepath.Join(nativeRoot, "steamapps", "common", "Proton 9.0"))
+	mustMkdirAll(t, filepath.Join(nativeRoot, "steamapps", "common", "Steamworks Shared"))
+	mustMkdirAll(t, filepath.Join(nativeRoot, "steamapps", "compatdata", "1001", "pfx"))
+	writeTestFile(t, filepath.Join(nativeRoot, "steamapps", "compatdata", "1001", "version"), "9.0-4\n")
+
+	mustMkdirAll(t, filepath.Join(extraLib, "steamapps", "common", "Beta Game"))
+	mustMkdirAll(t, filepath.Join(extraLib, "steamapps", "compatdata", "2002", "pfx"))
+	writeTestFile(t, filepath.Join(extraLib, "steamapps", "compatdata", "2002", "version"), "GE-Proton9-22\n")
+
+	mustMkdirAll(t, filepath.Join(flatpakRoot, "steamapps", "common", "Gamma Game"))
+
+	// Create ~/.steam/steam symlink pointing to nativeRoot to verify deduplication.
+	mustMkdirAll(t, filepath.Join(home, ".steam"))
+	if err := os.Symlink(nativeRoot, filepath.Join(home, ".steam", "steam")); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+
+	// Write libraryfolders.vdf pointing to both nativeRoot and extraLib.
+	vdfContent := `"libraryfolders"
+{
+	"0"
+	{
+		"path"		"` + nativeRoot + `"
+	}
+	"1"
+	{
+		"path"		"` + extraLib + `"
+	}
+}`
+	writeTestFile(t, filepath.Join(nativeRoot, "steamapps", "libraryfolders.vdf"), vdfContent)
+
+	// App manifests in nativeRoot (1 real game + 2 tools that must be filtered out).
+	writeTestFile(t, filepath.Join(nativeRoot, "steamapps", "appmanifest_1001.acf"), `"AppState"
+{
+	"appid" "1001"
+	"name" "Alpha Game"
+	"installdir" "Alpha Game"
+	"SizeOnDisk" "1024"
+}`)
+	writeTestFile(t, filepath.Join(nativeRoot, "steamapps", "appmanifest_2805730.acf"), `"AppState"
+{
+	"appid" "2805730"
+	"name" "Proton 9.0"
+	"installdir" "Proton 9.0"
+}`)
+	writeTestFile(t, filepath.Join(nativeRoot, "steamapps", "appmanifest_228980.acf"), `"AppState"
+{
+	"appid" "228980"
+	"name" "Steamworks Common Redistributables"
+	"installdir" "Steamworks Shared"
+}`)
+
+	// App manifest in extraLib.
+	writeTestFile(t, filepath.Join(extraLib, "steamapps", "appmanifest_2002.acf"), `"AppState"
+{
+	"appid" "2002"
+	"name" "Beta Game"
+	"installdir" "Beta Game"
+	"SizeOnDisk" "2048"
+}`)
+
+	// App manifest in Flatpak root.
+	writeTestFile(t, filepath.Join(flatpakRoot, "steamapps", "appmanifest_3003.acf"), `"AppState"
+{
+	"appid" "3003"
+	"name" "Gamma Game"
+	"installdir" "Gamma Game"
+	"SizeOnDisk" "4096"
+}`)
+
+	roots := DiscoverRootsFromHome(home, "")
+	if len(roots) != 2 {
+		t.Fatalf("DiscoverRootsFromHome returned %d roots (%+v), want 2 (native deduped + flatpak)", len(roots), roots)
+	}
+	if roots[0].Type != InstallNative || roots[1].Type != InstallFlatpak {
+		t.Errorf("root types = [%s, %s], want [Native, Flatpak]", roots[0].Type, roots[1].Type)
+	}
+
+	games, err := ScanRoots(roots)
+	if err != nil {
+		t.Fatalf("ScanRoots failed: %v", err)
+	}
+	if len(games) != 3 {
+		t.Fatalf("ScanRoots returned %d games (%+v), want 3", len(games), games)
+	}
+
+	if games[0].AppID != "1001" || games[0].ProtonVersion != "9.0-4" || games[0].PrefixPath == "" {
+		t.Errorf("unexpected game[0]: %+v", games[0])
+	}
+	if games[1].AppID != "2002" || games[1].ProtonVersion != "GE-Proton9-22" || games[1].PrefixPath == "" {
+		t.Errorf("unexpected game[1]: %+v", games[1])
+	}
+	if games[2].AppID != "3003" || games[2].PrefixPath != "" {
+		t.Errorf("unexpected game[2]: %+v", games[2])
+	}
+}
+
+func mustMkdirAll(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	mustMkdirAll(t, filepath.Dir(path))
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}

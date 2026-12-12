@@ -1,0 +1,344 @@
+package inspect
+
+import (
+	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func TestAnalyzeUnrealEngineGame(t *testing.T) {
+	root := t.TempDir()
+
+	// Root bootstrapper stub (small) + real Win64-Shipping binary.
+	writePEFile(t, filepath.Join(root, "StellarGame.exe"), true, []string{"kernel32.dll"}, 128*1024)
+	shippingExe := filepath.Join(root, "StellarGame", "Binaries", "Win64", "StellarGame-Win64-Shipping.exe")
+	writePEFile(t, shippingExe, true, []string{"kernel32.dll", "d3d12.dll", "dxgi.dll"}, 2*1024*1024)
+
+	// UE markers (including IoStore .ucas), upscalers, EAC, and existing mod files.
+	writeFile(t, filepath.Join(root, "Engine", "Binaries", "Win64", "CrashReportClient.exe"), []byte("not-a-game"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Content", "Paks", "pakchunk0-Windows.ucas"), []byte("ucas"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "nvngx_dlss.dll"), []byte("dlss"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "nvngx_dlssg.dll"), []byte("dlssg"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "amd_fidelityfx_dx12.dll"), []byte("fsr31"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "libxess.dll"), []byte("xess"))
+	writeFile(t, filepath.Join(root, "EasyAntiCheat", "EasyAntiCheat_EOS.sys"), []byte("eac"))
+
+	// Existing mod files in target directory (RenoDX + Luma addons).
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "dxgi.dll"), []byte("proxy"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "ReShade.ini"), []byte("[GENERAL]"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "renodx-ue.addon64"), []byte("addon"))
+	writeFile(t, filepath.Join(root, "StellarGame", "Binaries", "Win64", "luma-dx12.addon64"), []byte("luma"))
+
+	got, err := Analyze(root)
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+
+	if got.PrimaryExe != shippingExe {
+		t.Errorf("PrimaryExe = %q, want %q", got.PrimaryExe, shippingExe)
+	}
+	if got.PrimaryRelExe != "StellarGame/Binaries/Win64/StellarGame-Win64-Shipping.exe" {
+		t.Errorf("PrimaryRelExe = %q", got.PrimaryRelExe)
+	}
+	if got.TargetDir != filepath.Dir(shippingExe) {
+		t.Errorf("TargetDir = %q, want %q", got.TargetDir, filepath.Dir(shippingExe))
+	}
+	if got.Arch != ArchX64 {
+		t.Errorf("Arch = %q, want %q", got.Arch, ArchX64)
+	}
+	if got.Engine != EngineUnreal {
+		t.Errorf("Engine = %q, want %q", got.Engine, EngineUnreal)
+	}
+	if !slices.Contains(got.GraphicsAPIs, APIDX12) {
+		t.Errorf("GraphicsAPIs = %v, want DX12", got.GraphicsAPIs)
+	}
+	for _, wantU := range []Upscaler{UpscalerDLSS, UpscalerDLSSG, UpscalerFSR31, UpscalerXeSS} {
+		if !slices.Contains(got.Upscalers, wantU) {
+			t.Errorf("Upscalers = %v, missing %s", got.Upscalers, wantU)
+		}
+	}
+	if !got.HasAntiCheat() || !slices.Contains(got.AntiCheat, AntiCheatEAC) {
+		t.Errorf("AntiCheat = %v, want EasyAntiCheat", got.AntiCheat)
+	}
+	wantMods := []string{"ReShade.ini", "dxgi.dll", "luma-dx12.addon64", "renodx-ue.addon64"}
+	if !slices.Equal(got.ExistingModFiles, wantMods) {
+		t.Errorf("ExistingModFiles = %v, want %v", got.ExistingModFiles, wantMods)
+	}
+}
+
+func TestAnalyzeFSRSplitAndStreamline(t *testing.T) {
+	t.Run("FSR 3.0 monolithic vs FSR 3.1+ loader", func(t *testing.T) {
+		fsr30Dir := t.TempDir()
+		writePEFile(t, filepath.Join(fsr30Dir, "Game30.exe"), true, []string{"d3d12.dll"}, 2*1024*1024)
+		writeFile(t, filepath.Join(fsr30Dir, "ffx_fsr3upscaler_x64.dll"), []byte("fsr30"))
+
+		got30, err := Analyze(fsr30Dir)
+		if err != nil {
+			t.Fatalf("Analyze(fsr30) failed: %v", err)
+		}
+		if !slices.Equal(got30.Upscalers, []Upscaler{UpscalerFSR3}) {
+			t.Errorf("FSR 3.0 Upscalers = %v, want [%s]", got30.Upscalers, UpscalerFSR3)
+		}
+
+		fsr31Dir := t.TempDir()
+		writePEFile(t, filepath.Join(fsr31Dir, "Game31.exe"), true, []string{"kernel32.dll"}, 2*1024*1024)
+		writeFile(t, filepath.Join(fsr31Dir, "amd_fidelityfx_loader_dx12.dll"), []byte("fsr31-loader"))
+
+		got31, err := Analyze(fsr31Dir)
+		if err != nil {
+			t.Fatalf("Analyze(fsr31) failed: %v", err)
+		}
+		if !slices.Equal(got31.Upscalers, []Upscaler{UpscalerFSR31}) {
+			t.Errorf("FSR 3.1+ Upscalers = %v, want [%s]", got31.Upscalers, UpscalerFSR31)
+		}
+		if !slices.Contains(got31.GraphicsAPIs, APIDX12) {
+			t.Errorf("FSR 3.1+ loader should hint DX12, got %v", got31.GraphicsAPIs)
+		}
+	})
+
+	t.Run("NVIDIA Streamline DLSS vs Reflex-only", func(t *testing.T) {
+		slDLSSDir := t.TempDir()
+		writePEFile(t, filepath.Join(slDLSSDir, "StreamlineGame.exe"), true, []string{"d3d12.dll"}, 2*1024*1024)
+		writeFile(t, filepath.Join(slDLSSDir, "sl.interposer.dll"), []byte("sl"))
+		writeFile(t, filepath.Join(slDLSSDir, "sl.dlss.dll"), []byte("dlss"))
+		writeFile(t, filepath.Join(slDLSSDir, "sl.dlss_g.dll"), []byte("dlssg"))
+		writeFile(t, filepath.Join(slDLSSDir, "sl.dlss_d.dll"), []byte("dlssd"))
+
+		gotDLSS, err := Analyze(slDLSSDir)
+		if err != nil {
+			t.Fatalf("Analyze(slDLSS) failed: %v", err)
+		}
+		if !gotDLSS.HasStreamline {
+			t.Errorf("HasStreamline = false, want true")
+		}
+		want := []Upscaler{UpscalerDLSS, UpscalerDLSSG, UpscalerDLSSD}
+		if !slices.Equal(gotDLSS.Upscalers, want) {
+			t.Errorf("Streamline Upscalers = %v, want %v", gotDLSS.Upscalers, want)
+		}
+
+		slReflexDir := t.TempDir()
+		writePEFile(t, filepath.Join(slReflexDir, "ReflexOnly.exe"), true, []string{"d3d11.dll"}, 2*1024*1024)
+		writeFile(t, filepath.Join(slReflexDir, "sl.interposer.dll"), []byte("sl"))
+		writeFile(t, filepath.Join(slReflexDir, "sl.reflex.dll"), []byte("reflex"))
+
+		gotReflex, err := Analyze(slReflexDir)
+		if err != nil {
+			t.Fatalf("Analyze(slReflex) failed: %v", err)
+		}
+		if !gotReflex.HasStreamline {
+			t.Errorf("HasStreamline = false, want true")
+		}
+		if len(gotReflex.Upscalers) != 0 {
+			t.Errorf("Reflex-only Streamline should not report upscalers, got %v", gotReflex.Upscalers)
+		}
+	})
+}
+
+func TestAnalyzeUnityAndBattlEye(t *testing.T) {
+	root := t.TempDir()
+
+	writePEFile(t, filepath.Join(root, "HollowUnity.exe"), true, []string{"kernel32.dll"}, 512*1024)
+	writePEFile(t, filepath.Join(root, "UnityCrashHandler64.exe"), true, []string{"kernel32.dll"}, 1024*1024)
+	writePEFile(t, filepath.Join(root, "UnityPlayer.dll"), true, []string{"d3d11.dll", "vulkan-1.dll"}, 0)
+	if err := os.MkdirAll(filepath.Join(root, "HollowUnity_Data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "BattlEye", "BEClient_x64.dll"), []byte("be"))
+
+	got, err := Analyze(root)
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+
+	if got.PrimaryRelExe != "HollowUnity.exe" {
+		t.Errorf("PrimaryRelExe = %q, want HollowUnity.exe", got.PrimaryRelExe)
+	}
+	if got.Engine != EngineUnity {
+		t.Errorf("Engine = %q, want Unity", got.Engine)
+	}
+	if !slices.Equal(got.GraphicsAPIs, []GraphicsAPI{APIDX11, APIVulkan}) {
+		t.Errorf("GraphicsAPIs = %v, want [DX11 Vulkan]", got.GraphicsAPIs)
+	}
+	if !slices.Equal(got.AntiCheat, []AntiCheat{AntiCheatBattlEye}) {
+		t.Errorf("AntiCheat = %v, want [BattlEye]", got.AntiCheat)
+	}
+}
+
+func TestAnalyzeLegacyDX9AndEACWrapper(t *testing.T) {
+	t.Run("x86 DX9", func(t *testing.T) {
+		root := t.TempDir()
+		writePEFile(t, filepath.Join(root, "ClassicRPG.exe"), false, []string{"d3d9.dll", "user32.dll"}, 2*1024*1024)
+
+		got, err := Analyze(root)
+		if err != nil {
+			t.Fatalf("Analyze failed: %v", err)
+		}
+		if got.Arch != ArchX86 {
+			t.Errorf("Arch = %q, want x86", got.Arch)
+		}
+		if !slices.Equal(got.GraphicsAPIs, []GraphicsAPI{APIDX9}) {
+			t.Errorf("GraphicsAPIs = %v, want [DX9]", got.GraphicsAPIs)
+		}
+		if got.HasAntiCheat() {
+			t.Errorf("unexpected AntiCheat: %v", got.AntiCheat)
+		}
+	})
+
+	t.Run("EAC wrapper skipped in favor of real exe", func(t *testing.T) {
+		root := t.TempDir()
+		writePEFile(t, filepath.Join(root, "Game", "start_protected_game.exe"), true, []string{"kernel32.dll"}, 512*1024)
+		writePEFile(t, filepath.Join(root, "Game", "eldenring.exe"), true, []string{"d3d12.dll"}, 6*1024*1024)
+
+		got, err := Analyze(root)
+		if err != nil {
+			t.Fatalf("Analyze failed: %v", err)
+		}
+		if got.PrimaryRelExe != "Game/eldenring.exe" {
+			t.Errorf("PrimaryRelExe = %q, want Game/eldenring.exe", got.PrimaryRelExe)
+		}
+		if !slices.Contains(got.AntiCheat, AntiCheatEAC) {
+			t.Errorf("AntiCheat = %v, want EasyAntiCheat", got.AntiCheat)
+		}
+	})
+}
+
+func TestAnalyzeNativeLinuxELFAndBatch(t *testing.T) {
+	elfDir := t.TempDir()
+	elfPath := filepath.Join(elfDir, "valheim.x86_64")
+	writeFile(t, elfPath, append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 128)...))
+	if err := os.Chmod(elfPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(elfDir, "UnityPlayer.so"), []byte("unity-so"))
+
+	source2Dir := t.TempDir()
+	cs2Path := filepath.Join(source2Dir, "game", "bin", "linuxsteamrt64", "cs2")
+	writeFile(t, cs2Path, append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 256)...))
+	if err := os.Chmod(cs2Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(source2Dir, "game", "bin", "linuxsteamrt64", "libengine2.so"), []byte("s2"))
+
+	dxDir := t.TempDir()
+	writePEFile(t, filepath.Join(dxDir, "Demo.exe"), true, []string{"d3d11.dll"}, 2*1024*1024)
+
+	results := AnalyzeAll(context.Background(), []string{elfDir, source2Dir, dxDir})
+	if len(results) != 3 {
+		t.Fatalf("AnalyzeAll returned %d results, want 3", len(results))
+	}
+	if !results[0].IsNativeLinux || results[0].PrimaryRelExe != "valheim.x86_64" || results[0].Engine != EngineUnity {
+		t.Errorf("results[0] = %+v, want native Linux Unity valheim.x86_64", results[0])
+	}
+	if !results[1].IsNativeLinux || results[1].PrimaryRelExe != "game/bin/linuxsteamrt64/cs2" || results[1].Engine != EngineSource2 {
+		t.Errorf("results[1] = %+v, want native Linux Source 2 cs2", results[1])
+	}
+	if results[2].IsNativeLinux || results[2].Arch != ArchX64 || !slices.Contains(results[2].GraphicsAPIs, APIDX11) {
+		t.Errorf("results[2] = %+v, want x64 DX11", results[2])
+	}
+}
+
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// writePEFile constructs a minimal valid PE32 (x86) or PE32+ (x64) file with an
+// .idata section containing an Import Directory Table referencing imports.
+func writePEFile(t *testing.T, path string, is64 bool, imports []string, minSize int) {
+	t.Helper()
+	data := buildMinimalPE(is64, imports)
+	if len(data) < minSize {
+		padded := make([]byte, minSize)
+		copy(padded, data)
+		data = padded
+	}
+	writeFile(t, path, data)
+}
+
+func buildMinimalPE(is64 bool, imports []string) []byte {
+	const (
+		peOffset      = 0x80
+		sectionRVA    = 0x1000
+		sectionFile   = 0x200
+		sectionSize   = 0x400
+		fileTotalSize = sectionFile + sectionSize
+	)
+
+	buf := make([]byte, fileTotalSize)
+
+	// DOS header: "MZ" and e_lfanew at 0x3c.
+	buf[0] = 'M'
+	buf[1] = 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3c:], peOffset)
+
+	// PE signature.
+	copy(buf[peOffset:], []byte{'P', 'E', 0, 0})
+
+	// COFF File Header (20 bytes) at peOffset+4.
+	coff := peOffset + 4
+	var (
+		machine     uint16
+		optHdrSize  uint16
+		optMagic    uint16
+		dataDirOff  int
+	)
+	if is64 {
+		machine = 0x8664 // IMAGE_FILE_MACHINE_AMD64
+		optHdrSize = 240 // OptionalHeader64 with 16 data directories
+		optMagic = 0x20b // PE32+
+		dataDirOff = 112
+	} else {
+		machine = 0x014c // IMAGE_FILE_MACHINE_I386
+		optHdrSize = 224 // OptionalHeader32 with 16 data directories
+		optMagic = 0x10b // PE32
+		dataDirOff = 96
+	}
+
+	binary.LittleEndian.PutUint16(buf[coff+0:], machine)
+	binary.LittleEndian.PutUint16(buf[coff+2:], 1)          // NumberOfSections
+	binary.LittleEndian.PutUint16(buf[coff+16:], optHdrSize)
+	binary.LittleEndian.PutUint16(buf[coff+18:], 0x0002)     // IMAGE_FILE_EXECUTABLE_IMAGE
+
+	// Optional Header at coff+20.
+	opt := coff + 20
+	binary.LittleEndian.PutUint16(buf[opt+0:], optMagic)
+	// NumberOfRvaAndSizes sits right before DataDirectory.
+	binary.LittleEndian.PutUint32(buf[opt+dataDirOff-4:], 16)
+
+	// DataDirectory[1] = Import Table (entry size 8 bytes, index 1 -> +8).
+	importTableSize := uint32((len(imports) + 1) * 20)
+	if len(imports) > 0 {
+		binary.LittleEndian.PutUint32(buf[opt+dataDirOff+8:], sectionRVA)
+		binary.LittleEndian.PutUint32(buf[opt+dataDirOff+12:], importTableSize)
+	}
+
+	// Section Header ".idata" (40 bytes) immediately after Optional Header.
+	sec := opt + int(optHdrSize)
+	copy(buf[sec+0:], []byte(".idata\x00\x00"))
+	binary.LittleEndian.PutUint32(buf[sec+8:], sectionSize)  // VirtualSize
+	binary.LittleEndian.PutUint32(buf[sec+12:], sectionRVA)  // VirtualAddress
+	binary.LittleEndian.PutUint32(buf[sec+16:], sectionSize) // SizeOfRawData
+	binary.LittleEndian.PutUint32(buf[sec+20:], sectionFile) // PointerToRawData
+	binary.LittleEndian.PutUint32(buf[sec+36:], 0xc0000040)  // Initialized data | Read | Write
+
+	// Populate IMAGE_IMPORT_DESCRIPTOR entries (20 bytes each) + DLL name strings in .idata.
+	nameCursor := int(importTableSize)
+	for i, dll := range imports {
+		desc := sectionFile + i*20
+		nameRVA := uint32(sectionRVA + nameCursor)
+		// OriginalFirstThunk = 0, TimeDateStamp = 0, ForwarderChain = 0, Name = nameRVA, FirstThunk = 0
+		binary.LittleEndian.PutUint32(buf[desc+12:], nameRVA)
+		copy(buf[sectionFile+nameCursor:], dll)
+		nameCursor += len(dll) + 1 // null terminator
+	}
+
+	return buf
+}
