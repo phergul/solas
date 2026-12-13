@@ -15,6 +15,9 @@ import (
 	"github.com/phergul/solas/internal/planner"
 )
 
+// ErrUsage indicates invalid or incomplete arguments passed to `solas run`.
+var ErrUsage = errors.New("usage: solas run [--app-id <id>] -- <command> [args...]")
+
 // Run resolves the current Steam game's Solas config, merges environment and wrappers,
 // and replaces the current process via syscall.Exec.
 func Run(args []string) error {
@@ -81,7 +84,7 @@ func ParseRunArgs(args []string) (cmdArgs []string, appIDOverride string, err er
 		}
 		if tok == "--app-id" {
 			if i+1 >= len(args) {
-				return nil, "", errors.New("solas run: --app-id requires a value")
+				return nil, "", errors.New("--app-id requires a value")
 			}
 			appIDOverride = args[i+1]
 			i += 2
@@ -98,7 +101,7 @@ func ParseRunArgs(args []string) (cmdArgs []string, appIDOverride string, err er
 
 	cmdArgs = args[i:]
 	if len(cmdArgs) == 0 {
-		return nil, "", errors.New("usage: solas run -- <command> [args...]")
+		return nil, "", ErrUsage
 	}
 	return slices.Clone(cmdArgs), appIDOverride, nil
 }

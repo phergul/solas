@@ -31,20 +31,9 @@ func runApply(args []string) int {
 	shadersDir := fs.String("shaders-dir", "", "override shared ReShade shaders directory")
 	force := fs.Bool("force", false, "allow DLL injection even when anti-cheat is detected")
 
-	reordered := reorderFlagsFirst(args, map[string]bool{
-		"--steam-root":  true,
-		"-steam-root":   true,
-		"--config-dir":  true,
-		"-config-dir":   true,
-		"--backup-dir":  true,
-		"-backup-dir":   true,
-		"--cache-dir":   true,
-		"-cache-dir":    true,
-		"--shaders-dir": true,
-		"-shaders-dir":  true,
-	})
+	reordered := reorderFlagsFirst(args, fs)
 	if err := fs.Parse(reordered); err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
@@ -135,12 +124,9 @@ func runRestore(args []string) int {
 	asJSON := fs.Bool("json", false, "output restore result as JSON")
 	backupDir := fs.String("backup-dir", "", "override Solas backups directory")
 
-	reordered := reorderFlagsFirst(args, map[string]bool{
-		"--backup-dir": true,
-		"-backup-dir":  true,
-	})
+	reordered := reorderFlagsFirst(args, fs)
 	if err := fs.Parse(reordered); err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
@@ -169,7 +155,10 @@ func runRestore(args []string) int {
 			if *asJSON {
 				enc := json.NewEncoder(os.Stdout)
 				enc.SetIndent("", "  ")
-				_ = enc.Encode(apply.RestoreResult{AppID: appID, Restored: false})
+				if encErr := enc.Encode(apply.RestoreResult{AppID: appID, Restored: false}); encErr != nil {
+					fmt.Fprintf(os.Stderr, "solas restore: encode json: %v\n", encErr)
+					return 1
+				}
 				return 0
 			}
 			fmt.Printf("No applied Solas mods found for AppID %s.\n", appID)

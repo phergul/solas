@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -82,19 +84,56 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
-	for v := range rsSeen {
-		summary.ReShadeVersions = append(summary.ReShadeVersions, v)
-	}
-	slices.Sort(summary.ReShadeVersions)
-	slices.Reverse(summary.ReShadeVersions)
+	summary.ReShadeVersions = slices.Collect(maps.Keys(rsSeen))
+	slices.SortFunc(summary.ReShadeVersions, compareVersionsDesc)
 
-	for v := range optiSeen {
-		summary.OptiScalerVersions = append(summary.OptiScalerVersions, v)
-	}
-	slices.Sort(summary.OptiScalerVersions)
-	slices.Reverse(summary.OptiScalerVersions)
+	summary.OptiScalerVersions = slices.Collect(maps.Keys(optiSeen))
+	slices.SortFunc(summary.OptiScalerVersions, compareVersionsDesc)
 
 	return summary, nil
+}
+
+func compareVersionsDesc(a, b string) int {
+	pa := splitNumericVersion(a)
+	pb := splitNumericVersion(b)
+	for i := range max(len(pa), len(pb)) {
+		va, vb := 0, 0
+		if i < len(pa) {
+			va = pa[i]
+		}
+		if i < len(pb) {
+			vb = pb[i]
+		}
+		if c := cmp.Compare(vb, va); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(b, a)
+}
+
+func splitNumericVersion(v string) []int {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if v == "" {
+		return nil
+	}
+	var out []int
+	for seg := range strings.SplitSeq(v, ".") {
+		end := 0
+		for end < len(seg) && seg[end] >= '0' && seg[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			out = append(out, 0)
+			continue
+		}
+		n, err := strconv.Atoi(seg[:end])
+		if err != nil {
+			out = append(out, 0)
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // ClearCache removes all cached downloads, sidecars, and extracted DLLs inside CacheDir.

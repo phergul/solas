@@ -78,6 +78,10 @@ func run(args []string) int {
 	switch args[0] {
 	case "run":
 		if err := runner.Run(args[1:]); err != nil {
+			if errors.Is(err, runner.ErrUsage) {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 			fmt.Fprintf(os.Stderr, "solas run: %v\n", err)
 			return 1
 		}
@@ -111,14 +115,9 @@ func runPreview(args []string) int {
 	configDir := fs.String("config-dir", "", "override Solas config directory")
 
 	// Allow <appid> either before or after flags (e.g. `solas preview 1091500 --json`).
-	reordered := reorderFlagsFirst(args, map[string]bool{
-		"--steam-root": true,
-		"-steam-root":  true,
-		"--config-dir": true,
-		"-config-dir":  true,
-	})
+	reordered := reorderFlagsFirst(args, fs)
 	if err := fs.Parse(reordered); err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
@@ -290,7 +289,7 @@ func runScan(args []string) int {
 	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
 
 	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
@@ -506,7 +505,19 @@ func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
 	return steam.HookLocalConfig(vdfPath, entry.Game.AppID, resolveSolasBin())
 }
 
-func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
+func reorderFlagsFirst(args []string, fs *flag.FlagSet) []string {
+	type boolFlag interface {
+		IsBoolFlag() bool
+	}
+	valueFlags := make(map[string]bool)
+	fs.VisitAll(func(f *flag.Flag) {
+		if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+			return
+		}
+		valueFlags["-"+f.Name] = true
+		valueFlags["--"+f.Name] = true
+	})
+
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -610,22 +621,23 @@ func printUsageTo(w *os.File) {
 	fmt.Fprintf(w, `Linux-native graphics mod and Steam Proton launch manager
 
 Usage:
-  solas                         Launch the GTK4 / Libadwaita GUI
-  solas run -- <command> ...    Steam launch wrapper (syscall.Exec)
-  solas preview [flags] <appid> Preview planned DLL chain, env, and command
-  solas apply [flags] <appid>   Deploy planned mod DLLs, INIs, and Wine overrides
-  solas restore [flags] <appid> Remove deployed mods and restore backups
-  solas scan [flags]            Scan Steam libraries and inspect game binaries
-  solas help                    Show this help message
-  solas version                 Print version information
+  solas                              Launch the GTK4 / Libadwaita GUI
+  solas run [--app-id <id>] -- ...   Steam launch wrapper (syscall.Exec)
+  solas preview [flags] <appid>      Preview planned DLL chain, env, and command
+  solas apply [flags] <appid>        Deploy planned mod DLLs, INIs, and Wine overrides
+  solas restore [flags] <appid>      Remove deployed mods and restore backups
+  solas scan [flags]                 Scan Steam libraries and inspect game binaries
+  solas help                         Show this help message
+  solas version                      Print version information
 
 Flags:
-  --json                        Output results as JSON
-  --steam-root <path>           Override Steam root directory (scan, preview, apply)
-  --config-dir <path>           Override Solas config directory (preview, apply)
-  --backup-dir <path>           Override Solas backups directory (apply, restore)
-  --cache-dir <path>            Override Solas downloads cache directory (apply)
-  --shaders-dir <path>          Override shared ReShade shaders directory (apply)
-  --force                       Allow DLL injection when anti-cheat is detected (apply)
+  --app-id <id>                      Explicit Steam App ID override (run)
+  --json                             Output results as JSON
+  --steam-root <path>                Override Steam root directory (scan, preview, apply)
+  --config-dir <path>                Override Solas config directory (preview, apply)
+  --backup-dir <path>                Override Solas backups directory (apply, restore)
+  --cache-dir <path>                 Override Solas downloads cache directory (apply)
+  --shaders-dir <path>               Override shared ReShade shaders directory (apply)
+  --force                            Allow DLL injection when anti-cheat is detected (apply)
 `)
 }

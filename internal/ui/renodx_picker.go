@@ -25,19 +25,23 @@ type renoDXPickerDialog struct {
 	stack        *gtk.Stack
 	listBox      *gtk.ListBox
 
-	allItems []renoDXPickerItem
-	filtered []renoDXPickerItem
-	selected string
-	onPicked func(addon string)
+	allItems      []renoDXPickerItem
+	rows          []*adw.ActionRow
+	firstVisible  int
+	selected      string
+	resettingText bool
+	onPicked      func(addon string)
 
 	// Retained GTK signal closures so Go GC cannot collect active handlers.
-	cbSearchChanged func(gtk.SearchEntry)
-	cbRowActivated  func(gtk.ListBox, uintptr)
+	cbSearchChanged  func(gtk.SearchEntry)
+	cbSearchActivate func(gtk.SearchEntry)
+	cbRowActivated   func(gtk.ListBox, uintptr)
 }
 
 func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWindow) *renoDXPickerDialog {
 	p := &renoDXPickerDialog{
 		parentWindow: parentWindow,
+		firstVisible: -1,
 	}
 
 	if obj := builder.GetObject("renodx_picker_dialog"); obj != nil {
@@ -55,9 +59,19 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 
 	if p.searchEntry != nil {
 		p.cbSearchChanged = func(_ gtk.SearchEntry) {
+			if p.resettingText {
+				return
+			}
 			p.applyFilter()
 		}
 		p.searchEntry.ConnectSearchChanged(&p.cbSearchChanged)
+
+		p.cbSearchActivate = func(_ gtk.SearchEntry) {
+			if p.firstVisible >= 0 && p.firstVisible < len(p.allItems) {
+				p.pickIndex(p.firstVisible)
+			}
+		}
+		p.searchEntry.ConnectActivate(&p.cbSearchActivate)
 	}
 
 	if p.listBox != nil {
@@ -66,22 +80,25 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 				return
 			}
 			row := gtk.ListBoxRowNewFromInternalPtr(rowPtr)
-			idx := int(row.GetIndex())
-			if idx < 0 || idx >= len(p.filtered) {
-				return
-			}
-			chosen := p.filtered[idx].value
-			if p.dialog != nil {
-				p.dialog.Close()
-			}
-			if p.onPicked != nil {
-				p.onPicked(chosen)
-			}
+			p.pickIndex(int(row.GetIndex()))
 		}
 		p.listBox.ConnectRowActivated(&p.cbRowActivated)
 	}
 
 	return p
+}
+
+func (p *renoDXPickerDialog) pickIndex(idx int) {
+	if idx < 0 || idx >= len(p.allItems) {
+		return
+	}
+	chosen := p.allItems[idx].value
+	if p.dialog != nil {
+		p.dialog.Close()
+	}
+	if p.onPicked != nil {
+		p.onPicked(chosen)
+	}
 }
 
 func (p *renoDXPickerDialog) Present(
@@ -97,9 +114,12 @@ func (p *renoDXPickerDialog) Present(
 	p.selected = strings.TrimSpace(currentOverride)
 	p.onPicked = onPicked
 	p.allItems = buildRenoDXPickerItems(options, autoMatch, p.selected)
+	p.rebuildRows()
 
 	if p.searchEntry != nil {
+		p.resettingText = true
 		p.searchEntry.SetText("")
+		p.resettingText = false
 	}
 	p.applyFilter()
 	p.dialog.Present(&p.parentWindow.Widget)
@@ -108,31 +128,15 @@ func (p *renoDXPickerDialog) Present(
 	}
 }
 
-func (p *renoDXPickerDialog) applyFilter() {
-	if p.listBox == nil || p.stack == nil {
+func (p *renoDXPickerDialog) rebuildRows() {
+	if p.listBox == nil {
 		return
 	}
-
-	query := ""
-	if p.searchEntry != nil {
-		query = strings.ToLower(strings.TrimSpace(p.searchEntry.GetText()))
-	}
-
-	p.filtered = p.filtered[:0]
-	for _, item := range p.allItems {
-		if query == "" || strings.Contains(item.search, query) {
-			p.filtered = append(p.filtered, item)
-		}
-	}
-
 	p.listBox.RemoveAll()
+	clear(p.rows)
+	p.rows = make([]*adw.ActionRow, len(p.allItems))
 
-	if len(p.filtered) == 0 {
-		p.stack.SetVisibleChildName("empty")
-		return
-	}
-
-	for _, item := range p.filtered {
+	for i, item := range p.allItems {
 		row := adw.NewActionRow()
 		row.SetUseMarkup(false)
 		row.SetActivatable(true)
@@ -150,8 +154,39 @@ func (p *renoDXPickerDialog) applyFilter() {
 		}
 
 		p.listBox.Append(&row.Widget)
+		p.rows[i] = row
+	}
+}
+
+func (p *renoDXPickerDialog) applyFilter() {
+	if p.listBox == nil || p.stack == nil {
+		return
 	}
 
+	query := ""
+	if p.searchEntry != nil {
+		query = strings.ToLower(strings.TrimSpace(p.searchEntry.GetText()))
+	}
+
+	visibleCount := 0
+	p.firstVisible = -1
+	for i, item := range p.allItems {
+		matches := query == "" || strings.Contains(item.search, query)
+		if i < len(p.rows) && p.rows[i] != nil {
+			p.rows[i].SetVisible(matches)
+		}
+		if matches {
+			if p.firstVisible < 0 {
+				p.firstVisible = i
+			}
+			visibleCount++
+		}
+	}
+
+	if visibleCount == 0 {
+		p.stack.SetVisibleChildName("empty")
+		return
+	}
 	p.stack.SetVisibleChildName("list")
 }
 

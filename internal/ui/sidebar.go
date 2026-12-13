@@ -132,6 +132,12 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 	return s
 }
 
+func (s *Sidebar) FocusSearch() {
+	if s.searchEntry != nil {
+		s.searchEntry.GrabFocus()
+	}
+}
+
 func (s *Sidebar) SetLoading(loading bool) {
 	if s.rescanButton != nil {
 		s.rescanButton.SetSensitive(!loading)
@@ -430,7 +436,7 @@ func buildSidebarRow(entry GameEntry, capsules *textureCache) (*gtk.ListBoxRow, 
 		icon.SetPixelSize(18)
 		icon.SetHalign(gtk.AlignCenterValue)
 		icon.SetValign(gtk.AlignCenterValue)
-		icon.AddCssClass("dim-label")
+		icon.AddCssClass("dimmed")
 		thumbWrap.AddOverlay(&icon.Widget)
 	}
 	outer.Append(&thumbWrap.Widget)
@@ -450,7 +456,7 @@ func buildSidebarRow(entry GameEntry, capsules *textureCache) (*gtk.ListBoxRow, 
 		subLbl.SetXalign(0)
 		subLbl.SetEllipsize(pango.EllipsizeEndValue)
 		subLbl.AddCssClass("caption")
-		subLbl.AddCssClass("sidebar-row-sub")
+		subLbl.AddCssClass("dimmed")
 		textBox.Append(&subLbl.Widget)
 	}
 

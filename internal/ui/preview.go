@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -39,10 +40,11 @@ type detailPreview struct {
 	btnOpenInstallDir *gtk.Button
 	btnOpenPrefix     *gtk.Button
 
-	openPath   func(string) error
-	targetDir  string
-	installDir string
-	prefixPath string
+	openPath     func(string) error
+	targetDir    string
+	installDir   string
+	prefixPath   string
+	lastWarnings []planner.Warning
 
 	// Retained GTK signal closures.
 	cbOpenTargetDir  func(gtk.Button)
@@ -204,6 +206,10 @@ func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
 	if p.warningsBox == nil {
 		return
 	}
+	if slices.Equal(p.lastWarnings, warnings) {
+		return
+	}
+	p.lastWarnings = slices.Clone(warnings)
 	clearBoxChildren(p.warningsBox)
 
 	if len(warnings) == 0 {
@@ -215,18 +221,23 @@ func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
 		card := gtk.NewBox(gtk.OrientationHorizontalValue, 10)
 		card.AddCssClass("plan-warning-card")
 		iconName := "dialog-warning-symbolic"
+		severityLabel := "Warning"
 		switch w.Severity {
 		case planner.SeverityDanger:
 			card.AddCssClass("plan-warning-danger")
 			iconName = "dialog-error-symbolic"
+			severityLabel = "Danger"
 		case planner.SeverityInfo:
 			card.AddCssClass("plan-warning-info")
 			iconName = "dialog-information-symbolic"
+			severityLabel = "Information"
 		}
+		card.SetTooltipText(severityLabel)
 
 		icon := gtk.NewImageFromIconName(iconName)
 		icon.SetPixelSize(18)
 		icon.SetValign(gtk.AlignCenterValue)
+		icon.SetTooltipText(severityLabel)
 		card.Append(&icon.Widget)
 
 		lbl := gtk.NewLabel(w.Message)
@@ -342,7 +353,7 @@ func setRowSubtitle(row *adw.ActionRow, text string) {
 
 func fallbackDash(s string) string {
 	if strings.TrimSpace(s) == "" {
-		return "—"
+		return "-"
 	}
 	return s
 }

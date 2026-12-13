@@ -11,13 +11,9 @@
   font-weight: 600;
 }
 
-.sidebar-row-sub {
-  opacity: 0.72;
-}
-
 .hero-card {
   border-radius: 14px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 2px 10px var(--card-shade-color);
 }
 
 .hero-backdrop {
@@ -49,7 +45,7 @@
 .hero-pill-warning {
   padding: 3px 10px;
   border-radius: 999px;
-  background-color: rgba(229, 165, 10, 0.28);
+  background-color: color-mix(in srgb, var(--warning-color) 28%, transparent);
   color: #ffd57a;
   font-weight: 700;
 }
@@ -57,7 +53,7 @@
 .hero-pill-accent {
   padding: 3px 10px;
   border-radius: 999px;
-  background-color: rgba(53, 132, 228, 0.34);
+  background-color: color-mix(in srgb, var(--accent-color) 34%, transparent);
   color: #cfe6ff;
   font-weight: 700;
 }
@@ -65,33 +61,33 @@
 .plan-warning-card {
   padding: 10px 14px;
   border-radius: 10px;
-  background-color: rgba(229, 165, 10, 0.14);
-  border: 1px solid rgba(229, 165, 10, 0.35);
+  background-color: color-mix(in srgb, var(--warning-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning-color) 35%, transparent);
 }
 
 .plan-warning-danger {
-  background-color: rgba(224, 27, 36, 0.15);
-  border-color: rgba(224, 27, 36, 0.42);
+  background-color: color-mix(in srgb, var(--error-color) 15%, transparent);
+  border-color: color-mix(in srgb, var(--error-color) 42%, transparent);
 }
 
 .plan-warning-info {
-  background-color: rgba(53, 132, 228, 0.12);
-  border-color: rgba(53, 132, 228, 0.32);
+  background-color: color-mix(in srgb, var(--accent-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 32%, transparent);
 }
 
 .status-pill {
   padding: 2px 9px;
   border-radius: 999px;
   font-weight: 600;
-  background-color: alpha(currentColor, 0.12);
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
 }
 
 .status-pill-pending {
-  background-color: rgba(229, 165, 10, 0.18);
+  background-color: color-mix(in srgb, var(--warning-color) 18%, transparent);
   color: var(--warning-color);
 }
 
 .status-pill-applied {
-  background-color: rgba(51, 209, 122, 0.16);
+  background-color: color-mix(in srgb, var(--success-color) 16%, transparent);
   color: var(--success-color);
 }

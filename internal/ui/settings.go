@@ -386,7 +386,14 @@ func (s *SettingsDialog) handlePendingRefresh() {
 }
 
 func (s *SettingsDialog) toast(msg string) {
-	if s.notifyToast != nil && msg != "" {
+	if msg == "" {
+		return
+	}
+	if s.dialog != nil {
+		s.dialog.AddToast(adw.NewToast(msg))
+		return
+	}
+	if s.notifyToast != nil {
 		s.notifyToast(msg)
 	}
 }

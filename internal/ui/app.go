@@ -107,12 +107,18 @@ type App struct {
 	appCancel context.CancelFunc
 
 	// Retain GTK/GLib callback closures and GActions on the struct so Go's GC cannot collect active handlers.
-	prefsAction   *gio.SimpleAction
-	onPreferences func(gio.SimpleAction, uintptr)
-	onActivate    func(gio.Application)
-	onShutdown    func(gio.Application)
-	onSmokeExit   glib.SourceFunc
-	onScanApplied glib.SourceFunc
+	prefsAction       *gio.SimpleAction
+	focusSearchAction *gio.SimpleAction
+	rescanAction      *gio.SimpleAction
+	quitAction        *gio.SimpleAction
+	onPreferences     func(gio.SimpleAction, uintptr)
+	onFocusSearch     func(gio.SimpleAction, uintptr)
+	onRescanAction    func(gio.SimpleAction, uintptr)
+	onQuitAction      func(gio.SimpleAction, uintptr)
+	onActivate        func(gio.Application)
+	onShutdown        func(gio.Application)
+	onSmokeExit       glib.SourceFunc
+	onScanApplied     glib.SourceFunc
 }
 
 // Run initializes and runs the Solas GTK4/Libadwaita GUI.
@@ -221,6 +227,38 @@ func (a *App) activate() {
 	}
 	a.prefsAction.ConnectActivate(&a.onPreferences)
 	a.adwApp.AddAction(a.prefsAction)
+	a.adwApp.SetAccelsForAction("app.preferences", []string{"<Primary>comma"})
+
+	a.focusSearchAction = gio.NewSimpleAction("focus-search", nil)
+	a.onFocusSearch = func(_ gio.SimpleAction, _ uintptr) {
+		if a.splitView != nil {
+			a.splitView.SetShowContent(false)
+		}
+		if a.sidebar != nil {
+			a.sidebar.FocusSearch()
+		}
+	}
+	a.focusSearchAction.ConnectActivate(&a.onFocusSearch)
+	a.adwApp.AddAction(a.focusSearchAction)
+	a.adwApp.SetAccelsForAction("app.focus-search", []string{"<Primary>f"})
+
+	a.rescanAction = gio.NewSimpleAction("rescan", nil)
+	a.onRescanAction = func(_ gio.SimpleAction, _ uintptr) {
+		if !a.smokeExit {
+			a.startScan()
+		}
+	}
+	a.rescanAction.ConnectActivate(&a.onRescanAction)
+	a.adwApp.AddAction(a.rescanAction)
+	a.adwApp.SetAccelsForAction("app.rescan", []string{"<Primary>r", "F5"})
+
+	a.quitAction = gio.NewSimpleAction("quit", nil)
+	a.onQuitAction = func(_ gio.SimpleAction, _ uintptr) {
+		a.adwApp.Quit()
+	}
+	a.quitAction.ConnectActivate(&a.onQuitAction)
+	a.adwApp.AddAction(a.quitAction)
+	a.adwApp.SetAccelsForAction("app.quit", []string{"<Primary>q"})
 
 	a.onScanApplied = func(_ uintptr) bool {
 		a.applyPendingScan()
@@ -410,7 +448,7 @@ func (a *App) applyPendingScan() {
 		if msg.err != nil {
 			a.detail.ShowEmpty("Scan Failed", msg.err.Error())
 		} else if len(msg.entries) == 0 {
-			a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Refresh.")
+			a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
 		}
 	}
 }

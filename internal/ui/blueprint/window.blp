@@ -5,8 +5,16 @@ Adw.ApplicationWindow main_window {
   title: "Solas";
   default-width: 1160;
   default-height: 780;
-  width-request: 720;
+  width-request: 360;
   height-request: 540;
+
+  Adw.Breakpoint {
+    condition ("max-width: 720sp")
+
+    setters {
+      split_view.collapsed: true;
+    }
+  }
 
   content: Adw.ToastOverlay toast_overlay {
     child: Adw.NavigationSplitView split_view {
@@ -26,6 +34,10 @@ Adw.ApplicationWindow main_window {
               icon-name: "open-menu-symbolic";
               tooltip-text: "Main Menu";
               menu-model: primary_menu;
+
+              accessibility {
+                label: "Main Menu";
+              }
             }
 
             title-widget: Adw.WindowTitle {
@@ -36,6 +48,10 @@ Adw.ApplicationWindow main_window {
             Button rescan_button {
               icon-name: "view-refresh-symbolic";
               tooltip-text: "Rescan Steam libraries";
+
+              accessibility {
+                label: "Rescan Steam libraries";
+              }
             }
           }
 
@@ -51,6 +67,10 @@ Adw.ApplicationWindow main_window {
               SearchEntry sidebar_search {
                 placeholder-text: "Filter games…";
                 hexpand: true;
+
+                accessibility {
+                  label: "Filter games";
+                }
               }
             }
 
@@ -66,15 +86,14 @@ Adw.ApplicationWindow main_window {
                   valign: center;
                   halign: center;
 
-                  Spinner {
-                    spinning: true;
+                  Adw.Spinner {
                     width-request: 28;
                     height-request: 28;
                   }
 
                   Label {
                     label: "Scanning Steam libraries…";
-                    styles ["dim-label"]
+                    styles ["dimmed"]
                   }
                 };
               }
@@ -115,13 +134,30 @@ Adw.ApplicationWindow main_window {
           Adw.HeaderBar {
             title-widget: Button detail_title_button {
               visible: false;
-              tooltip-text: "Game & Proton details";
+              tooltip-text: "Game Details";
               styles ["flat"]
 
-              child: Label detail_title_label {
-                label: "";
-                ellipsize: end;
-                styles ["heading"]
+              accessibility {
+                label: "Open Game Details";
+              }
+
+              child: Box {
+                orientation: horizontal;
+                spacing: 6;
+                valign: center;
+
+                Label detail_title_label {
+                  label: "";
+                  ellipsize: end;
+                  styles ["heading"]
+                }
+
+                Image {
+                  icon-name: "dialog-information-symbolic";
+                  pixel-size: 14;
+                  valign: center;
+                  styles ["dimmed"]
+                }
               };
             };
 
@@ -134,6 +170,10 @@ Adw.ApplicationWindow main_window {
               Button btn_reset {
                 icon-name: "edit-undo-symbolic";
                 tooltip-text: "Reset game settings to defaults";
+
+                accessibility {
+                  label: "Reset game settings to defaults";
+                }
               }
 
               Button btn_play {
@@ -142,7 +182,8 @@ Adw.ApplicationWindow main_window {
 
                 child: Adw.ButtonContent {
                   icon-name: "media-playback-start-symbolic";
-                  label: "Play";
+                  label: "_Play";
+                  use-underline: true;
                 };
               }
             }
@@ -254,9 +295,9 @@ Adw.ApplicationWindow main_window {
                             styles ["title-1", "hero-title"]
                           }
 
-                          Box hero_badges_box {
-                            orientation: horizontal;
-                            spacing: 6;
+                          Adw.WrapBox hero_badges_box {
+                            child-spacing: 6;
+                            line-spacing: 6;
                           }
                         }
                       }
@@ -276,12 +317,14 @@ Adw.ApplicationWindow main_window {
                           valign: center;
 
                           Button btn_copy_hook {
-                            label: "Copy Launch Option";
+                            label: "_Copy Launch Option";
+                            use-underline: true;
                             tooltip-text: "Copy 'solas run -- %command%' to clipboard";
                           }
 
                           Button btn_auto_hook {
-                            label: "Set in Steam";
+                            label: "_Set in Steam";
+                            use-underline: true;
                             tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
                           }
                         };
@@ -418,7 +461,7 @@ Adw.ApplicationWindow main_window {
                                 hexpand: true;
                                 valign: center;
 
-                                Label {
+                                Label lbl_graphics_mods_heading {
                                   label: "Graphics Mods";
                                   xalign: 0;
                                   styles ["heading"]
@@ -438,14 +481,16 @@ Adw.ApplicationWindow main_window {
                                 valign: center;
 
                                 Button btn_restore_mods {
-                                  label: "Restore";
+                                  label: "_Restore";
+                                  use-underline: true;
                                   tooltip-text: "Remove deployed mods and restore original game files from backup";
                                   visible: false;
                                   sensitive: false;
                                 }
 
                                 Button btn_apply_mods {
-                                  label: "Apply";
+                                  label: "_Apply";
+                                  use-underline: true;
                                   tooltip-text: "Download, verify, and deploy planned mod files with automatic backups";
                                   sensitive: false;
                                 }
@@ -453,6 +498,10 @@ Adw.ApplicationWindow main_window {
                             }
 
                             Adw.PreferencesGroup {
+                              accessibility {
+                                labelled-by: lbl_graphics_mods_heading;
+                              }
+
                               Adw.ComboRow row_mod_reshade {
                                 title: "ReShade";
                                 subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
@@ -490,12 +539,16 @@ Adw.ApplicationWindow main_window {
                                       valign: center;
                                       visible: false;
                                       styles ["flat"]
+
+                                      accessibility {
+                                        label: "Reset RenoDX addon to automatic match";
+                                      }
                                     }
 
                                     Image {
                                       icon-name: "go-next-symbolic";
                                       valign: center;
-                                      styles ["dim-label"]
+                                      styles ["dimmed"]
                                     }
                                   }
                                 }
@@ -600,7 +653,7 @@ Adw.PreferencesDialog info_dialog {
 
       Adw.ActionRow row_executable {
         title: "Primary Executable";
-        subtitle: "—";
+        subtitle: "-";
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
@@ -608,7 +661,7 @@ Adw.PreferencesDialog info_dialog {
 
       Adw.ActionRow row_target_dir {
         title: "Target Directory";
-        subtitle: "—";
+        subtitle: "-";
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
@@ -617,29 +670,33 @@ Adw.PreferencesDialog info_dialog {
         Button btn_open_target_dir {
           icon-name: "folder-open-symbolic";
           valign: center;
-          tooltip-text: "Open in file manager";
+          tooltip-text: "Open target directory in file manager";
           sensitive: false;
           styles ["flat"]
+
+          accessibility {
+            label: "Open target directory in file manager";
+          }
         }
       }
 
       Adw.ActionRow row_apis {
         title: "Graphics APIs";
-        subtitle: "—";
+        subtitle: "-";
         use-markup: false;
         styles ["property"]
       }
 
       Adw.ActionRow row_engine {
         title: "Engine";
-        subtitle: "—";
+        subtitle: "-";
         use-markup: false;
         styles ["property"]
       }
 
       Adw.ActionRow row_upscalers {
         title: "Detected Upscalers";
-        subtitle: "—";
+        subtitle: "-";
         use-markup: false;
         styles ["property"]
       }
@@ -665,7 +722,7 @@ Adw.PreferencesDialog info_dialog {
 
       Adw.ActionRow row_appid {
         title: "Steam App ID";
-        subtitle: "—";
+        subtitle: "-";
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
@@ -673,7 +730,7 @@ Adw.PreferencesDialog info_dialog {
 
       Adw.ActionRow row_install_dir {
         title: "Install Directory";
-        subtitle: "—";
+        subtitle: "-";
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
@@ -682,15 +739,19 @@ Adw.PreferencesDialog info_dialog {
         Button btn_open_install_dir {
           icon-name: "folder-open-symbolic";
           valign: center;
-          tooltip-text: "Open in file manager";
+          tooltip-text: "Open install directory in file manager";
           sensitive: false;
           styles ["flat"]
+
+          accessibility {
+            label: "Open install directory in file manager";
+          }
         }
       }
 
       Adw.ActionRow row_prefix {
         title: "Wine / Proton Prefix";
-        subtitle: "—";
+        subtitle: "-";
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
@@ -699,15 +760,19 @@ Adw.PreferencesDialog info_dialog {
         Button btn_open_prefix {
           icon-name: "folder-open-symbolic";
           valign: center;
-          tooltip-text: "Open in file manager";
+          tooltip-text: "Open Wine prefix in file manager";
           sensitive: false;
           styles ["flat"]
+
+          accessibility {
+            label: "Open Wine prefix in file manager";
+          }
         }
       }
 
       Adw.ActionRow row_proton {
         title: "Proton Version";
-        subtitle: "—";
+        subtitle: "-";
         use-markup: false;
         styles ["property"]
       }
@@ -725,7 +790,7 @@ Adw.PreferencesDialog info_dialog {
 
 menu primary_menu {
   section {
-    item ("Preferences", "app.preferences")
+    item ("_Preferences", "app.preferences")
   }
 }
 
@@ -740,7 +805,8 @@ Adw.PreferencesDialog settings_dialog {
       title: "Mod Versions";
 
       header-suffix: Button btn_refresh_catalog {
-        label: "Check for Updates";
+        label: "Check for _Updates";
+        use-underline: true;
         valign: center;
         tooltip-text: "Fetch available ReShade, OptiScaler, and RenoDX releases";
       };
@@ -772,15 +838,17 @@ Adw.PreferencesDialog settings_dialog {
       title: "Download Cache";
 
       header-suffix: Button btn_clear_cache {
-        label: "Clear Cache";
+        label: "C_lear Cache";
+        use-underline: true;
         valign: center;
         tooltip-text: "Remove cached mod archives and extracted DLLs";
         sensitive: false;
+        styles ["destructive-action"]
       };
 
       Adw.ActionRow row_cache_summary {
         title: "Cache Location";
-        subtitle: "Empty";
+        subtitle: "-";
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
@@ -789,9 +857,13 @@ Adw.PreferencesDialog settings_dialog {
         Button btn_open_cache_dir {
           icon-name: "folder-open-symbolic";
           valign: center;
-          tooltip-text: "Open in file manager";
+          tooltip-text: "Open download cache in file manager";
           sensitive: false;
           styles ["flat"]
+
+          accessibility {
+            label: "Open download cache in file manager";
+          }
         }
       }
 
@@ -823,6 +895,10 @@ Adw.Dialog renodx_picker_dialog {
       SearchEntry renodx_picker_search {
         placeholder-text: "Search game or .addon filename…";
         hexpand: true;
+
+        accessibility {
+          label: "Search RenoDX addons";
+        }
       }
     }
 

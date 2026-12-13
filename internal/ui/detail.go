@@ -41,13 +41,14 @@ type Detail struct {
 
 	stack     *gtk.Stack
 	emptyPage *adw.StatusPage
+	scroll    *gtk.ScrolledWindow
 
 	heroPicture    *gtk.Picture
 	heroLogoWrap   *gtk.Overlay
 	heroLogoSpacer *gtk.Box
 	heroLogo       *gtk.Picture
 	heroTitle      *gtk.Label
-	heroBadges     *gtk.Box
+	heroBadges     *adw.WrapBox
 	logos          *logoCache
 	heroes         *textureCache
 
@@ -132,6 +133,9 @@ func newDetail(
 	if obj := builder.GetObject("detail_empty"); obj != nil {
 		d.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
 	}
+	if obj := builder.GetObject("detail_scroll"); obj != nil {
+		d.scroll = gtk.ScrolledWindowNewFromInternalPtr(obj.GoPointer())
+	}
 	if obj := builder.GetObject("hero_picture"); obj != nil {
 		d.heroPicture = gtk.PictureNewFromInternalPtr(obj.GoPointer())
 	}
@@ -148,7 +152,7 @@ func newDetail(
 		d.heroTitle = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("hero_badges_box"); obj != nil {
-		d.heroBadges = gtk.BoxNewFromInternalPtr(obj.GoPointer())
+		d.heroBadges = adw.WrapBoxNewFromInternalPtr(obj.GoPointer())
 	}
 
 	d.controls = newDetailControls(builder, parentWindow, hostInfo, d.handleControlsChanged)
@@ -212,6 +216,9 @@ func (d *Detail) wireActionButtons() {
 	}
 
 	if d.btnCopyHook != nil {
+		if d.actions.HookCommand != nil {
+			d.btnCopyHook.SetTooltipText(fmt.Sprintf("Copy '%s' to clipboard", d.actions.HookCommand()))
+		}
 		d.cbCopyHookClicked = func(_ gtk.Button) {
 			hookCmd := "solas run -- %command%"
 			if d.actions.HookCommand != nil {
@@ -220,11 +227,11 @@ func (d *Detail) wireActionButtons() {
 			if display := gdk.DisplayGetDefault(); display != nil {
 				if clip := display.GetClipboard(); clip != nil {
 					clip.SetText(hookCmd)
-					d.toast("Copied launch command to clipboard")
+					d.toast("Copied launch option to clipboard")
 					return
 				}
 			}
-			d.toast("Launch command: " + hookCmd)
+			d.toast("Launch option: " + hookCmd)
 		}
 		d.btnCopyHook.ConnectClicked(&d.cbCopyHookClicked)
 	}
@@ -323,6 +330,11 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	d.refreshPreview()
 	d.preview.renderInspection(entry)
 
+	if d.scroll != nil {
+		if vadj := d.scroll.GetVadjustment(); vadj != nil {
+			vadj.SetValue(0)
+		}
+	}
 	if d.stack != nil {
 		d.stack.SetVisibleChildName("game")
 	}
@@ -426,6 +438,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 
 	needHeroAsync := false
 	if d.heroPicture != nil {
+		d.heroPicture.SetAlternativeText(game.Name + " artwork")
 		if heroPath == "" {
 			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
 		} else if cached, ok := d.heroes.get(heroPath); ok {
@@ -442,6 +455,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 
 	needLogoAsync := false
 	if logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
+		d.heroLogo.SetAlternativeText(game.Name + " logo")
 		if cached, ok := d.logos.get(logoPath); ok {
 			d.applyCachedLogo(logoPath, cached)
 		} else {
@@ -567,7 +581,7 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 	if d.heroBadges == nil {
 		return
 	}
-	clearBoxChildren(d.heroBadges)
+	d.heroBadges.RemoveAll()
 
 	addPill := func(text string) {
 		lbl := gtk.NewLabel(text)
@@ -623,7 +637,7 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 		pill.SetValign(gtk.AlignCenterValue)
 		pill.AddCssClass("hero-pill-warning")
 		pill.SetTooltipText(fmt.Sprintf(
-			"Anti-cheat detected (%s) — DLL injection may be blocked or trigger bans",
+			"Anti-cheat detected (%s): DLL injection may be blocked or trigger bans",
 			ac,
 		))
 

@@ -30,3 +30,23 @@ Split settings into two tiers:
 - **`internal/config`:** Store registry-backed options in a single map on `GameConfig` (e.g. `Tweaks map[string]string`), migrating legacy top-level fields in `Normalize()`.
 - **`internal/planner`:** Apply active tweaks in one loop and expose a pure `EvaluateControls(cfg, hostInfo, analysis)` helper returning `{EffectiveValue, Locked, LockReason, Available, UnavailableReason}` per option ID so implication logic lives in one place.
 - **`internal/ui`:** Keep group containers in `window.blp` and generate/bind tweak rows dynamically from the registry, applying `EvaluateControls` in a single pass while preserving user-explicit values separately from locked effective states.
+
+## ReShade Shader Packs
+
+Download curated shader repositories (e.g. `reshade-shaders`, SweetFX) into the shared `~/.local/share/solas/shaders/` directory from a picker in Settings, so ReShade works out of the box.
+
+## Non-Steam Games
+
+Discover and manage games outside the Steam library: Steam non-Steam shortcuts (`shortcuts.vdf`), Heroic, Lutris, and Bottles.
+
+## Proton Tool Selection
+
+Choose the Proton version per game from the UI, and download and manage community builds (GE-Proton, Proton-CachyOS) in `compatibilitytools.d`.
+
+## Steam Update Drift Detection
+
+Detect when a Steam update or file verification removes or overwrites deployed mod files by comparing the backup manifest against the game directory, then flag the game and offer to re-apply.
+
+## Launch Diagnostics
+
+Record what `solas run` executed on the last launch (resolved env, wrappers, argv) for troubleshooting, and offer per-game toggles for `PROTON_LOG` and the DXVK HUD.

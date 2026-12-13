@@ -32,6 +32,7 @@ type detailModOps struct {
 	getState     func() (GameEntry, config.GameConfig, bool)
 	onAnalysis   func(appID string, analysis inspect.Analysis)
 
+	btnPlay      *gtk.Button
 	btnApply     *gtk.Button
 	btnRestore   *gtk.Button
 	lblModStatus *gtk.Label
@@ -73,6 +74,9 @@ func newDetailModOps(
 		onAnalysis:   onAnalysis,
 	}
 
+	if obj := builder.GetObject("btn_play"); obj != nil {
+		m.btnPlay = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
 	if obj := builder.GetObject("btn_apply_mods"); obj != nil {
 		m.btnApply = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
 	}
@@ -196,13 +200,20 @@ func (m *detailModOps) syncState(plan planner.Plan) {
 	m.renderStatus()
 
 	pending := m.hasPendingChanges()
+	canApply := !m.busy && m.actions.ApplyMods != nil && pending
 	if m.btnApply != nil {
-		canApply := !m.busy && m.actions.ApplyMods != nil && pending
 		m.btnApply.SetSensitive(canApply)
 		if canApply {
 			m.btnApply.AddCssClass("suggested-action")
 		} else {
 			m.btnApply.RemoveCssClass("suggested-action")
+		}
+	}
+	if m.btnPlay != nil {
+		if canApply {
+			m.btnPlay.RemoveCssClass("suggested-action")
+		} else {
+			m.btnPlay.AddCssClass("suggested-action")
 		}
 	}
 	if m.btnRestore != nil {
