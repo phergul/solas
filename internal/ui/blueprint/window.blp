@@ -556,6 +556,15 @@ Adw.PreferencesDialog info_dialog {
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
+
+        [suffix]
+        Button btn_open_target_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open in file manager";
+          sensitive: false;
+          styles ["flat"]
+        }
       }
 
       Adw.ActionRow row_apis {
@@ -604,6 +613,15 @@ Adw.PreferencesDialog info_dialog {
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
+
+        [suffix]
+        Button btn_open_install_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open in file manager";
+          sensitive: false;
+          styles ["flat"]
+        }
       }
 
       Adw.ActionRow row_prefix {
@@ -612,6 +630,15 @@ Adw.PreferencesDialog info_dialog {
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
+
+        [suffix]
+        Button btn_open_prefix {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open in file manager";
+          sensitive: false;
+          styles ["flat"]
+        }
       }
 
       Adw.ActionRow row_proton {
@@ -693,6 +720,15 @@ Adw.PreferencesDialog settings_dialog {
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
+
+        [suffix]
+        Button btn_open_cache_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open in file manager";
+          sensitive: false;
+          styles ["flat"]
+        }
       }
 
       Adw.ExpanderRow row_cache_files {

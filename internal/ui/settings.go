@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -33,6 +34,7 @@ type SettingsDialog struct {
 	rowOptiScalerVersion *adw.ComboRow
 	btnRefreshCatalog    *gtk.Button
 	btnClearCache        *gtk.Button
+	btnOpenCacheDir      *gtk.Button
 	rowCacheSummary      *adw.ActionRow
 	rowCacheFiles        *adw.ExpanderRow
 
@@ -40,6 +42,7 @@ type SettingsDialog struct {
 	current        config.AppSettings
 	currentCatalog catalog.Index
 	currentCache   fetch.CacheSummary
+	cacheDir       string
 	reshadeValues  []string
 	optiValues     []string
 	cacheRows      []*adw.ActionRow
@@ -50,11 +53,12 @@ type SettingsDialog struct {
 	pendingRefresh *catalogRefreshResult
 
 	// Retained GTK/GObject/GLib callbacks.
-	cbRefreshClicked  func(gtk.Button)
-	cbClearClicked    func(gtk.Button)
-	cbReShadeNotify   func(gobject.Object, uintptr)
-	cbOptiNotify      func(gobject.Object, uintptr)
-	onRefreshFinished glib.SourceFunc
+	cbRefreshClicked   func(gtk.Button)
+	cbClearClicked     func(gtk.Button)
+	cbOpenCacheClicked func(gtk.Button)
+	cbReShadeNotify    func(gobject.Object, uintptr)
+	cbOptiNotify       func(gobject.Object, uintptr)
+	onRefreshFinished  glib.SourceFunc
 }
 
 func newSettingsDialog(
@@ -74,12 +78,9 @@ func newSettingsDialog(
 	}
 	s.rowReShadeVersion = getComboRow(builder, "row_settings_reshade_version")
 	s.rowOptiScalerVersion = getComboRow(builder, "row_settings_optiscaler_version")
-	if obj := builder.GetObject("btn_refresh_catalog"); obj != nil {
-		s.btnRefreshCatalog = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("btn_clear_cache"); obj != nil {
-		s.btnClearCache = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-	}
+	s.btnRefreshCatalog = getButton(builder, "btn_refresh_catalog")
+	s.btnClearCache = getButton(builder, "btn_clear_cache")
+	s.btnOpenCacheDir = getButton(builder, "btn_open_cache_dir")
 	s.rowCacheSummary = getActionRow(builder, "row_cache_summary")
 	s.rowCacheFiles = getExpanderRow(builder, "row_cache_files")
 
@@ -120,6 +121,22 @@ func (s *SettingsDialog) wireSignals() {
 			}
 		}
 		s.btnClearCache.ConnectClicked(&s.cbClearClicked)
+	}
+
+	if s.btnOpenCacheDir != nil {
+		s.cbOpenCacheClicked = func(_ gtk.Button) {
+			if s.actions.OpenPath == nil || s.cacheDir == "" {
+				return
+			}
+			if err := s.actions.OpenPath(s.cacheDir); err != nil {
+				if s.dialog != nil {
+					s.dialog.AddToast(adw.NewToast("Failed to open folder: " + err.Error()))
+				} else {
+					s.toast("Failed to open folder: " + err.Error())
+				}
+			}
+		}
+		s.btnOpenCacheDir.ConnectClicked(&s.cbOpenCacheClicked)
 	}
 
 	if s.rowReShadeVersion != nil {
@@ -210,8 +227,13 @@ func (s *SettingsDialog) renderCache() {
 		s.btnClearCache.SetSensitive(len(summary.Files) > 0 && s.actions.ClearCache != nil)
 	}
 
+	s.cacheDir = strings.TrimSpace(summary.Dir)
+	if s.btnOpenCacheDir != nil {
+		s.btnOpenCacheDir.SetSensitive(s.actions.OpenPath != nil && s.cacheDir != "")
+	}
+
 	if s.rowCacheSummary != nil {
-		dir := summary.Dir
+		dir := s.cacheDir
 		if dir == "" {
 			dir = "~/.cache/solas/downloads"
 		}

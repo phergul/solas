@@ -32,10 +32,26 @@ type detailPreview struct {
 	rowPrefix       *adw.ActionRow
 	rowProton       *adw.ActionRow
 	rowExistingMods *adw.ActionRow
+
+	btnOpenTargetDir  *gtk.Button
+	btnOpenInstallDir *gtk.Button
+	btnOpenPrefix     *gtk.Button
+
+	openPath   func(string) error
+	targetDir  string
+	installDir string
+	prefixPath string
+
+	// Retained GTK signal closures.
+	cbOpenTargetDir  func(gtk.Button)
+	cbOpenInstallDir func(gtk.Button)
+	cbOpenPrefix     func(gtk.Button)
 }
 
-func newDetailPreview(builder *gtk.Builder) *detailPreview {
-	p := &detailPreview{}
+func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detailPreview {
+	p := &detailPreview{
+		openPath: openPath,
+	}
 
 	if obj := builder.GetObject("info_dialog"); obj != nil {
 		p.infoDialog = adw.PreferencesDialogNewFromInternalPtr(obj.GoPointer())
@@ -61,7 +77,33 @@ func newDetailPreview(builder *gtk.Builder) *detailPreview {
 	p.rowProton = getActionRow(builder, "row_proton")
 	p.rowExistingMods = getActionRow(builder, "row_existing_mods")
 
+	p.btnOpenTargetDir = getButton(builder, "btn_open_target_dir")
+	p.btnOpenInstallDir = getButton(builder, "btn_open_install_dir")
+	p.btnOpenPrefix = getButton(builder, "btn_open_prefix")
+
+	if p.btnOpenTargetDir != nil {
+		p.cbOpenTargetDir = func(_ gtk.Button) { p.openDirectory(p.targetDir) }
+		p.btnOpenTargetDir.ConnectClicked(&p.cbOpenTargetDir)
+	}
+	if p.btnOpenInstallDir != nil {
+		p.cbOpenInstallDir = func(_ gtk.Button) { p.openDirectory(p.installDir) }
+		p.btnOpenInstallDir.ConnectClicked(&p.cbOpenInstallDir)
+	}
+	if p.btnOpenPrefix != nil {
+		p.cbOpenPrefix = func(_ gtk.Button) { p.openDirectory(p.prefixPath) }
+		p.btnOpenPrefix.ConnectClicked(&p.cbOpenPrefix)
+	}
+
 	return p
+}
+
+func (p *detailPreview) openDirectory(dir string) {
+	if p.openPath == nil || dir == "" {
+		return
+	}
+	if err := p.openPath(dir); err != nil && p.infoDialog != nil {
+		p.infoDialog.AddToast(adw.NewToast("Failed to open folder: " + err.Error()))
+	}
 }
 
 func (p *detailPreview) presentInfo(parent *adw.ApplicationWindow, title string) {
@@ -183,6 +225,27 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 	} else {
 		setRowSubtitle(p.rowExistingMods, "None detected")
 	}
+
+	p.targetDir = strings.TrimSpace(analysis.TargetDir)
+	p.installDir = strings.TrimSpace(game.InstallDir)
+	p.prefixPath = strings.TrimSpace(game.PrefixPath)
+	if p.btnOpenTargetDir != nil {
+		p.btnOpenTargetDir.SetSensitive(p.openPath != nil && p.targetDir != "")
+	}
+	if p.btnOpenInstallDir != nil {
+		p.btnOpenInstallDir.SetSensitive(p.openPath != nil && p.installDir != "")
+	}
+	if p.btnOpenPrefix != nil {
+		p.btnOpenPrefix.SetSensitive(p.openPath != nil && p.prefixPath != "")
+	}
+}
+
+func getButton(builder *gtk.Builder, id string) *gtk.Button {
+	obj := builder.GetObject(id)
+	if obj == nil {
+		return nil
+	}
+	return gtk.ButtonNewFromInternalPtr(obj.GoPointer())
 }
 
 func getActionRow(builder *gtk.Builder, id string) *adw.ActionRow {

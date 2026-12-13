@@ -29,6 +29,12 @@ type detailControls struct {
 	onChanged  func()
 	populating bool
 
+	// User-explicit values preserved while implied by another setting (e.g. HDR Mode or RenoDX).
+	userWaylandDriver    bool
+	userGamescopeEnabled bool
+	userReShadeMode      config.ReShadeMode
+	wasGamescopeImplied  bool
+
 	rowHDRMode       *adw.ComboRow
 	rowWaylandDriver *adw.SwitchRow
 	rowGamescope     *adw.ExpanderRow
@@ -155,13 +161,25 @@ func (c *detailControls) wireSignals() {
 	}
 	if c.rowModReShade != nil {
 		c.connectProp(&c.rowModReShade.Object, "selected", func() {
+			if c.rowModRenoDX == nil || !c.rowModRenoDX.GetActive() {
+				c.userReShadeMode = c.selectedReShadeMode()
+			}
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		})
+	}
+
+	if c.rowWaylandDriver != nil {
+		c.connectProp(&c.rowWaylandDriver.Object, "active", func() {
+			if c.selectedHDRMode() != config.HDRWayland {
+				c.userWaylandDriver = c.rowWaylandDriver.GetActive()
+			}
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
 	}
 
 	for _, sw := range []*adw.SwitchRow{
-		c.rowWaylandDriver,
 		c.rowGSVRR,
 		c.rowNTSync,
 		c.rowFSR4,
@@ -183,6 +201,9 @@ func (c *detailControls) wireSignals() {
 
 	if c.rowGamescope != nil {
 		c.connectProp(&c.rowGamescope.Object, "enable-expansion", func() {
+			if c.selectedHDRMode() != config.HDRGamescope {
+				c.userGamescopeEnabled = c.rowGamescope.GetEnableExpansion()
+			}
 			c.emitChanged()
 		})
 	}
@@ -234,6 +255,11 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.populating = true
 	defer func() { c.populating = false }()
 
+	c.userWaylandDriver = cfg.WaylandDriver
+	c.userGamescopeEnabled = cfg.Gamescope.Enabled
+	c.userReShadeMode = cfg.Mods.ReShade
+	c.wasGamescopeImplied = false
+
 	if c.rowHDRMode != nil {
 		c.rowHDRMode.SetSelected(hdrModeToIndex(cfg.HDRMode))
 	}
@@ -241,9 +267,8 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 		c.rowWaylandDriver.SetActive(cfg.WaylandDriver)
 	}
 	if c.rowGamescope != nil {
-		gsActive := cfg.Gamescope.Enabled || cfg.HDRMode == config.HDRGamescope
-		c.rowGamescope.SetEnableExpansion(gsActive)
-		c.rowGamescope.SetExpanded(gsActive)
+		c.rowGamescope.SetEnableExpansion(cfg.Gamescope.Enabled)
+		c.rowGamescope.SetExpanded(cfg.Gamescope.Enabled)
 	}
 	if c.rowGSWidth != nil {
 		c.rowGSWidth.SetValue(float64(cfg.Gamescope.Width))
@@ -299,31 +324,79 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 }
 
 func (c *detailControls) syncDependentSensitivity() {
+	prev := c.populating
+	c.populating = true
+	defer func() { c.populating = prev }()
+
 	hdr := c.selectedHDRMode()
 	c.updateHDRSubtitle(hdr)
 
-	if hdr == config.HDRGamescope && c.rowGamescope != nil && c.hostInfo.Tools.Gamescope {
-		prev := c.populating
-		c.populating = true
-		c.rowGamescope.SetEnableExpansion(true)
-		c.rowGamescope.SetExpanded(true)
-		c.populating = prev
+	if c.rowWaylandDriver != nil {
+		waylandImplied := hdr == config.HDRWayland
+		switch {
+		case c.hostInfo.Session != host.SessionWayland:
+			c.rowWaylandDriver.SetSensitive(false)
+			c.rowWaylandDriver.SetActive(waylandImplied || c.userWaylandDriver)
+			c.rowWaylandDriver.SetSubtitle(fmt.Sprintf("Unavailable: active session is %s", c.hostInfo.Session))
+		case waylandImplied:
+			c.rowWaylandDriver.SetActive(true)
+			c.rowWaylandDriver.SetSensitive(false)
+			c.rowWaylandDriver.SetSubtitle("Enabled automatically by Wayland Native HDR")
+		default:
+			c.rowWaylandDriver.SetActive(c.userWaylandDriver)
+			c.rowWaylandDriver.SetSensitive(true)
+			c.rowWaylandDriver.SetSubtitle("PROTON_ENABLE_WAYLAND=1")
+		}
+	}
+
+	if c.rowGamescope != nil {
+		gamescopeImplied := hdr == config.HDRGamescope
+		switch {
+		case !c.hostInfo.Tools.Gamescope:
+			c.rowGamescope.SetSensitive(false)
+			c.rowGamescope.SetShowEnableSwitch(true)
+			c.rowGamescope.SetEnableExpansion(false)
+			c.rowGamescope.SetExpanded(false)
+			c.rowGamescope.SetSubtitle("Unavailable: gamescope not found on host")
+		case gamescopeImplied:
+			// Hide only the enable switch so child Gamescope settings remain editable.
+			c.rowGamescope.SetSensitive(true)
+			c.rowGamescope.SetShowEnableSwitch(false)
+			c.rowGamescope.SetEnableExpansion(true)
+			if !c.wasGamescopeImplied {
+				c.rowGamescope.SetExpanded(true)
+			}
+			c.rowGamescope.SetSubtitle("Enabled automatically by Gamescope HDR")
+		default:
+			c.rowGamescope.SetSensitive(true)
+			c.rowGamescope.SetShowEnableSwitch(true)
+			c.rowGamescope.SetEnableExpansion(c.userGamescopeEnabled)
+			if c.wasGamescopeImplied {
+				c.rowGamescope.SetExpanded(c.userGamescopeEnabled)
+			}
+			c.rowGamescope.SetSubtitle("Run game inside a Gamescope micro-compositor")
+		}
+		c.wasGamescopeImplied = gamescopeImplied
 	}
 
 	if c.rowModAltProxy != nil && c.rowModOptiScaler != nil {
-		c.rowModAltProxy.SetSensitive(c.rowModOptiScaler.GetActive())
+		optiActive := c.rowModOptiScaler.GetActive()
+		c.rowModAltProxy.SetSensitive(optiActive)
+		if optiActive {
+			c.rowModAltProxy.SetSubtitle("Load OptiScaler via winmm.dll instead of primary graphics proxy")
+		} else {
+			c.rowModAltProxy.SetSubtitle("Requires OptiScaler")
+		}
 	}
 
 	if c.rowModReShade != nil && c.rowModRenoDX != nil {
-		if c.rowModRenoDX.GetActive() && c.selectedReShadeMode() != config.ReShadeAddon {
-			prev := c.populating
-			c.populating = true
-			c.rowModReShade.SetSelected(reshadeIndexAddon)
-			c.populating = prev
-		}
 		if c.rowModRenoDX.GetActive() {
+			c.rowModReShade.SetSelected(reshadeIndexAddon)
+			c.rowModReShade.SetSensitive(false)
 			c.rowModReShade.SetSubtitle("Addon Support required by RenoDX")
 		} else {
+			c.rowModReShade.SetSelected(reshadeModeToIndex(c.userReShadeMode))
+			c.rowModReShade.SetSensitive(true)
 			c.rowModReShade.SetSubtitle("Post-processing shader proxy + d3dcompiler_47.dll")
 		}
 	}
@@ -368,12 +441,8 @@ func (c *detailControls) selectedHDRMode() config.HDRMode {
 func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis) config.GameConfig {
 	cfg := config.DefaultGameConfig(appID)
 	cfg.HDRMode = c.selectedHDRMode()
-	if c.rowWaylandDriver != nil {
-		cfg.WaylandDriver = c.rowWaylandDriver.GetActive()
-	}
-	if c.rowGamescope != nil {
-		cfg.Gamescope.Enabled = c.rowGamescope.GetEnableExpansion()
-	}
+	cfg.WaylandDriver = c.userWaylandDriver
+	cfg.Gamescope.Enabled = c.userGamescopeEnabled
 	if c.rowGSWidth != nil {
 		cfg.Gamescope.Width = int(math.Round(c.rowGSWidth.GetValue()))
 	}
@@ -409,9 +478,7 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 		cfg.ExtraArgs = config.ParseExtraArgs(c.rowExtraArgs.GetText())
 	}
 
-	if c.rowModReShade != nil {
-		cfg.Mods.ReShade = c.selectedReShadeMode()
-	}
+	cfg.Mods.ReShade = c.userReShadeMode
 	if c.rowModRenoDX != nil {
 		cfg.Mods.RenoDX = c.rowModRenoDX.GetActive()
 	}

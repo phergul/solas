@@ -67,6 +67,7 @@ func run(args []string) int {
 			RefreshCatalog: refreshCatalogIndex,
 			InspectCache:   inspectDownloadCache,
 			ClearCache:     clearDownloadCache,
+			OpenPath:       openPath,
 		}
 		return ui.Run(host.Detect(), actions)
 	}
@@ -350,6 +351,32 @@ func launchSteamGame(appID string) error {
 		return exec.Command(path, uri).Start()
 	}
 	return errors.New("neither xdg-open nor steam found in PATH")
+}
+
+func openPath(target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return errors.New("no path available")
+	}
+	if _, err := os.Stat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("path does not exist: %s", target)
+		}
+		return err
+	}
+	var cmd *exec.Cmd
+	if bin, err := exec.LookPath("xdg-open"); err == nil {
+		cmd = exec.Command(bin, target)
+	} else if bin, err := exec.LookPath("gio"); err == nil {
+		cmd = exec.Command(bin, "open", target)
+	} else {
+		return errors.New("neither xdg-open nor gio found in PATH")
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func loadCatalogIndex() (catalog.Index, error) {

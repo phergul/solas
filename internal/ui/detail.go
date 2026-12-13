@@ -121,7 +121,7 @@ func newDetail(
 	}
 
 	d.controls = newDetailControls(builder, hostInfo, d.handleControlsChanged)
-	d.preview = newDetailPreview(builder)
+	d.preview = newDetailPreview(builder, actions.OpenPath)
 	d.modOps = newDetailModOps(
 		builder,
 		parentWindow,

@@ -70,6 +70,7 @@ type Actions struct {
 	RefreshCatalog func(ctx context.Context) (catalog.Index, error)
 	InspectCache   func() (fetch.CacheSummary, error)
 	ClearCache     func() (int, error)
+	OpenPath       func(path string) error
 }
 
 type scanResultMsg struct {
@@ -380,5 +381,6 @@ func smokeActions() Actions {
 		LoadCatalog:  func() (catalog.Index, error) { return catalog.Index{}, nil },
 		InspectCache: func() (fetch.CacheSummary, error) { return fetch.CacheSummary{}, nil },
 		ClearCache:   func() (int, error) { return 0, nil },
+		OpenPath:     func(string) error { return nil },
 	}
 }
