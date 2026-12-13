@@ -16,14 +16,22 @@ type ArtifactResolver interface {
 	Resolve(ctx context.Context, file planner.PlannedFile, arch inspect.Arch) (string, error)
 }
 
-// FetchResolver resolves ReShade, RenoDX, and d3dcompiler_47.dll artifacts through internal/fetch,
-// using catalog release discovery and global version settings when no explicit spec is set.
+// OptiScalerBundleResolver resolves the full extracted OptiScaler release bundle
+// (main DLL, bundled companion backend DLLs, default INI template, and optional fakenvapi).
+type OptiScalerBundleResolver interface {
+	ResolveOptiScalerBundle(ctx context.Context, arch inspect.Arch) (fetch.OptiScalerBundle, error)
+}
+
+// FetchResolver resolves ReShade, RenoDX, OptiScaler, and d3dcompiler_47.dll artifacts through
+// internal/fetch, using catalog release discovery and global version settings when no explicit spec is set.
 type FetchResolver struct {
 	Client               *fetch.Client
 	Catalog              *catalog.Client
 	ReShadeVersion       string
+	OptiScalerVersion    string
 	ReShadeSpec          *fetch.ArtifactSpec
 	ReShadeAddonSpec     *fetch.ArtifactSpec
+	OptiScalerSpec       *fetch.ArtifactSpec
 	RenoDXSpec           *fetch.ArtifactSpec
 	RenoDXMatch          *catalog.RenoDXMatch
 	D3DCompiler47X64Spec *fetch.ArtifactSpec
@@ -93,9 +101,38 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		}
 		return res.Path, nil
 
+	case "optiscaler":
+		bundle, err := r.ResolveOptiScalerBundle(ctx, arch)
+		if err != nil {
+			return "", err
+		}
+		return bundle.MainDLL.Path, nil
+
 	default:
 		return "", fmt.Errorf("%w: %s (%s) has no configured artifact source yet", ErrArtifactUnavailable, file.Filename, file.Provider)
 	}
+}
+
+// ResolveOptiScalerBundle fetches/extracts/verifies OptiScaler and its bundled companion files.
+func (r *FetchResolver) ResolveOptiScalerBundle(ctx context.Context, arch inspect.Arch) (fetch.OptiScalerBundle, error) {
+	if arch == "" || arch == inspect.ArchUnknown {
+		arch = inspect.ArchX64
+	}
+	if path, ok := r.lookupOverride(planner.PlannedFile{Provider: "OptiScaler"}); ok {
+		return fetch.OptiScalerBundle{MainDLL: fetch.Result{Path: path, FromCache: true}}, nil
+	}
+	if r.Client == nil {
+		return fetch.OptiScalerBundle{}, fmt.Errorf("%w: fetch client is not configured", ErrArtifactUnavailable)
+	}
+	spec, err := r.resolveOptiScalerSpec(ctx)
+	if err != nil {
+		return fetch.OptiScalerBundle{}, fmt.Errorf("resolve OptiScaler (%s): %w", arch, err)
+	}
+	bundle, err := r.Client.EnsureOptiScalerBundle(ctx, spec, arch)
+	if err != nil {
+		return fetch.OptiScalerBundle{}, fmt.Errorf("resolve OptiScaler (%s): %w", arch, err)
+	}
+	return bundle, nil
 }
 
 func (r *FetchResolver) resolveReShadeSpec(ctx context.Context, addon bool) (fetch.ArtifactSpec, error) {
@@ -129,6 +166,58 @@ func (r *FetchResolver) resolveReShadeSpec(ctx context.Context, addon bool) (fet
 	}
 
 	return fetch.ReShadeSpec(ver, addon)
+}
+
+func (r *FetchResolver) resolveOptiScalerSpec(ctx context.Context) (fetch.ArtifactSpec, error) {
+	if r.OptiScalerSpec != nil {
+		return *r.OptiScalerSpec, nil
+	}
+
+	// Honor explicit environment overrides even when catalog is unavailable.
+	if envSpec, err := fetch.OptiScalerSpec(r.OptiScalerVersion, "", ""); err == nil &&
+		(envSpec.LocalPath != "" || envSpec.URL != "") {
+		return envSpec, nil
+	}
+
+	var cachedVersions []string
+	if summary, err := r.Client.InspectCache(); err == nil {
+		cachedVersions = summary.OptiScalerVersions
+	}
+
+	preferred := strings.TrimSpace(r.OptiScalerVersion)
+	var rel catalog.Release
+	if r.Catalog != nil {
+		resolved, err := r.Catalog.ResolveOptiScalerRelease(ctx, preferred, cachedVersions)
+		if err != nil {
+			return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
+		}
+		rel = resolved
+	} else {
+		ver := preferred
+		if ver == "" && len(cachedVersions) > 0 {
+			ver = cachedVersions[0]
+		}
+		if ver == "" {
+			return fetch.ArtifactSpec{}, fmt.Errorf("%w: no OptiScaler release catalog or cached archive available", ErrArtifactUnavailable)
+		}
+		rel = catalog.Release{Version: ver}
+	}
+
+	if rel.AssetURL == "" {
+		if cachedPath, ok := r.Client.FindCachedOptiScaler(rel.Version); ok {
+			return fetch.ArtifactSpec{
+				Name:      rel.Version,
+				LocalPath: cachedPath,
+			}, nil
+		}
+		return fetch.ArtifactSpec{}, fmt.Errorf("%w: OptiScaler release %s has no download URL and is not cached", ErrArtifactUnavailable, rel.Version)
+	}
+
+	spec, err := fetch.OptiScalerSpec(rel.Version, rel.AssetURL, "")
+	if err != nil {
+		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
+	}
+	return spec, nil
 }
 
 func (r *FetchResolver) resolveRenoDXSpec(ctx context.Context, file planner.PlannedFile) (fetch.ArtifactSpec, error) {

@@ -238,6 +238,7 @@ func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Stor
 	if store != nil {
 		if settings, err := store.LoadSettings(); err == nil {
 			resolver.ReShadeVersion = settings.ReShadeVersion
+			resolver.OptiScalerVersion = settings.OptiScalerVersion
 		}
 	}
 
@@ -395,9 +396,14 @@ func modStatusFromState(state apply.State) ui.ModStatus {
 	for i, f := range state.Manifest.Files {
 		files[i] = f.RelPath
 	}
+	sig := state.Manifest.ApplySignature
+	if sig == "" {
+		sig = state.Manifest.PlanSummary
+	}
 	return ui.ModStatus{
-		Applied: true,
-		Summary: state.Manifest.PlanSummary,
-		Files:   files,
+		Applied:   true,
+		Summary:   state.Manifest.PlanSummary,
+		Signature: sig,
+		Files:     files,
 	}
 }

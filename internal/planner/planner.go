@@ -53,16 +53,18 @@ func (o DLLOverride) String() string {
 
 // Plan is the pure, deterministic output shared by UI preview, runner, and apply.
 type Plan struct {
-	AppID            string            `json:"app_id"`
-	PrimaryProxy     PlannedFile       `json:"primary_proxy"`
-	ChainedFiles     []PlannedFile     `json:"chained_files,omitempty"`
-	INIEdits         []INIEdit         `json:"ini_edits,omitempty"`
-	DLLOverrides     []DLLOverride     `json:"dll_overrides,omitempty"`
-	WineDLLOverrides string            `json:"wine_dll_overrides,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	Wrappers         []string          `json:"wrappers,omitempty"`
-	ExtraArgs        []string          `json:"extra_args,omitempty"`
-	Warnings         []Warning         `json:"warnings,omitempty"`
+	AppID                 string            `json:"app_id"`
+	PrimaryProxy          PlannedFile       `json:"primary_proxy"`
+	ChainedFiles          []PlannedFile     `json:"chained_files,omitempty"`
+	INIEdits              []INIEdit         `json:"ini_edits,omitempty"`
+	OptiScalerLoadReShade bool              `json:"optiscaler_load_reshade,omitempty"`
+	OptiScalerDLSSSpoof   bool              `json:"optiscaler_dlss_spoof,omitempty"`
+	DLLOverrides          []DLLOverride     `json:"dll_overrides,omitempty"`
+	WineDLLOverrides      string            `json:"wine_dll_overrides,omitempty"`
+	Env                   map[string]string `json:"env,omitempty"`
+	Wrappers              []string          `json:"wrappers,omitempty"`
+	ExtraArgs             []string          `json:"extra_args,omitempty"`
+	Warnings              []Warning         `json:"warnings,omitempty"`
 }
 
 // Build computes a deterministic Plan from desired game config and binary analysis.
@@ -169,10 +171,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 				Role:     "addon",
 			})
 		}
-		plan.INIEdits = append(plan.INIEdits, INIEdit{
-			File:    "OptiScaler.ini",
-			Summary: "Configure upscaler backend",
-		})
+		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
 		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
 		plan.DLLOverrides = append(plan.DLLOverrides,
 			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
@@ -183,6 +182,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	case mods.OptiScaler && hasReShadeOrRenoDX:
 		// OptiScaler + ReShade / RenoDX:
 		// Primary proxy: <primary> (OptiScaler), Chained: ReShade64.dll, d3dcompiler_47.dll, optional renodx addon
+		plan.OptiScalerLoadReShade = true
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
 			Provider: "OptiScaler",
@@ -200,7 +200,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			})
 		}
 		plan.INIEdits = append(plan.INIEdits,
-			INIEdit{File: "OptiScaler.ini", Summary: "LoadReshade=true, configure upscaler backend"},
+			optiScalerINIEdit(true),
 			reshadeINIEdit(useReShadeAddon),
 		)
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -221,10 +221,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			Provider: "OptiScaler",
 			Role:     "primary-proxy",
 		}
-		plan.INIEdits = append(plan.INIEdits, INIEdit{
-			File:    "OptiScaler.ini",
-			Summary: "Configure upscaler backend",
-		})
+		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
 		plan.DLLOverrides = append(plan.DLLOverrides,
 			DLLOverride{DLL: optiOverride, Mode: "n,b"},
 		)
@@ -263,6 +260,13 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		)
 	}
 
+	if mods.OptiScaler && mods.DLSSSpoofing {
+		plan.OptiScalerDLSSSpoof = true
+		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
+		plan.Env["PROTON_FORCE_NVAPI"] = "1"
+		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
+	}
+
 	if len(plan.DLLOverrides) > 0 {
 		parts := make([]string, len(plan.DLLOverrides))
 		for i, ov := range plan.DLLOverrides {
@@ -283,6 +287,19 @@ func reshadeINIEdit(addonsEnabled bool) INIEdit {
 	return INIEdit{
 		File:    "ReShade.ini",
 		Summary: "Configure shared shader paths",
+	}
+}
+
+func optiScalerINIEdit(loadReShade bool) INIEdit {
+	if loadReShade {
+		return INIEdit{
+			File:    "OptiScaler.ini",
+			Summary: "LoadReshade=true",
+		}
+	}
+	return INIEdit{
+		File:    "OptiScaler.ini",
+		Summary: "LoadReshade=false",
 	}
 }
 
@@ -405,6 +422,14 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		})
 	}
 
+	if cfg.Mods.OptiScaler && analysis.Arch == inspect.ArchX86 {
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     "optiscaler_x86_unsupported",
+			Severity: SeverityWarning,
+			Message:  "OptiScaler requires a 64-bit (x64) game binary, but a 32-bit (x86) executable was detected.",
+		})
+	}
+
 	if cfg.FSR4Upgrade && len(analysis.GraphicsAPIs) > 0 {
 		hasDX12 := slices.Contains(analysis.GraphicsAPIs, inspect.APIDX12)
 		if !hasDX12 {
@@ -505,6 +530,22 @@ func (p Plan) DLLChainSummary() string {
 		}
 	}
 	return primary + " → " + strings.Join(chained, " + ")
+}
+
+// ApplySignature returns a deterministic fingerprint of deployed files and INI parameters
+// so status checks detect pending changes when chaining or spoofing options change.
+func (p Plan) ApplySignature() string {
+	if p.PrimaryProxy.Filename == "" {
+		return ""
+	}
+	parts := []string{p.DLLChainSummary()}
+	if p.OptiScalerLoadReShade {
+		parts = append(parts, "load_reshade=true")
+	}
+	if p.OptiScalerDLSSSpoof {
+		parts = append(parts, "dlss_spoof=true")
+	}
+	return strings.Join(parts, ";")
 }
 
 // HasWarningCode reports whether the plan contains a warning with the given code.

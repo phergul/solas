@@ -41,9 +41,10 @@ type ScanFunc func(ctx context.Context) ([]GameEntry, error)
 
 // ModStatus summarizes the persisted deployment state for a game.
 type ModStatus struct {
-	Applied bool
-	Summary string
-	Files   []string
+	Applied   bool
+	Summary   string
+	Signature string
+	Files     []string
 }
 
 // ApplyOutcome reports the result of an ApplyMods or RestoreMods action.

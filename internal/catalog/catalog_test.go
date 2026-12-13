@@ -19,7 +19,7 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 			]`))
 		case "/optiscaler":
 			_, _ = w.Write([]byte(`[
-				{"tag_name": "v0.7.7-pre11", "prerelease": true, "assets": [{"name": "OptiScaler_v0.7.7-pre11.7z", "browser_download_url": "https://example.invalid/opti.7z"}]},
+				{"tag_name": "v0.7.7-pre11", "prerelease": true, "assets": [{"name": "source.zip", "browser_download_url": "https://example.invalid/source.zip"}, {"name": "OptiScaler_v0.7.7-pre11.7z", "browser_download_url": "https://example.invalid/opti.7z"}]},
 				{"tag_name": "v0.7.6", "prerelease": false, "assets": [{"name": "OptiScaler_v0.7.6.7z", "browser_download_url": "https://example.invalid/opti76.7z"}]},
 				{"tag_name": "v0.7.8-draft", "draft": true}
 			]`))
@@ -89,6 +89,16 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	if err != nil || v != "6.4.1" {
 		t.Fatalf("ResolveReShadeVersion(pinned) = (%q, %v), want 6.4.1", v, err)
 	}
+
+	optiLatest, err := client.ResolveOptiScalerRelease(t.Context(), "", nil)
+	if err != nil || optiLatest.Version != "v0.7.7-pre11" || optiLatest.AssetURL != "https://example.invalid/opti.7z" {
+		t.Fatalf("ResolveOptiScalerRelease(latest) = (%+v, %v), want v0.7.7-pre11 with .7z URL", optiLatest, err)
+	}
+
+	optiPinned, err := client.ResolveOptiScalerRelease(t.Context(), "0.7.6", nil)
+	if err != nil || optiPinned.Version != "v0.7.6" || optiPinned.AssetURL != "https://example.invalid/opti76.7z" {
+		t.Fatalf("ResolveOptiScalerRelease(pinned) = (%+v, %v), want v0.7.6", optiPinned, err)
+	}
 }
 
 func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
@@ -110,5 +120,15 @@ func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
 	}
 	if v != "6.6.0" {
 		t.Fatalf("expected newest cached version 6.6.0, got %q", v)
+	}
+
+	optiRel, err := client.ResolveOptiScalerRelease(t.Context(), "", []string{"v0.7.5", "v0.7.7"})
+	if err != nil || optiRel.Version != "v0.7.7" {
+		t.Fatalf("ResolveOptiScalerRelease(offline latest) = (%+v, %v), want v0.7.7", optiRel, err)
+	}
+
+	optiPinned, err := client.ResolveOptiScalerRelease(t.Context(), "0.7.5", []string{"v0.7.5", "v0.7.7"})
+	if err != nil || optiPinned.Version != "v0.7.5" {
+		t.Fatalf("ResolveOptiScalerRelease(offline pinned) = (%+v, %v), want v0.7.5", optiPinned, err)
 	}
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -38,6 +39,7 @@ type detailControls struct {
 	wasGamescopeImplied  bool
 	catalogIdx           catalog.Index
 	currentArch          inspect.Arch
+	currentDLSSOnly      bool
 	currentRenoDX        *catalog.RenoDXMatch
 	userRenoDXOverride   string
 	renodxOptions        []catalog.RenoDXOption
@@ -60,12 +62,13 @@ type detailControls struct {
 	rowExtraEnv  *adw.EntryRow
 	rowExtraArgs *adw.EntryRow
 
-	rowModReShade        *adw.ComboRow
-	rowModRenoDX         *adw.ExpanderRow
-	rowModRenoDXAddon    *adw.ActionRow
-	btnRenoDXAddonReset  *gtk.Button
-	rowModOptiScaler     *adw.SwitchRow
-	rowModAltProxy       *adw.SwitchRow
+	rowModReShade         *adw.ComboRow
+	rowModRenoDX          *adw.ExpanderRow
+	rowModRenoDXAddon     *adw.ActionRow
+	btnRenoDXAddonReset   *gtk.Button
+	rowModOptiScaler      *adw.ExpanderRow
+	rowModAltProxy        *adw.SwitchRow
+	rowModOptiScalerNVAPI *adw.SwitchRow
 
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
 	notifyCallbacks   []*func(gobject.Object, uintptr)
@@ -101,8 +104,9 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 	c.rowModRenoDX = getExpanderRow(builder, "row_mod_renodx")
 	c.rowModRenoDXAddon = getActionRow(builder, "row_mod_renodx_addon")
 	c.btnRenoDXAddonReset = getButton(builder, "btn_renodx_addon_reset")
-	c.rowModOptiScaler = getSwitchRow(builder, "row_mod_optiscaler")
+	c.rowModOptiScaler = getExpanderRow(builder, "row_mod_optiscaler")
 	c.rowModAltProxy = getSwitchRow(builder, "row_mod_alt_proxy")
+	c.rowModOptiScalerNVAPI = getSwitchRow(builder, "row_mod_optiscaler_nvapi")
 
 	c.applyHostGating()
 	c.wireSignals()
@@ -202,13 +206,20 @@ func (c *detailControls) wireSignals() {
 		c.rowGameMode,
 		c.rowMangoHud,
 		c.rowLSFGVK,
-		c.rowModOptiScaler,
 		c.rowModAltProxy,
+		c.rowModOptiScalerNVAPI,
 	} {
 		if sw == nil {
 			continue
 		}
 		c.connectProp(&sw.Object, "active", func() {
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		})
+	}
+
+	if c.rowModOptiScaler != nil {
+		c.connectProp(&c.rowModOptiScaler.Object, "enable-expansion", func() {
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
@@ -312,6 +323,7 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.userReShadeMode = cfg.Mods.ReShade
 	c.wasGamescopeImplied = false
 	c.currentArch = analysis.Arch
+	c.currentDLSSOnly = isDLSSOnlyGame(analysis.Upscalers)
 	c.currentRenoDX = renodx
 	c.userRenoDXOverride = deriveRenoDXOverride(cfg.Mods.RenoDXAddon, renodx)
 
@@ -368,10 +380,14 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 		c.rowModRenoDX.SetExpanded(cfg.Mods.RenoDX && (c.userRenoDXOverride != "" || renodx == nil))
 	}
 	if c.rowModOptiScaler != nil {
-		c.rowModOptiScaler.SetActive(cfg.Mods.OptiScaler)
+		c.rowModOptiScaler.SetEnableExpansion(cfg.Mods.OptiScaler)
+		c.rowModOptiScaler.SetExpanded(cfg.Mods.OptiScaler && (cfg.Mods.AltProxyFallback || cfg.Mods.DLSSSpoofing))
 	}
 	if c.rowModAltProxy != nil {
 		c.rowModAltProxy.SetActive(cfg.Mods.AltProxyFallback)
+	}
+	if c.rowModOptiScalerNVAPI != nil {
+		c.rowModOptiScalerNVAPI.SetActive(cfg.Mods.DLSSSpoofing && c.hostInfo.GPUVendor != host.GPUNVIDIA)
 	}
 
 	c.updateHDRSubtitle(cfg.HDRMode)
@@ -513,13 +529,44 @@ func (c *detailControls) syncDependentSensitivity() {
 		c.wasGamescopeImplied = gamescopeImplied
 	}
 
-	if c.rowModAltProxy != nil && c.rowModOptiScaler != nil {
-		optiActive := c.rowModOptiScaler.GetActive()
-		c.rowModAltProxy.SetSensitive(optiActive)
+	if c.rowModOptiScaler != nil {
+		optiActive := c.isOptiScalerActive()
+		altProxy := c.rowModAltProxy != nil && c.rowModAltProxy.GetActive()
+		isNVIDIA := c.hostInfo.GPUVendor == host.GPUNVIDIA
+		dlssSpoof := !isNVIDIA && c.rowModOptiScalerNVAPI != nil && c.rowModOptiScalerNVAPI.GetActive()
+
 		if optiActive {
-			c.rowModAltProxy.SetSubtitle("Load OptiScaler via winmm.dll instead of primary graphics proxy")
+			var subParts []string
+			if altProxy {
+				subParts = append(subParts, "Alt proxy (winmm.dll)")
+			}
+			if dlssSpoof {
+				subParts = append(subParts, "NVAPI spoofing")
+			}
+			if len(subParts) == 0 {
+				c.rowModOptiScaler.SetSubtitle("Configure upscaler in-game (Insert)")
+			} else {
+				c.rowModOptiScaler.SetSubtitle(strings.Join(subParts, ", "))
+			}
 		} else {
-			c.rowModAltProxy.SetSubtitle("Requires OptiScaler")
+			c.rowModOptiScaler.SetSubtitle("Upscaler bridge (DLSS / FSR / XeSS)")
+		}
+		if c.rowModAltProxy != nil {
+			c.rowModAltProxy.SetSensitive(optiActive)
+		}
+		if c.rowModOptiScalerNVAPI != nil {
+			if isNVIDIA {
+				c.rowModOptiScalerNVAPI.SetActive(false)
+				c.rowModOptiScalerNVAPI.SetSensitive(false)
+				c.rowModOptiScalerNVAPI.SetSubtitle("Not needed on NVIDIA GPUs (native NVAPI and DLSS available)")
+			} else {
+				c.rowModOptiScalerNVAPI.SetSensitive(optiActive)
+				if c.currentDLSSOnly {
+					c.rowModOptiScalerNVAPI.SetSubtitle("Recommended (DLSS-only game): PROTON_FORCE_NVAPI=1 + bundled fakenvapi")
+				} else {
+					c.rowModOptiScalerNVAPI.SetSubtitle("PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games")
+				}
+			}
 		}
 	}
 
@@ -616,11 +663,12 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 
 	cfg.Mods.ReShade = c.userReShadeMode
 	cfg.Mods.RenoDX = c.isRenoDXActive()
-	if c.rowModOptiScaler != nil {
-		cfg.Mods.OptiScaler = c.rowModOptiScaler.GetActive()
-	}
+	cfg.Mods.OptiScaler = c.isOptiScalerActive()
 	if c.rowModAltProxy != nil {
 		cfg.Mods.AltProxyFallback = c.rowModAltProxy.GetActive()
+	}
+	if c.rowModOptiScalerNVAPI != nil && c.hostInfo.GPUVendor != host.GPUNVIDIA {
+		cfg.Mods.DLSSSpoofing = c.rowModOptiScalerNVAPI.GetActive()
 	}
 	switch {
 	case c.userRenoDXOverride != "":
@@ -648,6 +696,24 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 
 func (c *detailControls) isRenoDXActive() bool {
 	return c.rowModRenoDX != nil && c.rowModRenoDX.GetEnableExpansion()
+}
+
+func (c *detailControls) isOptiScalerActive() bool {
+	return c.rowModOptiScaler != nil && c.rowModOptiScaler.GetEnableExpansion()
+}
+
+func isDLSSOnlyGame(upscalers []inspect.Upscaler) bool {
+	hasDLSS := slices.Contains(upscalers, inspect.UpscalerDLSS)
+	if !hasDLSS {
+		return false
+	}
+	for _, u := range upscalers {
+		switch u {
+		case inspect.UpscalerFSR2, inspect.UpscalerFSR3, inspect.UpscalerFSR31, inspect.UpscalerXeSS:
+			return false
+		}
+	}
+	return true
 }
 
 func deriveRenoDXOverride(configuredAddon string, match *catalog.RenoDXMatch) string {

@@ -11,6 +11,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
 )
 
 type modOpResult struct {
@@ -34,12 +35,11 @@ type detailModOps struct {
 	btnRestore   *gtk.Button
 	lblModStatus *gtk.Label
 
-	busy           bool
-	busyLabel      string
-	hasPlannedMods bool
-	plannedSummary string
-	currentAppID   string
-	currentStatus  ModStatus
+	busy          bool
+	busyLabel     string
+	lastPlan      planner.Plan
+	currentAppID  string
+	currentStatus ModStatus
 
 	opMu      sync.Mutex
 	opGen     uint64
@@ -164,21 +164,31 @@ func (m *detailModOps) loadForGame(appID string) {
 	}
 }
 
-func (m *detailModOps) hasPendingChanges() bool {
-	if !m.currentStatus.Applied {
-		return m.hasPlannedMods
-	}
-	if !m.hasPlannedMods {
-		return true
-	}
-	return m.currentStatus.Summary != "" &&
-		m.plannedSummary != "" &&
-		m.currentStatus.Summary != m.plannedSummary
+func (m *detailModOps) hasPlannedMods() bool {
+	return m.lastPlan.PrimaryProxy.Filename != ""
 }
 
-func (m *detailModOps) syncState(hasPlannedMods bool, plannedSummary string) {
-	m.hasPlannedMods = hasPlannedMods
-	m.plannedSummary = plannedSummary
+func (m *detailModOps) hasPendingChanges() bool {
+	planned := m.hasPlannedMods()
+	if !m.currentStatus.Applied {
+		return planned
+	}
+	if !planned {
+		return true
+	}
+	appliedSig := m.currentStatus.Signature
+	if appliedSig == "" {
+		appliedSig = m.currentStatus.Summary
+	}
+	plannedSig := m.lastPlan.ApplySignature()
+	if m.currentStatus.Signature == "" {
+		plannedSig = m.lastPlan.DLLChainSummary()
+	}
+	return appliedSig != "" && plannedSig != "" && appliedSig != plannedSig
+}
+
+func (m *detailModOps) syncState(plan planner.Plan) {
+	m.lastPlan = plan
 	m.renderStatus()
 
 	pending := m.hasPendingChanges()
@@ -246,7 +256,7 @@ func (m *detailModOps) renderStatus() {
 func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) {
 	m.busy = true
 	m.busyLabel = "Applying…"
-	m.syncState(cfg.Mods.AnyEnabled(), m.plannedSummary)
+	m.syncState(m.lastPlan)
 
 	m.opMu.Lock()
 	m.opGen++
@@ -284,7 +294,7 @@ func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowA
 func (m *detailModOps) startRestore(entry GameEntry) {
 	m.busy = true
 	m.busyLabel = "Restoring…"
-	m.syncState(m.hasPlannedMods, m.plannedSummary)
+	m.syncState(m.lastPlan)
 
 	m.opMu.Lock()
 	m.opGen++
@@ -333,20 +343,13 @@ func (m *detailModOps) handlePendingOp() {
 	m.busy = false
 	m.busyLabel = ""
 
-	hasPlanned := m.hasPlannedMods
-	if m.getState != nil {
-		if entry, cfg, ok := m.getState(); ok && entry.Game.AppID == m.currentAppID {
-			hasPlanned = cfg.Mods.AnyEnabled()
-		}
-	}
-
 	if res.err != nil {
 		if res.wasRestore {
 			m.toast("Restore failed: " + res.err.Error())
 		} else {
 			m.toast("Apply failed: " + res.err.Error())
 		}
-		m.syncState(hasPlanned, m.plannedSummary)
+		m.syncState(m.lastPlan)
 		return
 	}
 
@@ -356,7 +359,7 @@ func (m *detailModOps) handlePendingOp() {
 			m.onAnalysis(res.appID, *res.newAnalysis)
 		}
 	}
-	m.syncState(hasPlanned, m.plannedSummary)
+	m.syncState(m.lastPlan)
 
 	if res.outcome.Message != "" {
 		m.toast(res.outcome.Message)

@@ -43,6 +43,7 @@ type ModsConfig struct {
 	RenoDX           bool        `json:"renodx,omitempty"`
 	OptiScaler       bool        `json:"optiscaler,omitempty"`
 	AltProxyFallback bool        `json:"alt_proxy_fallback,omitempty"`
+	DLSSSpoofing     bool        `json:"dlss_spoofing,omitempty"`
 	ProxyDLL         string      `json:"proxy_dll,omitempty"`
 	RenoDXAddon      string      `json:"renodx_addon,omitempty"`
 }

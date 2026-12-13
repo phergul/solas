@@ -375,3 +375,62 @@ func TestPlanPreviewAndSummary(t *testing.T) {
 		t.Errorf("CommandPreview() =\n  %q\nwant:\n  %q", got, wantCmd)
 	}
 }
+
+func TestOptiScalerChainingDLSSSpoofingAndWarnings(t *testing.T) {
+	dx12x64 := inspect.Analysis{
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+	}
+
+	cfgSolo := config.DefaultGameConfig("1091500")
+	cfgSolo.Mods.OptiScaler = true
+	planSolo := Build(cfgSolo, dx12x64)
+	if planSolo.OptiScalerLoadReShade {
+		t.Errorf("OptiScalerLoadReShade = true for OptiScaler alone, want false")
+	}
+	if planSolo.OptiScalerDLSSSpoof {
+		t.Errorf("OptiScalerDLSSSpoof = true when disabled, want false")
+	}
+
+	// Enabling DLSSSpoofing adds PROTON_ENABLE_NVAPI=1, PROTON_FORCE_NVAPI=1, and nvapi64=n,b.
+	cfgSpoof := config.DefaultGameConfig("1091500")
+	cfgSpoof.Mods.OptiScaler = true
+	cfgSpoof.Mods.DLSSSpoofing = true
+	planSpoof := Build(cfgSpoof, dx12x64)
+	if !planSpoof.OptiScalerDLSSSpoof {
+		t.Errorf("OptiScalerDLSSSpoof = false, want true")
+	}
+	if planSpoof.Env["PROTON_ENABLE_NVAPI"] != "1" || planSpoof.Env["PROTON_FORCE_NVAPI"] != "1" {
+		t.Errorf("expected PROTON_ENABLE_NVAPI=1 and PROTON_FORCE_NVAPI=1, got %v", planSpoof.Env)
+	}
+	if planSpoof.WineDLLOverrides != "dxgi=n,b;nvapi64=n,b" {
+		t.Errorf("WineDLLOverrides = %q, want %q", planSpoof.WineDLLOverrides, "dxgi=n,b;nvapi64=n,b")
+	}
+	if planSolo.ApplySignature() == planSpoof.ApplySignature() {
+		t.Errorf("ApplySignature should differ when DLSSSpoofing is toggled (%q)", planSpoof.ApplySignature())
+	}
+
+	// OptiScaler + ReShade sets LoadReShade=true; AltProxyFallback sets LoadReShade=false.
+	cfgChain := config.DefaultGameConfig("1091500")
+	cfgChain.Mods.OptiScaler = true
+	cfgChain.Mods.ReShade = config.ReShadeAddon
+	planChain := Build(cfgChain, dx12x64)
+	if !planChain.OptiScalerLoadReShade {
+		t.Errorf("OptiScalerLoadReShade = false for OptiScaler+ReShade, want true")
+	}
+
+	cfgChain.Mods.AltProxyFallback = true
+	planAlt := Build(cfgChain, dx12x64)
+	if planAlt.OptiScalerLoadReShade {
+		t.Errorf("OptiScalerLoadReShade = true for AltProxyFallback+ReShade, want false")
+	}
+
+	// 32-bit x86 game warns when OptiScaler is enabled.
+	planX86 := Build(cfgSolo, inspect.Analysis{
+		Arch:         inspect.ArchX86,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX9},
+	})
+	if !planX86.HasWarningCode("optiscaler_x86_unsupported") {
+		t.Errorf("expected optiscaler_x86_unsupported warning for x86 game, got %+v", planX86.Warnings)
+	}
+}

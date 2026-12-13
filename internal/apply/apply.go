@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,6 +113,7 @@ func DefaultManager() (*Manager, error) {
 	}
 	if settings, err := config.LoadSettings(); err == nil {
 		resolver.ReShadeVersion = settings.ReShadeVersion
+		resolver.OptiScalerVersion = settings.OptiScalerVersion
 	}
 	return NewManager(backupsDir, shadersDir, resolver), nil
 }
@@ -192,7 +195,22 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return ApplyResult{}, fmt.Errorf("%w: no artifact resolver configured", ErrArtifactUnavailable)
 	}
 	resolvedSources := make(map[string]string, len(plannedDLLs))
+	var optiBundle *fetch.OptiScalerBundle
+	if planUsesOptiScaler(plannedDLLs) {
+		if br, ok := m.Resolver.(OptiScalerBundleResolver); ok {
+			b, resolveErr := br.ResolveOptiScalerBundle(ctx, arch)
+			if resolveErr != nil {
+				return ApplyResult{}, resolveErr
+			}
+			optiBundle = &b
+		}
+	}
+
 	for _, pf := range plannedDLLs {
+		if optiBundle != nil && strings.EqualFold(pf.Provider, "OptiScaler") {
+			resolvedSources[strings.ToLower(pf.Filename)] = optiBundle.MainDLL.Path
+			continue
+		}
 		srcPath, resolveErr := m.Resolver.Resolve(ctx, pf, arch)
 		if resolveErr != nil {
 			return ApplyResult{}, resolveErr
@@ -200,8 +218,38 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		resolvedSources[strings.ToLower(pf.Filename)] = srcPath
 	}
 
+	// Append OptiScaler's bundled companion backend DLLs (libxess*, amd_fidelityfx_*) and
+	// optional bundled fakenvapi (when DLSS spoofing is enabled) so they are backed up and deployed cleanly.
+	if optiBundle != nil {
+		for _, compName := range slices.Sorted(maps.Keys(optiBundle.CompanionDLLs)) {
+			if _, err := validateRelFilename(compName); err != nil {
+				return ApplyResult{}, err
+			}
+			key := strings.ToLower(compName)
+			if _, exists := resolvedSources[key]; exists {
+				continue
+			}
+			plannedDLLs = append(plannedDLLs, planner.PlannedFile{
+				Filename: compName,
+				Provider: "OptiScaler",
+				Role:     "companion",
+			})
+			resolvedSources[key] = optiBundle.CompanionDLLs[compName]
+		}
+		if req.Plan.OptiScalerDLSSSpoof && optiBundle.FakeNVAPIDLL != "" {
+			if _, exists := resolvedSources["nvapi64.dll"]; !exists {
+				plannedDLLs = append(plannedDLLs, planner.PlannedFile{
+					Filename: "nvapi64.dll",
+					Provider: "OptiScaler",
+					Role:     "spoofing",
+				})
+				resolvedSources["nvapi64.dll"] = optiBundle.FakeNVAPIDLL
+			}
+		}
+	}
+
 	// Compute planned INI edits (creating shared shaders layout if ReShade.ini is needed).
-	plannedINIs, err := m.buildPlannedINIs(req.Plan)
+	plannedINIs, err := m.buildPlannedINIs(req.Plan, optiBundle)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -324,14 +372,15 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	transitionFiles = append(transitionFiles, obsoleteFiles...)
 
 	transitionManifest := Manifest{
-		Version:     ManifestVersion,
-		AppID:       appID,
-		GameName:    req.GameName,
-		TargetDir:   targetDir,
-		AppliedAt:   now.UTC(),
-		PlanSummary: req.Plan.DLLChainSummary(),
-		Files:       transitionFiles,
-		UserReg:     userRegPlan.transitionManifest,
+		Version:        ManifestVersion,
+		AppID:          appID,
+		GameName:       req.GameName,
+		TargetDir:      targetDir,
+		AppliedAt:      now.UTC(),
+		PlanSummary:    req.Plan.DLLChainSummary(),
+		ApplySignature: req.Plan.ApplySignature(),
+		Files:          transitionFiles,
+		UserReg:        userRegPlan.transitionManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, transitionManifest); err != nil {
 		return ApplyResult{}, fmt.Errorf("persist backup manifest before apply: %w", err)
@@ -377,7 +426,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		res.Changed = true
 	}
 
-	// 2. Surgically patch planned INI files atomically.
+	// 2. Surgically patch planned INI files atomically (seeding from archive template only if missing).
 	iniOffset := len(plannedDLLs)
 	for i, pi := range plannedINIs {
 		dstPath := filepath.Join(targetDir, pi.filename)
@@ -392,6 +441,12 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 			existing = string(raw)
 			perm = fi.Mode().Perm()
 			fileExisted = true
+		} else if pi.templatePath != "" {
+			raw, readErr := os.ReadFile(pi.templatePath)
+			if readErr != nil {
+				return rollbackIfFresh(fmt.Errorf("read template %s: %w", pi.templatePath, readErr))
+			}
+			existing = string(raw)
 		}
 
 		patched, iniChanged := PatchINIContent(existing, pi.settings)
@@ -434,14 +489,15 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 
 	// 5. Commit final manifest with updated AppliedSHA256 and active entries only.
 	finalManifest := Manifest{
-		Version:     ManifestVersion,
-		AppID:       appID,
-		GameName:    req.GameName,
-		TargetDir:   targetDir,
-		AppliedAt:   now.UTC(),
-		PlanSummary: req.Plan.DLLChainSummary(),
-		Files:       activeFiles,
-		UserReg:     userRegPlan.finalManifest,
+		Version:        ManifestVersion,
+		AppID:          appID,
+		GameName:       req.GameName,
+		TargetDir:      targetDir,
+		AppliedAt:      now.UTC(),
+		PlanSummary:    req.Plan.DLLChainSummary(),
+		ApplySignature: req.Plan.ApplySignature(),
+		Files:          activeFiles,
+		UserReg:        userRegPlan.finalManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, finalManifest); err != nil {
 		return ApplyResult{}, fmt.Errorf("finalize backup manifest: %w", err)
@@ -451,11 +507,12 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 }
 
 type plannedINI struct {
-	filename string
-	settings []INISetting
+	filename     string
+	templatePath string
+	settings     []INISetting
 }
 
-func (m *Manager) buildPlannedINIs(plan planner.Plan) ([]plannedINI, error) {
+func (m *Manager) buildPlannedINIs(plan planner.Plan, optiBundle *fetch.OptiScalerBundle) ([]plannedINI, error) {
 	if len(plan.INIEdits) == 0 {
 		return nil, nil
 	}
@@ -481,17 +538,35 @@ func (m *Manager) buildPlannedINIs(plan planner.Plan) ([]plannedINI, error) {
 				settings: ReShadeINISettings(shaders, addonsEnabled),
 			})
 		case "optiscaler.ini":
-			loadReShade := strings.Contains(strings.ToLower(edit.Summary), "loadreshade=true")
-			settings := OptiScalerINISettings(loadReShade)
-			if len(settings) > 0 {
-				out = append(out, plannedINI{
-					filename: filename,
-					settings: settings,
-				})
+			loadReShade := plan.OptiScalerLoadReShade || strings.Contains(strings.ToLower(edit.Summary), "loadreshade=true")
+			var templatePath string
+			if optiBundle != nil {
+				templatePath = optiBundle.DefaultINI
 			}
+			out = append(out, plannedINI{
+				filename:     filename,
+				templatePath: templatePath,
+				settings:     OptiScalerINISettings(loadReShade),
+			})
 		}
 	}
+
+	if plan.OptiScalerDLSSSpoof && optiBundle != nil && optiBundle.FakeNVAPIINI != "" {
+		out = append(out, plannedINI{
+			filename:     "fakenvapi.ini",
+			templatePath: optiBundle.FakeNVAPIINI,
+		})
+	}
 	return out, nil
+}
+
+func planUsesOptiScaler(files []planner.PlannedFile) bool {
+	for _, f := range files {
+		if strings.EqualFold(f.Provider, "OptiScaler") {
+			return true
+		}
+	}
+	return false
 }
 
 func planUsesReShadeAddons(plan planner.Plan) bool {

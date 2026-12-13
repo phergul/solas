@@ -51,9 +51,10 @@ type Manifest struct {
 	AppID       string           `json:"app_id"`
 	GameName    string           `json:"game_name,omitempty"`
 	TargetDir   string           `json:"target_dir"`
-	AppliedAt   time.Time        `json:"applied_at"`
-	PlanSummary string           `json:"plan_summary,omitempty"`
-	Files       []ManifestFile   `json:"files,omitempty"`
+	AppliedAt      time.Time        `json:"applied_at"`
+	PlanSummary    string           `json:"plan_summary,omitempty"`
+	ApplySignature string           `json:"apply_signature,omitempty"`
+	Files          []ManifestFile   `json:"files,omitempty"`
 	UserReg     *UserRegManifest `json:"user_reg,omitempty"`
 }
 

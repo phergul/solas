@@ -501,16 +501,23 @@ Adw.ApplicationWindow main_window {
                                 }
                               }
 
-                              Adw.SwitchRow row_mod_optiscaler {
+                              Adw.ExpanderRow row_mod_optiscaler {
                                 title: "OptiScaler";
                                 subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
+                                show-enable-switch: true;
                                 use-markup: false;
-                              }
 
-                              Adw.SwitchRow row_mod_alt_proxy {
-                                title: "Alt Proxy Fallback (winmm.dll)";
-                                subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
-                                use-markup: false;
+                                Adw.SwitchRow row_mod_alt_proxy {
+                                  title: "Alt Proxy Fallback (winmm.dll)";
+                                  subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
+                                  use-markup: false;
+                                }
+
+                                Adw.SwitchRow row_mod_optiscaler_nvapi {
+                                  title: "Expose DLSS on AMD/Intel (NVAPI)";
+                                  subtitle: "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games";
+                                  use-markup: false;
+                                }
                               }
                             }
                           }

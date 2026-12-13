@@ -291,6 +291,78 @@ func (c *Client) ResolveReShadeVersion(ctx context.Context, preferred string, ca
 	return "", fmt.Errorf("%w: no ReShade version found in catalog or local cache", ErrNoVersionAvailable)
 }
 
+// ResolveOptiScalerRelease resolves the requested OptiScaler release (or the latest release when
+// preferred is empty) from the fresh catalog, an online refresh, a stale catalog, or locally cached versions.
+func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string, cachedVersions []string) (Release, error) {
+	want := strings.TrimSpace(preferred)
+
+	ttl := c.FreshnessTTL
+	if ttl <= 0 {
+		ttl = defaultFreshnessTTL
+	}
+
+	idx, _ := c.Load()
+	if idx.IsFresh(time.Now().UTC(), ttl) {
+		if rel, ok := findOptiScalerRelease(idx.OptiScaler, want); ok {
+			return rel, nil
+		}
+	}
+
+	refreshed, refreshErr := c.Refresh(ctx)
+	if rel, ok := findOptiScalerRelease(refreshed.OptiScaler, want); ok {
+		return rel, nil
+	}
+	if rel, ok := findOptiScalerRelease(idx.OptiScaler, want); ok {
+		return rel, nil
+	}
+
+	if want != "" {
+		for _, cv := range cachedVersions {
+			if versionsMatch(cv, want) {
+				return Release{Version: cv}, nil
+			}
+		}
+	} else if len(cachedVersions) > 0 {
+		sorted := slices.Clone(cachedVersions)
+		slices.SortFunc(sorted, CompareVersionsDesc)
+		return Release{Version: sorted[0]}, nil
+	}
+
+	if refreshErr != nil {
+		return Release{}, fmt.Errorf("%w: could not fetch OptiScaler releases (%w) and no cached version found", ErrNoVersionAvailable, refreshErr)
+	}
+	if want != "" {
+		return Release{}, fmt.Errorf("%w: OptiScaler version %q not found in catalog or local cache", ErrNoVersionAvailable, want)
+	}
+	return Release{}, fmt.Errorf("%w: no OptiScaler release found in catalog or local cache", ErrNoVersionAvailable)
+}
+
+func findOptiScalerRelease(releases []Release, preferred string) (Release, bool) {
+	if len(releases) == 0 {
+		return Release{}, false
+	}
+	if preferred == "" {
+		for _, r := range releases {
+			if strings.TrimSpace(r.AssetURL) != "" {
+				return r, true
+			}
+		}
+		return releases[0], true
+	}
+	for _, r := range releases {
+		if versionsMatch(r.Version, preferred) {
+			return r, true
+		}
+	}
+	return Release{}, false
+}
+
+func versionsMatch(a, b string) bool {
+	na := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(a), "v"))
+	nb := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(b), "v"))
+	return na != "" && na == nb
+}
+
 func (c *Client) fetchReShadeReleases(ctx context.Context) ([]Release, error) {
 	url := c.ReShadeTagsURL
 	if url == "" {
@@ -349,13 +421,22 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 		if r.Draft || strings.TrimSpace(r.TagName) == "" {
 			continue
 		}
-		var assetURL string
+		var assetURL, zipFallback string
 		for _, a := range r.Assets {
 			lower := strings.ToLower(a.Name)
-			if strings.HasSuffix(lower, ".7z") || strings.HasSuffix(lower, ".zip") {
-				assetURL = a.BrowserDownloadURL
-				break
+			switch {
+			case strings.HasSuffix(lower, ".7z"):
+				if assetURL == "" || strings.Contains(lower, "optiscaler") {
+					assetURL = a.BrowserDownloadURL
+				}
+			case strings.HasSuffix(lower, ".zip"):
+				if zipFallback == "" || strings.Contains(lower, "optiscaler") {
+					zipFallback = a.BrowserDownloadURL
+				}
 			}
+		}
+		if assetURL == "" {
+			assetURL = zipFallback
 		}
 		out = append(out, Release{
 			Version:     strings.TrimSpace(r.TagName),

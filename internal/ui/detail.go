@@ -349,7 +349,7 @@ func (d *Detail) refreshPreview() {
 		d.btnReset.SetSensitive(!d.currentCfg.IsDefault())
 	}
 	if d.modOps != nil {
-		d.modOps.syncState(d.currentCfg.Mods.AnyEnabled(), plan.DLLChainSummary())
+		d.modOps.syncState(plan)
 	}
 }
 

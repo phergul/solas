@@ -414,3 +414,156 @@ func TestEnsureRenoDXVerificationAndCacheInspect(t *testing.T) {
 		t.Errorf("expected RenoDXSpec to reject wildcard filename")
 	}
 }
+
+func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
+	archive77, err := os.ReadFile(filepath.Join("testdata", "optiscaler_v0.7.7.7z"))
+	if err != nil {
+		t.Fatalf("read testdata 7z v0.7.7: %v", err)
+	}
+	archive76, err := os.ReadFile(filepath.Join("testdata", "optiscaler_v0.7.6_nested.7z"))
+	if err != nil {
+		t.Fatalf("read testdata 7z v0.7.6: %v", err)
+	}
+
+	wantDLL77 := buildMinimalPE(true, "optiscaler-x64-v0.7.7")
+	wantDLL76 := buildMinimalPE(true, "optiscaler-x64-v0.7.6")
+	zipDLL := buildMinimalPE(true, "optiscaler-x64-zip")
+	zipArchive := buildSFXZip(t, nil, map[string][]byte{
+		"OptiScaler_zip/OptiScaler.dll": zipDLL,
+	})
+
+	var hits atomic.Int32
+	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/OptiScaler_v0.7.7.7z":
+			return responseBytes(http.StatusOK, archive77), nil
+		case "/OptiScaler_v0.7.6.7z":
+			return responseBytes(http.StatusOK, archive76), nil
+		case "/OptiScaler_v0.7.5.zip":
+			return responseBytes(http.StatusOK, zipArchive), nil
+		case "/OptiScaler_corrupt.7z":
+			return responseBytes(http.StatusOK, []byte("not-a-valid-archive")), nil
+		default:
+			return responseBytes(http.StatusNotFound, []byte("missing")), nil
+		}
+	})
+
+	// 1. Download, SHA256-verify, and extract OptiScaler bundle (main DLL, companion backend DLLs,
+	// default OptiScaler.ini template, and bundled fakenvapi) from real .7z archive.
+	spec77, err := OptiScalerSpec("v0.7.7", "https://example.invalid/OptiScaler_v0.7.7.7z", sha256Hex(archive77))
+	if err != nil {
+		t.Fatalf("OptiScalerSpec(v0.7.7) failed: %v", err)
+	}
+	bundle1, err := client.EnsureOptiScalerBundle(t.Context(), spec77, inspect.ArchX64)
+	if err != nil {
+		t.Fatalf("EnsureOptiScalerBundle(v0.7.7) failed: %v", err)
+	}
+	if bundle1.MainDLL.FromCache {
+		t.Errorf("first EnsureOptiScalerBundle FromCache = true, want false")
+	}
+	if bundle1.MainDLL.SHA256 != sha256Hex(wantDLL77) {
+		t.Errorf("extracted OptiScaler.dll SHA256 = %s, want %s", bundle1.MainDLL.SHA256, sha256Hex(wantDLL77))
+	}
+	gotBytes, err := os.ReadFile(bundle1.MainDLL.Path)
+	if err != nil || !bytes.Equal(gotBytes, wantDLL77) {
+		t.Fatalf("extracted OptiScaler.dll bytes mismatch (err=%v)", err)
+	}
+	wantCompanions := map[string][]byte{
+		"libxess.dll":                      buildMinimalPE(true, "libxess-x64-v0.7.7"),
+		"libxess_dx11.dll":                 buildMinimalPE(true, "libxess-dx11-x64-v0.7.7"),
+		"amd_fidelityfx_dx12.dll":          buildMinimalPE(true, "ffx-dx12-x64-v0.7.7"),
+		"amd_fidelityfx_vk.dll":            buildMinimalPE(true, "ffx-vk-x64-v0.7.7"),
+		"amd_fidelityfx_upscaler_dx12.dll": buildMinimalPE(true, "ffx-upscaler-dx12-x64-v0.7.7"),
+	}
+	if len(bundle1.CompanionDLLs) != len(wantCompanions) {
+		t.Fatalf("CompanionDLLs len = %d, want %d (%v)", len(bundle1.CompanionDLLs), len(wantCompanions), bundle1.CompanionDLLs)
+	}
+	for name, wantData := range wantCompanions {
+		p, ok := bundle1.CompanionDLLs[name]
+		if !ok {
+			t.Errorf("missing companion DLL %s in bundle", name)
+			continue
+		}
+		got, err := os.ReadFile(p)
+		if err != nil || !bytes.Equal(got, wantData) {
+			t.Errorf("companion DLL %s bytes mismatch (err=%v)", name, err)
+		}
+	}
+	if bundle1.DefaultINI == "" {
+		t.Fatalf("expected DefaultINI extracted from OptiScaler .7z")
+	}
+	if iniRaw, err := os.ReadFile(bundle1.DefaultINI); err != nil || !bytes.Contains(iniRaw, []byte("Dxgi=auto")) {
+		t.Errorf("extracted OptiScaler.ini template unexpected (err=%v): %s", err, string(iniRaw))
+	}
+	if bundle1.FakeNVAPIDLL == "" || bundle1.FakeNVAPIINI == "" {
+		t.Fatalf("expected bundled fakenvapi DLL and INI extracted, got dll=%q ini=%q", bundle1.FakeNVAPIDLL, bundle1.FakeNVAPIINI)
+	}
+	if gotNV, err := os.ReadFile(bundle1.FakeNVAPIDLL); err != nil || !bytes.Equal(gotNV, buildMinimalPE(true, "fakenvapi-x64-v0.7.7")) {
+		t.Errorf("extracted fakenvapi DLL bytes mismatch (err=%v)", err)
+	}
+
+	// Second call hits cache with zero extra HTTP requests and returns full bundle.
+	bundle2, err := client.EnsureOptiScalerBundle(t.Context(), spec77, inspect.ArchX64)
+	if err != nil || !bundle2.MainDLL.FromCache || bundle2.MainDLL.Path != bundle1.MainDLL.Path {
+		t.Fatalf("second EnsureOptiScalerBundle = (%+v, %v), want cache hit", bundle2, err)
+	}
+	if len(bundle2.CompanionDLLs) != len(wantCompanions) || bundle2.DefaultINI == "" || bundle2.FakeNVAPIDLL == "" {
+		t.Errorf("cached bundle lost companion/template metadata: %+v", bundle2)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("HTTP hits = %d, want 1", hits.Load())
+	}
+
+	// 2. Requesting x86 arch against x64 OptiScaler archive fails with ErrArchMismatch and keeps valid archive cached.
+	if _, err := client.EnsureOptiScaler(t.Context(), spec77, inspect.ArchX86); !errors.Is(err, ErrArchMismatch) {
+		t.Errorf("EnsureOptiScaler(x86) err = %v, want ErrArchMismatch", err)
+	}
+
+	// 3. Extract OptiScaler.dll from nested subdirectory inside real .7z archive.
+	spec76, err := OptiScalerSpec("v0.7.6", "https://example.invalid/OptiScaler_v0.7.6.7z", sha256Hex(archive76))
+	if err != nil {
+		t.Fatalf("OptiScalerSpec(v0.7.6) failed: %v", err)
+	}
+	res76, err := client.EnsureOptiScaler(t.Context(), spec76, inspect.ArchX64)
+	if err != nil {
+		t.Fatalf("EnsureOptiScaler(v0.7.6 nested) failed: %v", err)
+	}
+	if res76.SHA256 != sha256Hex(wantDLL76) {
+		t.Errorf("nested OptiScaler.dll SHA256 = %s, want %s", res76.SHA256, sha256Hex(wantDLL76))
+	}
+
+	// 4. Support .zip release fallback as well.
+	specZip, err := OptiScalerSpec("v0.7.5", "https://example.invalid/OptiScaler_v0.7.5.zip", sha256Hex(zipArchive))
+	if err != nil {
+		t.Fatalf("OptiScalerSpec(zip) failed: %v", err)
+	}
+	resZip, err := client.EnsureOptiScaler(t.Context(), specZip, inspect.ArchX64)
+	if err != nil || resZip.SHA256 != sha256Hex(zipDLL) {
+		t.Fatalf("EnsureOptiScaler(zip) = (%+v, %v), want SHA %s", resZip, err, sha256Hex(zipDLL))
+	}
+
+	// 5. InspectCache & FindCachedOptiScaler discover cached OptiScaler versions cleanly.
+	summary, err := client.InspectCache()
+	if err != nil {
+		t.Fatalf("InspectCache failed: %v", err)
+	}
+	if len(summary.OptiScalerVersions) != 3 {
+		t.Errorf("InspectCache OptiScalerVersions = %v, want 3 versions", summary.OptiScalerVersions)
+	}
+	if cachedPath, ok := client.FindCachedOptiScaler("0.7.6"); !ok || filepath.Base(cachedPath) != "OptiScaler_v0.7.6.7z" {
+		t.Errorf("FindCachedOptiScaler(0.7.6) = (%q, %v), want OptiScaler_v0.7.6.7z", cachedPath, ok)
+	}
+
+	// 6. Corrupt archive fails extraction and is evicted from cache.
+	badSpec, err := OptiScalerSpec("v0.0.0-bad", "https://example.invalid/OptiScaler_corrupt.7z", "")
+	if err != nil {
+		t.Fatalf("OptiScalerSpec(bad) failed: %v", err)
+	}
+	if _, err := client.EnsureOptiScaler(t.Context(), badSpec, inspect.ArchX64); err == nil {
+		t.Fatalf("expected corrupt OptiScaler archive to fail")
+	}
+	if _, statErr := os.Stat(filepath.Join(client.CacheDir, "OptiScaler_v0.0.0-bad.7z")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("corrupt OptiScaler download must be evicted from cache, statErr=%v", statErr)
+	}
+}

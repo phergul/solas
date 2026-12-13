@@ -51,13 +51,16 @@ func ReShadeINISettings(shaders fetch.ShadersPaths, addonsEnabled bool) []INISet
 	return settings
 }
 
-// OptiScalerINISettings builds the surgical OptiScaler.ini updates for proxy chaining.
+// OptiScalerINISettings builds the surgical OptiScaler.ini updates for ReShade proxy chaining.
+// Upscaler backend keys under [Upscalers] are intentionally left untouched so choices saved
+// in-game via OptiScaler's Insert overlay are never overwritten.
 func OptiScalerINISettings(loadReShade bool) []INISetting {
-	if !loadReShade {
-		return nil
+	loadVal := "false"
+	if loadReShade {
+		loadVal = "true"
 	}
 	return []INISetting{
-		{Section: "ReShade", Key: "LoadReshade", Value: "true"},
+		{Section: "Plugins", Key: "LoadReshade", Value: loadVal},
 	}
 }
 

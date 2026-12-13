@@ -199,7 +199,7 @@ func buildRenoDXPickerItems(
 		}
 		sub := opt.AddonName
 		if status := catalog.NormalizeRenoDXStatus(opt.Status); status != "" && !opt.Generic {
-			sub = fmt.Sprintf("%s · %s", opt.AddonName, status)
+			sub = fmt.Sprintf("%s (%s)", opt.AddonName, status)
 		}
 		items = append(items, renoDXPickerItem{
 			value:    opt.AddonName,

@@ -185,3 +185,66 @@ func TestPatchUserRegCreatesSectionWhenMissing(t *testing.T) {
 		t.Errorf("dxgi should have been removed:\n%s", reverted)
 	}
 }
+
+func TestOptiScalerINISettingsSurgicalPatchAndIdempotency(t *testing.T) {
+	original := "; OptiScaler user configuration\n" +
+		"[Menu]\n" +
+		"ShortcutKey=45\n" +
+		"\n" +
+		"[Upscalers]\n" +
+		"Dx12Upscaler = fsr31\n" +
+		"Dx11Upscaler = xess\n" +
+		"VulkanUpscaler = fsr22\n" +
+		"\n" +
+		"[Spoofing]\n" +
+		"Dxgi=auto\n" +
+		"\n" +
+		"[Plugins]\n" +
+		"; Keep ReShade plugin setting\n" +
+		"LoadReshade = false\n"
+
+	// Patch LoadReshade=true while preserving user's in-game [Upscalers] and [Spoofing] settings untouched.
+	settings1 := OptiScalerINISettings(true)
+	patched1, changed1 := PatchINIContent(original, settings1)
+	if !changed1 {
+		t.Fatalf("expected changed=true on first OptiScaler.ini patch")
+	}
+	for _, want := range []string{
+		"; OptiScaler user configuration\n",
+		"[Menu]\nShortcutKey=45\n",
+		"Dx12Upscaler = fsr31\n",
+		"Dx11Upscaler = xess\n",
+		"VulkanUpscaler = fsr22\n",
+		"Dxgi=auto\n",
+		"; Keep ReShade plugin setting\n",
+		"LoadReshade = true\n",
+	} {
+		if !strings.Contains(patched1, want) {
+			t.Errorf("patched OptiScaler.ini missing %q:\n%s", want, patched1)
+		}
+	}
+
+	// Re-applying identical settings is strictly idempotent.
+	patched1Again, changedAgain := PatchINIContent(patched1, settings1)
+	if changedAgain || patched1Again != patched1 {
+		t.Errorf("second OptiScaler.ini patch was not idempotent (changed=%v)", changedAgain)
+	}
+
+	// Transition to LoadReshade=false cleanly updates [Plugins] without touching [Upscalers].
+	settings2 := OptiScalerINISettings(false)
+	patched2, changed2 := PatchINIContent(patched1, settings2)
+	if !changed2 {
+		t.Fatalf("expected changed=true when disabling LoadReshade")
+	}
+	for _, want := range []string{
+		"Dx12Upscaler = fsr31\n",
+		"Dx11Upscaler = xess\n",
+		"VulkanUpscaler = fsr22\n",
+		"LoadReshade = false\n",
+		"ShortcutKey=45\n",
+	} {
+		if !strings.Contains(patched2, want) {
+			t.Errorf("transitioned OptiScaler.ini missing %q:\n%s", want, patched2)
+		}
+	}
+}
