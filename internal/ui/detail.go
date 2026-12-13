@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gdk"
+	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
@@ -16,9 +18,19 @@ import (
 	"github.com/phergul/solas/internal/steam"
 )
 
+type heroArtResult struct {
+	gen      uint64
+	appID    string
+	heroPath string
+	heroImg  decodedRGBA
+	logoPath string
+	logoImg  decodedRGBA
+}
+
 // Detail owns the hero banner, action buttons, and coordinates per-game controls and live preview.
 type Detail struct {
 	parentWindow  *adw.ApplicationWindow
+	appCtx        context.Context
 	titleButton   *gtk.Button
 	titleLabel    *gtk.Label
 	headerActions *gtk.Box
@@ -36,7 +48,12 @@ type Detail struct {
 	heroLogo       *gtk.Picture
 	heroTitle      *gtk.Label
 	heroBadges     *gtk.Box
-	logos          logoCache
+	logos          *logoCache
+	heroes         *textureCache
+
+	artMu      sync.Mutex
+	artGen     uint64
+	pendingArt *heroArtResult
 
 	controls *detailControls
 	preview  *detailPreview
@@ -53,12 +70,13 @@ type Detail struct {
 	currentCfg config.GameConfig
 	catalogIdx catalog.Index
 
-	// Retained GTK signal closures.
+	// Retained GTK/GLib signal closures.
 	cbInfoClicked     func(gtk.Button)
 	cbPlayClicked     func(gtk.Button)
 	cbResetClicked    func(gtk.Button)
 	cbCopyHookClicked func(gtk.Button)
 	cbAutoHookClicked func(gtk.Button)
+	onHeroArtReady    glib.SourceFunc
 }
 
 func newDetail(
@@ -73,12 +91,18 @@ func newDetail(
 ) *Detail {
 	d := &Detail{
 		parentWindow:      parentWindow,
-		logos:             make(logoCache),
+		appCtx:            appCtx,
+		logos:             newLogoCache(maxCachedLogos),
+		heroes:            newTextureCache(maxCachedHeroes),
 		hostInfo:          hostInfo,
 		actions:           actions,
 		notifyToast:       notifyToast,
 		onEntryUpdated:    onEntryUpdated,
 		onAnalysisUpdated: onAnalysisUpdated,
+	}
+	d.onHeroArtReady = func(_ uintptr) bool {
+		d.applyPendingHeroArt()
+		return glib.SOURCE_REMOVE
 	}
 
 	if obj := builder.GetObject("detail_title_button"); obj != nil {
@@ -394,33 +418,40 @@ func (d *Detail) updateHookStatus() {
 func (d *Detail) renderHero(entry GameEntry) {
 	game := entry.Game
 
+	heroPath := game.Artwork.Hero
+	if heroPath == "" {
+		heroPath = game.Artwork.Capsule
+	}
+	logoPath := game.Artwork.Logo
+
+	needHeroAsync := false
 	if d.heroPicture != nil {
-		heroPath := game.Artwork.Hero
 		if heroPath == "" {
-			heroPath = game.Artwork.Capsule
-		}
-		if heroPath != "" {
-			d.heroPicture.SetFilename(heroPath)
+			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
+		} else if cached, ok := d.heroes.get(heroPath); ok {
+			if cached.texture != nil {
+				d.heroPicture.SetPaintable(cached.texture)
+			} else {
+				d.heroPicture.SetFilename(heroPath)
+			}
 		} else {
 			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
+			needHeroAsync = true
 		}
 	}
 
-	if game.Artwork.Logo != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
-		if logo, ok := d.logos.loadTrimmed(game.Artwork.Logo); ok {
-			if d.heroLogoSpacer != nil {
-				d.heroLogoSpacer.SetSizeRequest(logo.dispW, logo.dispH)
-			}
-			d.heroLogo.SetPaintable(logo.texture)
+	needLogoAsync := false
+	if logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
+		if cached, ok := d.logos.get(logoPath); ok {
+			d.applyCachedLogo(logoPath, cached)
 		} else {
-			if d.heroLogoSpacer != nil {
-				d.heroLogoSpacer.SetSizeRequest(heroLogoMaxWidth, heroLogoMaxHeight)
+			d.heroLogo.SetPaintable((*gdk.PaintableBase)(nil))
+			d.heroLogoWrap.SetVisible(false)
+			if d.heroTitle != nil {
+				d.heroTitle.SetText(game.Name)
+				d.heroTitle.SetVisible(true)
 			}
-			d.heroLogo.SetFilename(game.Artwork.Logo)
-		}
-		d.heroLogoWrap.SetVisible(true)
-		if d.heroTitle != nil {
-			d.heroTitle.SetVisible(false)
+			needLogoAsync = true
 		}
 	} else {
 		if d.heroLogo != nil {
@@ -435,7 +466,101 @@ func (d *Detail) renderHero(entry GameEntry) {
 		}
 	}
 
+	d.artMu.Lock()
+	d.artGen++
+	gen := d.artGen
+	d.pendingArt = nil
+	d.artMu.Unlock()
+
+	if needHeroAsync || needLogoAsync {
+		appID := game.AppID
+		ctx := d.appCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		go func() {
+			var res heroArtResult
+			res.gen = gen
+			res.appID = appID
+			if needHeroAsync && ctx.Err() == nil {
+				res.heroPath = heroPath
+				res.heroImg = decodeImageRGBA(heroPath)
+			}
+			if needLogoAsync && ctx.Err() == nil {
+				res.logoPath = logoPath
+				res.logoImg = decodeTrimmedLogo(logoPath)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			d.artMu.Lock()
+			if gen != d.artGen {
+				d.artMu.Unlock()
+				return
+			}
+			d.pendingArt = &res
+			d.artMu.Unlock()
+			glib.IdleAdd(&d.onHeroArtReady, 0)
+		}()
+	}
+
 	d.populateHeroBadges(entry)
+}
+
+func (d *Detail) applyCachedLogo(logoPath string, cached cachedLogo) {
+	if cached.texture != nil {
+		if d.heroLogoSpacer != nil {
+			d.heroLogoSpacer.SetSizeRequest(cached.dispW, cached.dispH)
+		}
+		d.heroLogo.SetPaintable(cached.texture)
+	} else {
+		if d.heroLogoSpacer != nil {
+			d.heroLogoSpacer.SetSizeRequest(heroLogoMaxWidth, heroLogoMaxHeight)
+		}
+		d.heroLogo.SetFilename(logoPath)
+	}
+	d.heroLogoWrap.SetVisible(true)
+	if d.heroTitle != nil {
+		d.heroTitle.SetVisible(false)
+	}
+}
+
+func (d *Detail) applyPendingHeroArt() {
+	d.artMu.Lock()
+	res := d.pendingArt
+	d.pendingArt = nil
+	curGen := d.artGen
+	d.artMu.Unlock()
+
+	if res == nil || res.gen != curGen || !d.hasCurrent || d.current.Game.AppID != res.appID {
+		return
+	}
+
+	if res.heroPath != "" && d.heroPicture != nil {
+		if tex := buildMemoryTexture(res.heroImg); tex != nil {
+			d.heroes.put(res.heroPath, cachedTexture{texture: tex})
+			d.heroPicture.SetPaintable(tex)
+		} else {
+			d.heroes.put(res.heroPath, cachedTexture{failed: true})
+			d.heroPicture.SetFilename(res.heroPath)
+		}
+	}
+
+	if res.logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
+		if tex := buildMemoryTexture(res.logoImg); tex != nil {
+			entry := cachedLogo{
+				texture: tex,
+				dispW:   res.logoImg.dispW,
+				dispH:   res.logoImg.dispH,
+			}
+			d.logos.put(res.logoPath, entry)
+			d.applyCachedLogo(res.logoPath, entry)
+		} else {
+			entry := cachedLogo{failed: true}
+			d.logos.put(res.logoPath, entry)
+			d.applyCachedLogo(res.logoPath, entry)
+		}
+	}
 }
 
 func (d *Detail) populateHeroBadges(entry GameEntry) {

@@ -621,3 +621,36 @@ func TestListRenoDXAddonsArchFilteringAndOrdering(t *testing.T) {
 		t.Errorf("x86 ListRenoDXAddons = %+v, want only renodx-bioshock.addon32", x86Opts)
 	}
 }
+
+func TestRenoDXMatcherMatchesIndexExactly(t *testing.T) {
+	mods := ParseRenoDXModsMarkdown(sampleRenoDXModsMD)
+	assets, err := ParseRenoDXSnapshotJSON([]byte(sampleSnapshotJSON))
+	if err != nil {
+		t.Fatalf("ParseRenoDXSnapshotJSON failed: %v", err)
+	}
+	idx := Index{
+		RenoDX:       mods,
+		RenoDXAssets: assets,
+	}
+	matcher := idx.NewRenoDXMatcher()
+
+	queries := []MatchQuery{
+		{AppID: "1091500", GameName: "Cyberpunk 2077", Arch: inspect.ArchX64},
+		{GameName: "The Witcher 3: Wild Hunt", Arch: inspect.ArchX64},
+		{GameName: "Control Ultimate Edition", Arch: inspect.ArchX64},
+		{GameName: "BioShock", Arch: inspect.ArchX86},
+		{GameName: "Alan Wake II", Arch: inspect.ArchX64},
+		{GameName: "Unknown Game", InstallDir: "/games/Cyberpunk 2077", Arch: inspect.ArchX64},
+		{GameName: "Unknown UE Game", Engine: inspect.EngineUnreal, Arch: inspect.ArchX64},
+		{GameName: "Unknown Unity Game", Engine: inspect.EngineUnity, Arch: inspect.ArchX64},
+		{GameName: "Completely Unmatched", Arch: inspect.ArchX64},
+	}
+
+	for _, q := range queries {
+		want, wantOK := idx.MatchRenoDXForGame(q)
+		got, gotOK := matcher.Match(q)
+		if gotOK != wantOK || got != want {
+			t.Errorf("query %+v:\n  matcher = (%+v, %v)\n  index   = (%+v, %v)", q, got, gotOK, want, wantOK)
+		}
+	}
+}

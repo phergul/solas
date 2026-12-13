@@ -3,8 +3,7 @@ package fetch
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,8 +67,10 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 		return Result{}, err
 	}
 
-	// If the cached/downloaded artifact is a ZIP (or SFX ZIP), extract the matching arch DLL.
-	if isZipArchive(res.Path) {
+	// If the cached/downloaded artifact is a ZIP (or SFX ZIP), extract the matching arch DLL without double-opening.
+	if zr, zipErr := zip.OpenReader(res.Path); zipErr == nil {
+		defer zr.Close()
+
 		prefix := res.SHA256
 		if len(prefix) > 16 {
 			prefix = prefix[:16]
@@ -90,7 +91,7 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 			}
 		}
 
-		dllSHA, err := ExtractD3DCompiler47FromZip(res.Path, arch, extractedPath)
+		dllSHA, err := extractD3DCompiler47FromZipReader(zr, res.Path, arch, extractedPath)
 		if err != nil {
 			return Result{}, err
 		}
@@ -124,6 +125,10 @@ func ExtractD3DCompiler47FromZip(archivePath string, arch inspect.Arch, destPath
 	}
 	defer zr.Close()
 
+	return extractD3DCompiler47FromZipReader(zr, archivePath, arch, destPath)
+}
+
+func extractD3DCompiler47FromZipReader(zr *zip.ReadCloser, archivePath string, arch inspect.Arch, destPath string) (string, error) {
 	var foundWrongArch bool
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
@@ -133,33 +138,24 @@ func ExtractD3DCompiler47FromZip(archivePath string, arch inspect.Arch, destPath
 			continue
 		}
 
-		data, err := readZipEntryCapped(f, maxExtractedDLLCap)
+		rc, err := f.Open()
 		if err != nil {
 			return "", fmt.Errorf("read %s from %s: %w", f.Name, archivePath, err)
 		}
-		if err := verifyPEArchBytes(data, arch); err != nil {
-			foundWrongArch = true
-			continue
+		sha, err := extractReaderAtomic(rc, f.Name, destPath, maxExtractedDLLCap, &arch)
+		_ = rc.Close()
+		if err != nil {
+			if errors.Is(err, ErrArchMismatch) || strings.Contains(err.Error(), "invalid PE binary") {
+				foundWrongArch = true
+				continue
+			}
+			return "", fmt.Errorf("extract %s from %s: %w", f.Name, archivePath, err)
 		}
-
-		if err := writeFileAtomic(destPath, data, 0o644); err != nil {
-			return "", err
-		}
-		sum := sha256.Sum256(data)
-		return hex.EncodeToString(sum[:]), nil
+		return sha, nil
 	}
 
 	if foundWrongArch {
 		return "", fmt.Errorf("%w: no %s d3dcompiler_47.dll found in %s", ErrArchMismatch, arch, archivePath)
 	}
 	return "", fmt.Errorf("%w: d3dcompiler_47.dll in %s", ErrNotFoundInArchive, archivePath)
-}
-
-func isZipArchive(path string) bool {
-	zr, err := zip.OpenReader(path)
-	if err != nil {
-		return false
-	}
-	_ = zr.Close()
-	return true
 }

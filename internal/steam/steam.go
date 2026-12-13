@@ -1,9 +1,10 @@
 package steam
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -125,6 +126,8 @@ func ScanRoots(roots []Root) ([]Game, error) {
 	)
 
 	for _, root := range roots {
+		rootCanonical := canonicalPath(root.Path)
+		launchOptsByApp, defaultLocalCfgPath := readAllLaunchOptions(root.Path)
 		libs := resolveLibraries(root.Path)
 		for _, lib := range libs {
 			steamappsDir := filepath.Join(lib, "steamapps")
@@ -132,7 +135,7 @@ func ScanRoots(roots []Root) ([]Game, error) {
 			if err != nil {
 				continue
 			}
-			sort.Strings(matches)
+			slices.Sort(matches)
 
 			for _, acfPath := range matches {
 				manifest, err := ParseAppManifest(acfPath)
@@ -151,8 +154,13 @@ func ScanRoots(roots []Root) ([]Game, error) {
 					continue
 				}
 
-				prefixPath, protonVersion := resolveCompatData(lib, root.Path, manifest.AppID)
-				launchOpts, localCfgPath, _ := ReadLaunchOptions(root.Path, manifest.AppID)
+				prefixPath, protonVersion := resolveCompatData(lib, root.Path, rootCanonical, manifest.AppID)
+				launchOpts := ""
+				localCfgPath := defaultLocalCfgPath
+				if entry, ok := launchOptsByApp[manifest.AppID]; ok {
+					launchOpts = entry.options
+					localCfgPath = entry.vdfPath
+				}
 
 				seenApp[manifest.AppID] = struct{}{}
 				games = append(games, Game{
@@ -172,13 +180,11 @@ func ScanRoots(roots []Root) ([]Game, error) {
 		}
 	}
 
-	sort.Slice(games, func(i, j int) bool {
-		ni := strings.ToLower(games[i].Name)
-		nj := strings.ToLower(games[j].Name)
-		if ni != nj {
-			return ni < nj
+	slices.SortFunc(games, func(a, b Game) int {
+		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
 		}
-		return games[i].AppID < games[j].AppID
+		return cmp.Compare(a.AppID, b.AppID)
 	})
 
 	return games, nil
@@ -214,11 +220,11 @@ func resolveLibraries(rootPath string) []string {
 	return libs
 }
 
-func resolveCompatData(libraryPath, steamRoot, appID string) (prefixPath, protonVersion string) {
+func resolveCompatData(libraryPath, steamRoot, steamRootCanonical, appID string) (prefixPath, protonVersion string) {
 	candidates := []string{
 		filepath.Join(libraryPath, "steamapps", "compatdata", appID),
 	}
-	if steamRoot != "" && canonicalPath(steamRoot) != canonicalPath(libraryPath) {
+	if steamRoot != "" && steamRootCanonical != libraryPath {
 		candidates = append(candidates, filepath.Join(steamRoot, "steamapps", "compatdata", appID))
 	}
 

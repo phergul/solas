@@ -541,17 +541,26 @@ func splitMarkdownTableRow(line string) []string {
 	return cells
 }
 
+var markdownFormatReplacer = strings.NewReplacer(
+	"**", "",
+	"__", "",
+	"~~", "",
+	"`", "",
+	"*", "",
+)
+
 func cleanMarkdownText(raw string) string {
-	s := reHTMLBreak.ReplaceAllString(raw, " ")
-	s = reMarkdownLink.ReplaceAllString(s, "$1")
-	s = reHTMLTag.ReplaceAllString(s, "")
-	s = strings.NewReplacer(
-		"**", "",
-		"__", "",
-		"~~", "",
-		"`", "",
-		"*", "",
-	).Replace(s)
+	s := raw
+	if strings.ContainsRune(s, '<') {
+		s = reHTMLBreak.ReplaceAllString(s, " ")
+	}
+	if strings.ContainsRune(s, '[') {
+		s = reMarkdownLink.ReplaceAllString(s, "$1")
+	}
+	if strings.ContainsRune(s, '<') {
+		s = reHTMLTag.ReplaceAllString(s, "")
+	}
+	s = markdownFormatReplacer.Replace(s)
 	return strings.Join(strings.Fields(s), " ")
 }
 

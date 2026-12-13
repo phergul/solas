@@ -4,8 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,21 +98,29 @@ func OptiScalerSpec(version, assetURL, expectedSHA256 string) (ArtifactSpec, err
 // (case-insensitive, ignoring optional leading "v").
 func (c *Client) FindCachedOptiScaler(version string) (string, bool) {
 	want := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(version), "v"))
-	if want == "" {
+	if want == "" || c.CacheDir == "" {
 		return "", false
 	}
 
-	summary, err := c.InspectCache()
+	entries, err := os.ReadDir(c.CacheDir)
 	if err != nil {
 		return "", false
 	}
-	for _, f := range summary.Files {
-		if f.Kind != "OptiScaler" {
+	for _, entry := range entries {
+		if entry.IsDir() {
 			continue
 		}
-		got := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(f.Version), "v"))
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
+			continue
+		}
+		kind, ver := classifyCachedArtifact(name)
+		if kind != "OptiScaler" {
+			continue
+		}
+		got := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ver), "v"))
 		if got == want {
-			return f.Path, true
+			return filepath.Join(c.CacheDir, name), true
 		}
 	}
 	return "", false
@@ -203,18 +209,7 @@ func ExtractOptiScalerDLL(archivePath string, arch inspect.Arch, destPath string
 		return "", fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
 	}
 
-	data, err := readArchiveEntryCapped(*candidate, maxExtractedDLLCap)
-	if err != nil {
-		return "", fmt.Errorf("read %s from %s: %w", candidate.name, archivePath, err)
-	}
-	if err := verifyPEArchBytes(data, arch); err != nil {
-		return "", fmt.Errorf("validate %s from %s: %w", candidate.name, archivePath, err)
-	}
-	if err := writeFileAtomic(destPath, data, 0o644); err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	return extractArchiveEntryAtomic(*candidate, archivePath, destPath, maxExtractedDLLCap, &arch)
 }
 
 // ExtractOptiScalerBundle extracts OptiScaler.dll, bundled companion backend DLLs, the default
@@ -298,20 +293,11 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		return OptiScalerBundle{}, fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
 	}
 
-	mainData, err := readArchiveEntryCapped(*mainEntry, maxExtractedDLLCap)
-	if err != nil {
-		return OptiScalerBundle{}, fmt.Errorf("read %s from %s: %w", mainEntry.name, archivePath, err)
-	}
-	if err := verifyPEArchBytes(mainData, arch); err != nil {
-		return OptiScalerBundle{}, fmt.Errorf("validate %s from %s: %w", mainEntry.name, archivePath, err)
-	}
-
 	mainDst := filepath.Join(bundleDir, "OptiScaler.dll")
-	if err := writeFileAtomic(mainDst, mainData, 0o644); err != nil {
+	mainSHA, err := extractArchiveEntryAtomic(*mainEntry, archivePath, mainDst, maxExtractedDLLCap, &arch)
+	if err != nil {
 		return OptiScalerBundle{}, err
 	}
-	mainSum := sha256.Sum256(mainData)
-	mainSHA := hex.EncodeToString(mainSum[:])
 
 	meta := cachedOptiScalerBundle{
 		MainDLL:    "OptiScaler.dll",
@@ -330,19 +316,15 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		if _, err := validateCacheFilename(base); err != nil {
 			continue
 		}
-		data, readErr := readArchiveEntryCapped(entry, maxExtractedDLLCap)
-		if readErr != nil {
-			return OptiScalerBundle{}, fmt.Errorf("read companion %s from %s: %w", entry.name, archivePath, readErr)
-		}
-		if verifyPEArchBytes(data, arch) != nil {
-			// Skip wrong-architecture companion binaries if an archive ships multi-arch builds.
-			continue
-		}
 		dst := filepath.Join(bundleDir, base)
-		if err := writeFileAtomic(dst, data, 0o644); err != nil {
-			return OptiScalerBundle{}, err
+		sha, extErr := extractArchiveEntryAtomic(entry, archivePath, dst, maxExtractedDLLCap, &arch)
+		if extErr != nil {
+			// Skip wrong-architecture or non-PE companion binaries if an archive ships multi-arch builds.
+			if errors.Is(extErr, ErrArchMismatch) || strings.Contains(extErr.Error(), "invalid PE binary") {
+				continue
+			}
+			return OptiScalerBundle{}, fmt.Errorf("extract companion %s from %s: %w", entry.name, archivePath, extErr)
 		}
-		sum := sha256.Sum256(data)
 		if bundle.CompanionDLLs == nil {
 			bundle.CompanionDLLs = make(map[string]string)
 		}
@@ -350,7 +332,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 			meta.Companions = make(map[string]string)
 		}
 		bundle.CompanionDLLs[base] = dst
-		meta.Companions[base] = hex.EncodeToString(sum[:])
+		meta.Companions[base] = sha
 	}
 
 	// Extract default OptiScaler.ini template if present.
@@ -358,18 +340,14 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		iniEntry = iniFallback
 	}
 	if iniEntry != nil {
-		data, readErr := readArchiveEntryCapped(*iniEntry, maxExtractedINICap)
-		if readErr != nil {
-			return OptiScalerBundle{}, fmt.Errorf("read %s from %s: %w", iniEntry.name, archivePath, readErr)
-		}
 		iniDst := filepath.Join(bundleDir, "OptiScaler.ini")
-		if err := writeFileAtomic(iniDst, data, 0o644); err != nil {
-			return OptiScalerBundle{}, err
+		sha, extErr := extractArchiveEntryAtomic(*iniEntry, archivePath, iniDst, maxExtractedINICap, nil)
+		if extErr != nil {
+			return OptiScalerBundle{}, extErr
 		}
-		sum := sha256.Sum256(data)
 		bundle.DefaultINI = iniDst
 		meta.DefaultINI = "OptiScaler.ini"
-		meta.DefaultINISHA = hex.EncodeToString(sum[:])
+		meta.DefaultINISHA = sha
 	}
 
 	// Extract bundled fakenvapi (nvapi64.dll / fakenvapi.dll + fakenvapi.ini) if present.
@@ -377,34 +355,25 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		fakeNVAPIEntry = fakeNVAPIFall
 	}
 	if fakeNVAPIEntry != nil {
-		data, readErr := readArchiveEntryCapped(*fakeNVAPIEntry, maxExtractedDLLCap)
-		if readErr != nil {
-			return OptiScalerBundle{}, fmt.Errorf("read %s from %s: %w", fakeNVAPIEntry.name, archivePath, readErr)
-		}
-		if verifyPEArchBytes(data, arch) == nil {
-			nvapiDst := filepath.Join(bundleDir, "nvapi64.dll")
-			if err := writeFileAtomic(nvapiDst, data, 0o644); err != nil {
-				return OptiScalerBundle{}, err
-			}
-			sum := sha256.Sum256(data)
+		nvapiDst := filepath.Join(bundleDir, "nvapi64.dll")
+		sha, extErr := extractArchiveEntryAtomic(*fakeNVAPIEntry, archivePath, nvapiDst, maxExtractedDLLCap, &arch)
+		if extErr == nil {
 			bundle.FakeNVAPIDLL = nvapiDst
 			meta.FakeNVAPIDLL = "nvapi64.dll"
-			meta.FakeNVAPISHA = hex.EncodeToString(sum[:])
+			meta.FakeNVAPISHA = sha
+		} else if !errors.Is(extErr, ErrArchMismatch) && !strings.Contains(extErr.Error(), "invalid PE binary") {
+			return OptiScalerBundle{}, extErr
 		}
 	}
 	if fakeNVAPIINI != nil && bundle.FakeNVAPIDLL != "" {
-		data, readErr := readArchiveEntryCapped(*fakeNVAPIINI, maxExtractedINICap)
-		if readErr != nil {
-			return OptiScalerBundle{}, fmt.Errorf("read %s from %s: %w", fakeNVAPIINI.name, archivePath, readErr)
-		}
 		dst := filepath.Join(bundleDir, "fakenvapi.ini")
-		if err := writeFileAtomic(dst, data, 0o644); err != nil {
-			return OptiScalerBundle{}, err
+		sha, extErr := extractArchiveEntryAtomic(*fakeNVAPIINI, archivePath, dst, maxExtractedINICap, nil)
+		if extErr != nil {
+			return OptiScalerBundle{}, extErr
 		}
-		sum := sha256.Sum256(data)
 		bundle.FakeNVAPIINI = dst
 		meta.FakeNVAPIINI = "fakenvapi.ini"
-		meta.FakeNVAPIISHA = hex.EncodeToString(sum[:])
+		meta.FakeNVAPIISHA = sha
 	}
 
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
@@ -531,11 +500,7 @@ func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error
 		}
 		return entries, zr, nil
 	}
-	if isZipArchive(archivePath) {
-		zr, err := zip.OpenReader(archivePath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open OptiScaler archive %s as zip: %w", archivePath, err)
-		}
+	if zr, err := zip.OpenReader(archivePath); err == nil {
 		entries := make([]archiveEntry, 0, len(zr.File))
 		for _, f := range zr.File {
 			if f.FileInfo().IsDir() {
@@ -552,24 +517,18 @@ func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error
 	return nil, nil, fmt.Errorf("open OptiScaler archive %s: unsupported or corrupt archive format (expected .7z or .zip)", archivePath)
 }
 
-func readArchiveEntryCapped(e archiveEntry, limit int64) ([]byte, error) {
+func extractArchiveEntryAtomic(e archiveEntry, archivePath, destPath string, limit int64, verifyArch *inspect.Arch) (string, error) {
 	rc, err := e.open()
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("read %s from %s: %w", e.name, archivePath, err)
 	}
 	defer rc.Close()
 
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	sha, err := extractReaderAtomic(rc, e.name, destPath, limit, verifyArch)
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("extract %s from %s: %w", e.name, archivePath, err)
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("entry %s exceeds size limit of %d bytes", e.name, limit)
-	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("entry %s is empty", e.name)
-	}
-	return data, nil
+	return sha, nil
 }
 
 func entryDepth(name string) int {

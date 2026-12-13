@@ -351,13 +351,14 @@ func scanLibrary(ctx context.Context, steamRoot string) ([]ui.GameEntry, error) 
 	}
 	analyses := inspect.AnalyzeAll(ctx, dirs)
 	catIdx := loadRenoDXCatalog(ctx)
+	matcher := catIdx.NewRenoDXMatcher()
 
 	entries := make([]ui.GameEntry, len(games))
 	for i := range games {
 		entries[i] = ui.GameEntry{
 			Game:     games[i],
 			Analysis: analyses[i],
-			RenoDX:   matchRenoDXForGame(catIdx, games[i], analyses[i]),
+			RenoDX:   matchRenoDXWithMatcher(matcher, games[i], analyses[i]),
 		}
 	}
 	return entries, nil
@@ -378,11 +379,18 @@ func matchRenoDXForGame(idx catalog.Index, game steam.Game, analysis inspect.Ana
 	if analysis.IsNativeLinux || !idx.HasRenoDXData() {
 		return nil
 	}
+	return matchRenoDXWithMatcher(idx.NewRenoDXMatcher(), game, analysis)
+}
+
+func matchRenoDXWithMatcher(matcher *catalog.RenoDXMatcher, game steam.Game, analysis inspect.Analysis) *catalog.RenoDXMatch {
+	if analysis.IsNativeLinux || !matcher.HasData() {
+		return nil
+	}
 	primaryExe := analysis.PrimaryExe
 	if primaryExe == "" {
 		primaryExe = analysis.PrimaryRelExe
 	}
-	m, ok := idx.MatchRenoDXForGame(catalog.MatchQuery{
+	m, ok := matcher.Match(catalog.MatchQuery{
 		AppID:      game.AppID,
 		GameName:   game.Name,
 		InstallDir: game.InstallDir,

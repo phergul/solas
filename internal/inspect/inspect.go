@@ -1,12 +1,13 @@
 package inspect
 
 import (
+	"cmp"
 	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -94,15 +95,20 @@ func (a Analysis) HasAntiCheat() bool {
 
 const maxWalkDepth = 6
 
-var skippedDirs = map[string]bool{
-	"_commonredist": true,
-	"redist":        true,
-	"__installer":   true,
-	"directx":       true,
-	"support":       true,
-	"vcredist":      true,
-	".git":          true,
-}
+var (
+	skippedDirs = map[string]bool{
+		"_commonredist": true,
+		"redist":        true,
+		"__installer":   true,
+		"directx":       true,
+		"support":       true,
+		"vcredist":      true,
+		".git":          true,
+	}
+	apiOrder       = []GraphicsAPI{APIDX12, APIDX11, APIDX10, APIDX9, APIVulkan, APIOpenGL}
+	upscalerOrder  = []Upscaler{UpscalerDLSS, UpscalerDLSSG, UpscalerDLSSD, UpscalerFSR31, UpscalerFSR3, UpscalerFSR2, UpscalerXeSS}
+	antiCheatOrder = []AntiCheat{AntiCheatEAC, AntiCheatBattlEye}
+)
 
 type scanSignals struct {
 	hasUEWin64Shipping bool
@@ -131,6 +137,10 @@ type scanSignals struct {
 
 // Analyze inspects a game installation directory without modifying any files.
 func Analyze(installDir string) (Analysis, error) {
+	return analyzeContext(context.Background(), installDir)
+}
+
+func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 	info, err := os.Stat(installDir)
 	if err != nil {
 		return Analysis{}, err
@@ -140,7 +150,11 @@ func Analyze(installDir string) (Analysis, error) {
 	}
 
 	absRoot := filepath.Clean(installDir)
-	rootBaseLower := strings.ToLower(filepath.Base(absRoot))
+	absRootPrefix := absRoot
+	if !strings.HasSuffix(absRootPrefix, string(filepath.Separator)) {
+		absRootPrefix += string(filepath.Separator)
+	}
+	cleanRoot := cleanAlphaNum(strings.ToLower(filepath.Base(absRoot)))
 
 	signals := scanSignals{
 		apiHints:  make(map[GraphicsAPI]bool),
@@ -149,11 +163,15 @@ func Analyze(installDir string) (Analysis, error) {
 	}
 
 	var (
-		candidates []exeCandidate
-		dirHasFile = make(map[string]map[string]bool)
+		candidates      []exeCandidate
+		unityPlayerDirs map[string]bool
+		modFilesByDir   map[string][]string
 	)
 
 	walkErr := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil
 		}
@@ -161,18 +179,24 @@ func Analyze(installDir string) (Analysis, error) {
 			return nil
 		}
 
-		rel, err := filepath.Rel(absRoot, path)
-		if err != nil {
-			return nil
+		var rel string
+		if strings.HasPrefix(path, absRootPrefix) {
+			rel = path[len(absRootPrefix):]
+		} else {
+			var relErr error
+			rel, relErr = filepath.Rel(absRoot, path)
+			if relErr != nil {
+				return nil
+			}
 		}
 		slashRel := filepath.ToSlash(rel)
-		lowerRel := strings.ToLower(slashRel)
-		lowerName := strings.ToLower(d.Name())
+		name := d.Name()
+		lowerName := strings.ToLower(name)
 		depth := strings.Count(slashRel, "/") + 1
 
 		if d.IsDir() {
 			detectAntiCheatDir(lowerName, signals.antiCheat)
-			detectEngineDir(lowerRel, lowerName, &signals)
+			detectEngineDir(strings.ToLower(slashRel), lowerName, &signals)
 
 			if depth > maxWalkDepth || skippedDirs[lowerName] {
 				return filepath.SkipDir
@@ -180,23 +204,31 @@ func Analyze(installDir string) (Analysis, error) {
 			return nil
 		}
 
-		// Record sibling files for UnityPlayer.dll / context lookups.
-		parentDir := filepath.Dir(path)
-		if dirHasFile[parentDir] == nil {
-			dirHasFile[parentDir] = make(map[string]bool)
+		if lowerName == "unityplayer.dll" {
+			if unityPlayerDirs == nil {
+				unityPlayerDirs = make(map[string]bool, 1)
+			}
+			unityPlayerDirs[filepath.Dir(path)] = true
 		}
-		dirHasFile[parentDir][lowerName] = true
+
+		if isExistingModFilename(lowerName) {
+			if modFilesByDir == nil {
+				modFilesByDir = make(map[string][]string)
+			}
+			parentDir := filepath.Dir(path)
+			modFilesByDir[parentDir] = append(modFilesByDir[parentDir], name)
+		}
 
 		detectAntiCheatFile(lowerName, signals.antiCheat)
 		detectUpscalerFile(lowerName, &signals)
-		detectEngineFile(lowerRel, lowerName, path, &signals)
+		detectEngineFile(slashRel, lowerName, path, &signals)
 		detectAPIHintFile(lowerName, signals.apiHints)
 
 		if strings.HasSuffix(lowerName, ".exe") {
 			if isIgnoredHelperExe(lowerName) {
 				return nil
 			}
-			peInfo, peErr := InspectPE(path)
+			arch, peErr := inspectPEArch(path)
 			if peErr != nil {
 				return nil
 			}
@@ -210,13 +242,13 @@ func Analyze(installDir string) (Analysis, error) {
 				lower:   lowerName,
 				size:    size,
 				depth:   depth,
-				pe:      peInfo,
+				arch:    arch,
 			})
 			return nil
 		}
 
-		// Track potential native Linux ELF binaries if no .exe is found.
-		if depth <= 4 && isPotentialELFFilename(lowerName) {
+		// Track potential native Linux ELF binaries only when no .exe has been found yet.
+		if len(candidates) == 0 && depth <= 4 && isPotentialELFFilename(lowerName) {
 			if fi, statErr := d.Info(); statErr == nil && fi.Mode().Perm()&0o111 != 0 && fi.Size() > signals.elfSize {
 				if isELFFile(path) {
 					signals.elfCandidate = path
@@ -244,30 +276,33 @@ func Analyze(installDir string) (Analysis, error) {
 
 	if len(candidates) > 0 {
 		for i := range candidates {
-			candidates[i].score = scoreExeCandidate(candidates[i], rootBaseLower, dirHasFile[filepath.Dir(candidates[i].path)])
+			hasUnitySibling := unityPlayerDirs[filepath.Dir(candidates[i].path)]
+			candidates[i].score = scoreExeCandidate(candidates[i], cleanRoot, hasUnitySibling)
 		}
-		sort.Slice(candidates, func(i, j int) bool {
-			if candidates[i].score != candidates[j].score {
-				return candidates[i].score > candidates[j].score
+		slices.SortFunc(candidates, func(a, b exeCandidate) int {
+			if c := cmp.Compare(b.score, a.score); c != 0 {
+				return c
 			}
-			if candidates[i].size != candidates[j].size {
-				return candidates[i].size > candidates[j].size
+			if c := cmp.Compare(b.size, a.size); c != 0 {
+				return c
 			}
-			return candidates[i].relPath < candidates[j].relPath
+			return cmp.Compare(a.relPath, b.relPath)
 		})
 
 		best := candidates[0]
 		result.PrimaryExe = best.path
 		result.PrimaryRelExe = best.relPath
 		result.TargetDir = filepath.Dir(best.path)
-		result.Arch = best.pe.Arch
+		result.Arch = best.arch
 
 		apis := make(map[GraphicsAPI]bool, len(signals.apiHints))
 		for api := range signals.apiHints {
 			apis[api] = true
 		}
-		for _, api := range DetectAPIsFromImports(best.pe.ImportedDLLs) {
-			apis[api] = true
+		if peInfo, peErr := InspectPE(best.path); peErr == nil {
+			for _, api := range DetectAPIsFromImports(peInfo.ImportedDLLs) {
+				apis[api] = true
+			}
 		}
 
 		// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.
@@ -288,7 +323,10 @@ func Analyze(installDir string) (Analysis, error) {
 		result.GraphicsAPIs = orderedAPIs(signals.apiHints)
 	}
 
-	result.ExistingModFiles = detectExistingModFiles(result.TargetDir)
+	if found := modFilesByDir[result.TargetDir]; len(found) > 0 {
+		slices.Sort(found)
+		result.ExistingModFiles = found
+	}
 
 	return result, nil
 }
@@ -311,7 +349,7 @@ func AnalyzeAll(ctx context.Context, dirs []string) []Analysis {
 			if gctx.Err() != nil {
 				return nil
 			}
-			analysis, err := Analyze(dir)
+			analysis, err := analyzeContext(gctx, dir)
 			if err != nil {
 				results[i] = Analysis{
 					InstallDir: dir,
@@ -331,9 +369,8 @@ func AnalyzeAll(ctx context.Context, dirs []string) []Analysis {
 }
 
 func orderedAPIs(m map[GraphicsAPI]bool) []GraphicsAPI {
-	order := []GraphicsAPI{APIDX12, APIDX11, APIDX10, APIDX9, APIVulkan, APIOpenGL}
 	var res []GraphicsAPI
-	for _, api := range order {
+	for _, api := range apiOrder {
 		if m[api] {
 			res = append(res, api)
 		}
@@ -342,9 +379,8 @@ func orderedAPIs(m map[GraphicsAPI]bool) []GraphicsAPI {
 }
 
 func orderedUpscalers(m map[Upscaler]bool) []Upscaler {
-	order := []Upscaler{UpscalerDLSS, UpscalerDLSSG, UpscalerDLSSD, UpscalerFSR31, UpscalerFSR3, UpscalerFSR2, UpscalerXeSS}
 	var res []Upscaler
-	for _, u := range order {
+	for _, u := range upscalerOrder {
 		if m[u] {
 			res = append(res, u)
 		}
@@ -353,9 +389,8 @@ func orderedUpscalers(m map[Upscaler]bool) []Upscaler {
 }
 
 func orderedAntiCheat(m map[AntiCheat]bool) []AntiCheat {
-	order := []AntiCheat{AntiCheatEAC, AntiCheatBattlEye}
 	var res []AntiCheat
-	for _, ac := range order {
+	for _, ac := range antiCheatOrder {
 		if m[ac] {
 			res = append(res, ac)
 		}

@@ -91,18 +91,22 @@ type launchOptLocation struct {
 }
 
 func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
-	tokens, err := tokenizeVDF(src)
-	if err != nil {
-		return launchOptLocation{}, err
-	}
+	lex := newVDFLexer(src)
 
 	var (
 		stack []vdfBlock
 		loc   launchOptLocation
 	)
 
-	for i := 0; i < len(tokens); {
-		tok := tokens[i]
+	for {
+		tok, ok, err := lex.next()
+		if err != nil {
+			return launchOptLocation{}, err
+		}
+		if !ok {
+			break
+		}
+
 		switch tok.kind {
 		case tokRBrace:
 			if len(stack) == 0 {
@@ -120,46 +124,95 @@ func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
 			}
 
 			stack = stack[:len(stack)-1]
-			i++
 
 		case tokString:
-			if i+1 < len(tokens) && tokens[i+1].kind == tokLBrace {
+			nextTok, hasNext, err := lex.peek()
+			if err != nil {
+				return launchOptLocation{}, err
+			}
+			if hasNext && nextTok.kind == tokLBrace {
+				_, _, _ = lex.next()
 				if len(stack) > 0 && stack[len(stack)-1].firstChild < 0 {
 					stack[len(stack)-1].firstChild = tok.start
 				}
 				stack = append(stack, vdfBlock{
 					key:        tok.value,
-					lbraceOff:  tokens[i+1].start,
+					lbraceOff:  nextTok.start,
 					rbraceOff:  -1,
 					firstChild: -1,
 				})
-				i += 2
 				continue
 			}
 
-			if i+1 < len(tokens) && tokens[i+1].kind == tokString {
+			if hasNext && nextTok.kind == tokString {
+				_, _, _ = lex.next()
 				if len(stack) > 0 && stack[len(stack)-1].firstChild < 0 {
 					stack[len(stack)-1].firstChild = tok.start
 				}
 				if isTargetAppPath(stack, appID) && strings.EqualFold(tok.value, "LaunchOptions") {
-					valTok := tokens[i+1]
 					loc.foundLaunchOpt = true
-					loc.launchOptValStart = valTok.start
-					loc.launchOptValEnd = valTok.end
-					loc.launchOptValue = valTok.value
+					loc.launchOptValStart = nextTok.start
+					loc.launchOptValEnd = nextTok.end
+					loc.launchOptValue = nextTok.value
 				}
-				i += 2
 				continue
 			}
-
-			i++
-
-		default:
-			i++
 		}
 	}
 
 	return loc, nil
+}
+
+// readAllLaunchOptionsContent collects Software/Valve/Steam/apps/<appID>/LaunchOptions
+// for all apps in a single streaming pass over localconfig.vdf content.
+func readAllLaunchOptionsContent(src string) (map[string]string, error) {
+	lex := newVDFLexer(src)
+
+	var (
+		stack []string
+		out   map[string]string
+	)
+
+	for {
+		tok, ok, err := lex.next()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+
+		switch tok.kind {
+		case tokRBrace:
+			if len(stack) == 0 {
+				return nil, errors.New("unexpected closing brace in localconfig.vdf")
+			}
+			stack = stack[:len(stack)-1]
+
+		case tokString:
+			nextTok, hasNext, err := lex.peek()
+			if err != nil {
+				return nil, err
+			}
+			if hasNext && nextTok.kind == tokLBrace {
+				_, _, _ = lex.next()
+				stack = append(stack, tok.value)
+				continue
+			}
+			if hasNext && nextTok.kind == tokString {
+				_, _, _ = lex.next()
+				if isAnyAppKeyPath(stack) && strings.EqualFold(tok.value, "LaunchOptions") {
+					if out == nil {
+						out = make(map[string]string)
+					}
+					out[stack[5]] = nextTok.value
+				}
+				continue
+			}
+		}
+	}
+
+	return out, nil
 }
 
 func isAppsPath(stack []vdfBlock) bool {
@@ -177,10 +230,52 @@ func isTargetAppPath(stack []vdfBlock, appID string) bool {
 	return len(stack) == 6 && isAppsPath(stack[:5]) && stack[5].key == appID
 }
 
-func tokenizeVDF(src string) ([]vdfToken, error) {
-	var tokens []vdfToken
+func isAnyAppKeyPath(stack []string) bool {
+	if len(stack) != 6 {
+		return false
+	}
+	return strings.EqualFold(stack[0], "UserLocalConfigStore") &&
+		strings.EqualFold(stack[1], "Software") &&
+		strings.EqualFold(stack[2], "Valve") &&
+		strings.EqualFold(stack[3], "Steam") &&
+		strings.EqualFold(stack[4], "apps")
+}
+
+type vdfLexer struct {
+	src       string
+	pos       int
+	hasPeeked bool
+	peekTok   vdfToken
+	peekOK    bool
+	peekErr   error
+}
+
+func newVDFLexer(src string) *vdfLexer {
+	return &vdfLexer{src: src}
+}
+
+func (l *vdfLexer) peek() (vdfToken, bool, error) {
+	if !l.hasPeeked {
+		l.peekTok, l.peekOK, l.peekErr = l.scanNext()
+		l.hasPeeked = true
+	}
+	return l.peekTok, l.peekOK, l.peekErr
+}
+
+func (l *vdfLexer) next() (vdfToken, bool, error) {
+	if l.hasPeeked {
+		l.hasPeeked = false
+		return l.peekTok, l.peekOK, l.peekErr
+	}
+	return l.scanNext()
+}
+
+func (l *vdfLexer) scanNext() (vdfToken, bool, error) {
+	src := l.src
 	n := len(src)
-	for i := 0; i < n; {
+	i := l.pos
+
+	for i < n {
 		c := src[i]
 		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			i++
@@ -198,19 +293,32 @@ func tokenizeVDF(src string) ([]vdfToken, error) {
 			continue
 		}
 		if c == '{' {
-			tokens = append(tokens, vdfToken{kind: tokLBrace, start: i, end: i + 1, value: "{"})
-			i++
-			continue
+			l.pos = i + 1
+			return vdfToken{kind: tokLBrace, start: i, end: i + 1, value: "{"}, true, nil
 		}
 		if c == '}' {
-			tokens = append(tokens, vdfToken{kind: tokRBrace, start: i, end: i + 1, value: "}"})
-			i++
-			continue
+			l.pos = i + 1
+			return vdfToken{kind: tokRBrace, start: i, end: i + 1, value: "}"}, true, nil
 		}
 		if c == '"' {
 			start := i
 			i++
+			contentStart := i
+			// Fast path: scan unescaped string with zero allocations.
+			for i < n && src[i] != '"' && src[i] != '\\' {
+				i++
+			}
+			if i < n && src[i] == '"' {
+				val := src[contentStart:i]
+				i++
+				l.pos = i
+				return vdfToken{kind: tokString, start: start, end: i, value: val}, true, nil
+			}
+
 			var buf strings.Builder
+			if i > contentStart {
+				buf.WriteString(src[contentStart:i])
+			}
 			closed := false
 			for i < n {
 				ch := src[i]
@@ -241,10 +349,11 @@ func tokenizeVDF(src string) ([]vdfToken, error) {
 				i++
 			}
 			if !closed {
-				return nil, fmt.Errorf("unterminated quoted string in localconfig.vdf at offset %d", start)
+				l.pos = i
+				return vdfToken{}, false, fmt.Errorf("unterminated quoted string in localconfig.vdf at offset %d", start)
 			}
-			tokens = append(tokens, vdfToken{kind: tokString, start: start, end: i, value: buf.String()})
-			continue
+			l.pos = i
+			return vdfToken{kind: tokString, start: start, end: i, value: buf.String()}, true, nil
 		}
 
 		// Bare unquoted token.
@@ -253,9 +362,12 @@ func tokenizeVDF(src string) ([]vdfToken, error) {
 			src[i] != '{' && src[i] != '}' && src[i] != '"' {
 			i++
 		}
-		tokens = append(tokens, vdfToken{kind: tokString, start: start, end: i, value: src[start:i]})
+		l.pos = i
+		return vdfToken{kind: tokString, start: start, end: i, value: src[start:i]}, true, nil
 	}
-	return tokens, nil
+
+	l.pos = i
+	return vdfToken{}, false, nil
 }
 
 func quoteVDFString(s string) string {

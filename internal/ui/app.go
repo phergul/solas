@@ -78,6 +78,7 @@ type Actions struct {
 type scanResultMsg struct {
 	gen     uint64
 	entries []GameEntry
+	catalog catalog.Index
 	err     error
 }
 
@@ -200,7 +201,7 @@ func (a *App) activate() {
 	}
 
 	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated, a.handleAnalysisUpdated)
-	a.sidebar = newSidebar(builder, a.handleGameSelected, a.startScan)
+	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.startScan)
 	a.settings = newSettingsDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.handleCatalogUpdated)
 
 	if detailActions.LoadCatalog != nil {
@@ -257,38 +258,14 @@ func (a *App) showToast(message string) {
 }
 
 func (a *App) handleEntryUpdated(updated GameEntry) {
-	if a.sidebar == nil {
-		return
-	}
-	for i := range a.sidebar.allEntries {
-		if a.sidebar.allEntries[i].Game.AppID == updated.Game.AppID {
-			a.sidebar.allEntries[i] = updated
-			break
-		}
-	}
-	for i := range a.sidebar.filtered {
-		if a.sidebar.filtered[i].Game.AppID == updated.Game.AppID {
-			a.sidebar.filtered[i] = updated
-			break
-		}
+	if a.sidebar != nil {
+		a.sidebar.UpdateEntry(updated)
 	}
 }
 
 func (a *App) handleAnalysisUpdated(appID string, analysis inspect.Analysis) {
-	if a.sidebar == nil {
-		return
-	}
-	for i := range a.sidebar.allEntries {
-		if a.sidebar.allEntries[i].Game.AppID == appID {
-			a.sidebar.allEntries[i].Analysis = analysis
-			break
-		}
-	}
-	for i := range a.sidebar.filtered {
-		if a.sidebar.filtered[i].Game.AppID == appID {
-			a.sidebar.filtered[i].Analysis = analysis
-			break
-		}
+	if a.sidebar != nil {
+		a.sidebar.UpdateAnalysis(appID, analysis)
 	}
 }
 
@@ -313,11 +290,18 @@ func matchRenoDXEntry(idx catalog.Index, entry GameEntry) *catalog.RenoDXMatch {
 	if entry.Analysis.IsNativeLinux || !idx.HasRenoDXData() {
 		return nil
 	}
+	return matchRenoDXEntryWithMatcher(idx.NewRenoDXMatcher(), entry)
+}
+
+func matchRenoDXEntryWithMatcher(matcher *catalog.RenoDXMatcher, entry GameEntry) *catalog.RenoDXMatch {
+	if entry.Analysis.IsNativeLinux || !matcher.HasData() {
+		return nil
+	}
 	primaryExe := entry.Analysis.PrimaryExe
 	if primaryExe == "" {
 		primaryExe = entry.Analysis.PrimaryRelExe
 	}
-	m, ok := idx.MatchRenoDXForGame(catalog.MatchQuery{
+	m, ok := matcher.Match(catalog.MatchQuery{
 		AppID:      entry.Game.AppID,
 		GameName:   entry.Game.Name,
 		InstallDir: entry.Game.InstallDir,
@@ -374,6 +358,15 @@ func (a *App) startScan() {
 		if ctx.Err() != nil {
 			return
 		}
+		var loadedCatalog catalog.Index
+		if a.actions.LoadCatalog != nil {
+			if idx, cErr := a.actions.LoadCatalog(); cErr == nil && idx.HasRenoDXData() {
+				loadedCatalog = idx
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
 
 		a.scanMu.Lock()
 		if gen != a.scanGen {
@@ -383,6 +376,7 @@ func (a *App) startScan() {
 		a.pendingScan = &scanResultMsg{
 			gen:     gen,
 			entries: entries,
+			catalog: loadedCatalog,
 			err:     err,
 		}
 		a.scanMu.Unlock()
@@ -402,12 +396,10 @@ func (a *App) applyPendingScan() {
 		return
 	}
 
-	if a.actions.LoadCatalog != nil {
-		if idx, err := a.actions.LoadCatalog(); err == nil && idx.HasRenoDXData() {
-			a.catalogIdx = idx
-			if a.detail != nil {
-				a.detail.SetCatalog(idx)
-			}
+	if msg.catalog.HasRenoDXData() {
+		a.catalogIdx = msg.catalog
+		if a.detail != nil {
+			a.detail.SetCatalog(msg.catalog)
 		}
 	}
 

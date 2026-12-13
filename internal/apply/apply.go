@@ -2,6 +2,8 @@ package apply
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -407,14 +409,19 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		srcPath := resolvedSources[strings.ToLower(pf.Filename)]
 		dstPath := filepath.Join(targetDir, pf.Filename)
 
-		srcSHA, err := fileSHA256(srcPath)
-		if err != nil {
-			return rollbackIfFresh(fmt.Errorf("hash resolved artifact %s: %w", srcPath, err))
-		}
-		if existingSHA, err := fileSHA256(dstPath); err == nil && existingSHA == srcSHA {
-			activeFiles[i].AppliedSHA256 = existingSHA
-			res.DeployedFiles = append(res.DeployedFiles, pf.Filename)
-			continue
+		// Skip pre-hashing when destination is missing or its size differs from source.
+		if dstInfo, dstErr := os.Stat(dstPath); dstErr == nil && !dstInfo.IsDir() {
+			if srcInfo, srcErr := os.Stat(srcPath); srcErr == nil && srcInfo.Size() == dstInfo.Size() {
+				srcSHA, hashErr := fileSHA256(srcPath)
+				if hashErr != nil {
+					return rollbackIfFresh(fmt.Errorf("hash resolved artifact %s: %w", srcPath, hashErr))
+				}
+				if existingSHA, err := fileSHA256(dstPath); err == nil && existingSHA == srcSHA {
+					activeFiles[i].AppliedSHA256 = existingSHA
+					res.DeployedFiles = append(res.DeployedFiles, pf.Filename)
+					continue
+				}
+			}
 		}
 
 		appliedSHA, err := copyFileAtomic(srcPath, dstPath, 0o644)
@@ -450,15 +457,15 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		}
 
 		patched, iniChanged := PatchINIContent(existing, pi.settings)
+		finalBytes := []byte(patched)
 		if !fileExisted || iniChanged {
-			if err := writeFileAtomic(dstPath, []byte(patched), perm); err != nil {
+			if err := writeFileAtomic(dstPath, finalBytes, perm); err != nil {
 				return rollbackIfFresh(fmt.Errorf("write %s: %w", dstPath, err))
 			}
 			res.Changed = true
 		}
-		if appliedSHA, err := fileSHA256(dstPath); err == nil {
-			activeFiles[iniOffset+i].AppliedSHA256 = appliedSHA
-		}
+		sum := sha256.Sum256(finalBytes)
+		activeFiles[iniOffset+i].AppliedSHA256 = hex.EncodeToString(sum[:])
 		res.PatchedINIs = append(res.PatchedINIs, pi.filename)
 	}
 

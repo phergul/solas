@@ -1,8 +1,6 @@
 package inspect
 
 import (
-	"os"
-	"sort"
 	"strings"
 )
 
@@ -94,18 +92,18 @@ func detectEngineDir(lowerRel, lowerName string, s *scanSignals) {
 	}
 }
 
-func detectEngineFile(lowerRel, lowerName, fullPath string, s *scanSignals) {
+func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
 	switch {
 	case strings.HasSuffix(lowerName, "-win64-shipping.exe") || strings.HasSuffix(lowerName, "-wingdk-shipping.exe"):
 		s.hasUEWin64Shipping = true
 	case lowerName == "ue4prereqsetup_x64.exe" || lowerName == "ueprereqsetup_x64.exe":
 		s.hasUEPrereq = true
 	case strings.HasSuffix(lowerName, ".utoc") || strings.HasSuffix(lowerName, ".ucas"):
-		if strings.Contains(lowerRel, "content/paks/") {
+		if strings.Contains(strings.ToLower(slashRel), "content/paks/") {
 			s.hasUEPak = true
 		}
 	case strings.HasSuffix(lowerName, ".pak"):
-		if strings.Contains(lowerRel, "content/paks/") {
+		if strings.Contains(strings.ToLower(slashRel), "content/paks/") {
 			s.hasUEPak = true
 		}
 		if strings.HasPrefix(lowerName, "re_chunk_") {
@@ -120,7 +118,7 @@ func detectEngineFile(lowerRel, lowerName, fullPath string, s *scanSignals) {
 		s.hasGodotPck = true
 	case lowerName == "redprelauncher.exe" || lowerName == "redlauncher.exe":
 		s.hasREDMarker = true
-	case strings.HasSuffix(lowerName, ".esm") && strings.HasPrefix(lowerRel, "data/"):
+	case strings.HasSuffix(lowerName, ".esm") && strings.HasPrefix(strings.ToLower(slashRel), "data/"):
 		s.hasCreationESM = true
 	case lowerName == "engine2.dll" || lowerName == "libengine2.so":
 		s.hasSource2DLL = true
@@ -156,40 +154,23 @@ func resolveEngine(s scanSignals) Engine {
 	}
 }
 
-func detectExistingModFiles(targetDir string) []string {
-	entries, err := os.ReadDir(targetDir)
-	if err != nil {
-		return nil
-	}
+var knownExistingModFiles = map[string]bool{
+	"dxgi.dll":           true,
+	"d3d9.dll":           true,
+	"opengl32.dll":       true,
+	"winmm.dll":          true,
+	"version.dll":        true,
+	"dinput8.dll":        true,
+	"reshade.ini":        true,
+	"reshade64.dll":      true,
+	"reshade32.dll":      true,
+	"optiscaler.ini":     true,
+	"optiscaler.dll":     true,
+	"d3dcompiler_47.dll": true,
+}
 
-	known := map[string]bool{
-		"dxgi.dll":           true,
-		"d3d9.dll":           true,
-		"opengl32.dll":       true,
-		"winmm.dll":          true,
-		"version.dll":        true,
-		"dinput8.dll":        true,
-		"reshade.ini":        true,
-		"reshade64.dll":      true,
-		"reshade32.dll":      true,
-		"optiscaler.ini":     true,
-		"optiscaler.dll":     true,
-		"d3dcompiler_47.dll": true,
-	}
-
-	var found []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		lower := strings.ToLower(name)
-		if known[lower] ||
-			strings.HasSuffix(lower, ".addon64") ||
-			strings.HasSuffix(lower, ".addon32") {
-			found = append(found, name)
-		}
-	}
-	sort.Strings(found)
-	return found
+func isExistingModFilename(lowerName string) bool {
+	return knownExistingModFiles[lowerName] ||
+		strings.HasSuffix(lowerName, ".addon64") ||
+		strings.HasSuffix(lowerName, ".addon32")
 }

@@ -5,8 +5,9 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"io"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +36,21 @@ func InspectPE(path string) (PEInfo, error) {
 		ImportedDLLs: readPEImportedDLLs(f, rawFile),
 	}
 	return info, nil
+}
+
+// inspectPEArch validates a PE binary and reads only its architecture without parsing import tables.
+func inspectPEArch(path string) (Arch, error) {
+	rawFile, err := os.Open(path)
+	if err != nil {
+		return ArchUnknown, err
+	}
+	defer rawFile.Close()
+
+	f, err := pe.NewFile(rawFile)
+	if err != nil {
+		return ArchUnknown, err
+	}
+	return archFromMachine(f.FileHeader.Machine), nil
 }
 
 func archFromMachine(machine uint16) Arch {
@@ -96,16 +112,15 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 			descSize   = 20
 			maxEntries = 1024
 		)
-		baseOff, ok := rvaToFileOffset(f.Sections, importDir.VirtualAddress)
-		if ok {
-			var desc [descSize]byte
-			for i := range maxEntries {
-				if importDir.Size > 0 && uint32((i+1)*descSize) > importDir.Size {
-					break
-				}
-				if _, err := ra.ReadAt(desc[:], baseOff+int64(i*descSize)); err != nil {
-					break
-				}
+		if baseOff, ok := rvaToFileOffset(f.Sections, importDir.VirtualAddress); ok {
+			maxBytes := maxEntries * descSize
+			if importDir.Size > 0 && int(importDir.Size) < maxBytes {
+				maxBytes = int(importDir.Size)
+			}
+			table := make([]byte, maxBytes)
+			n, _ := ra.ReadAt(table, baseOff)
+			for off := 0; off+descSize <= n; off += descSize {
+				desc := table[off : off+descSize]
 				origFirstThunk := binary.LittleEndian.Uint32(desc[0:4])
 				nameRVA := binary.LittleEndian.Uint32(desc[12:16])
 				firstThunk := binary.LittleEndian.Uint32(desc[16:20])
@@ -127,16 +142,15 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 			descSize   = 32
 			maxEntries = 512
 		)
-		baseOff, ok := rvaToFileOffset(f.Sections, delayDir.VirtualAddress)
-		if ok {
-			var desc [descSize]byte
-			for i := range maxEntries {
-				if delayDir.Size > 0 && uint32((i+1)*descSize) > delayDir.Size {
-					break
-				}
-				if _, err := ra.ReadAt(desc[:], baseOff+int64(i*descSize)); err != nil {
-					break
-				}
+		if baseOff, ok := rvaToFileOffset(f.Sections, delayDir.VirtualAddress); ok {
+			maxBytes := maxEntries * descSize
+			if delayDir.Size > 0 && int(delayDir.Size) < maxBytes {
+				maxBytes = int(delayDir.Size)
+			}
+			table := make([]byte, maxBytes)
+			n, _ := ra.ReadAt(table, baseOff)
+			for off := 0; off+descSize <= n; off += descSize {
+				desc := table[off : off+descSize]
 				attrs := binary.LittleEndian.Uint32(desc[0:4])
 				dllNameAddr := binary.LittleEndian.Uint32(desc[4:8])
 				if dllNameAddr == 0 {
@@ -156,12 +170,7 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 	if len(seen) == 0 {
 		return nil
 	}
-	result := make([]string, 0, len(seen))
-	for dll := range seen {
-		result = append(result, dll)
-	}
-	sort.Strings(result)
-	return result
+	return slices.Sorted(maps.Keys(seen))
 }
 
 func rvaToFileOffset(sections []*pe.Section, rva uint32) (int64, bool) {

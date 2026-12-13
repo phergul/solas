@@ -72,6 +72,42 @@ func FindLocalConfigPaths(steamRoot string) ([]string, error) {
 	return out, nil
 }
 
+type launchOptEntry struct {
+	options string
+	vdfPath string
+}
+
+// readAllLaunchOptions loads LaunchOptions for all apps under steamRoot in one pass per localconfig.vdf,
+// preserving first-file-wins precedence (most recently modified first) and returning the primary VDF path.
+func readAllLaunchOptions(steamRoot string) (map[string]launchOptEntry, string) {
+	paths, err := FindLocalConfigPaths(steamRoot)
+	if err != nil || len(paths) == 0 {
+		return nil, ""
+	}
+
+	firstPath := paths[0]
+	var out map[string]launchOptEntry
+	for _, p := range paths {
+		raw, readErr := os.ReadFile(p)
+		if readErr != nil {
+			continue
+		}
+		parsed, parseErr := readAllLaunchOptionsContent(string(raw))
+		if parseErr != nil || len(parsed) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]launchOptEntry, len(parsed))
+		}
+		for appID, opts := range parsed {
+			if _, exists := out[appID]; !exists {
+				out[appID] = launchOptEntry{options: opts, vdfPath: p}
+			}
+		}
+	}
+	return out, firstPath
+}
+
 // ReadLaunchOptions finds the active localconfig.vdf under steamRoot and reads LaunchOptions for appID.
 // Returns (launchOptions, vdfPath, err). If no localconfig.vdf exists, returns ("", "", nil).
 func ReadLaunchOptions(steamRoot, appID string) (string, string, error) {

@@ -467,6 +467,8 @@ func (c *Client) getText(ctx context.Context, url string) (string, error) {
 	return string(body), nil
 }
 
+var defaultCatalogHTTPClient = &http.Client{Timeout: 20 * time.Second}
+
 func (c *Client) doGet(ctx context.Context, url, accept string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -483,7 +485,7 @@ func (c *Client) doGet(ctx context.Context, url, accept string) ([]byte, error) 
 
 	hc := c.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
+		hc = defaultCatalogHTTPClient
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

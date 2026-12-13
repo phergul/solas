@@ -2,6 +2,7 @@ package apply
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/phergul/solas/internal/fetch"
@@ -123,7 +124,7 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 
 	applied := make(map[string]map[string]bool)
 	seenSec := make(map[string]bool)
-	var out []string
+	out := make([]string, 0, len(lines)+len(updates)+2)
 	currentSec := ""
 	changed := false
 
@@ -153,7 +154,7 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
 			insertAt--
 		}
-		out = append(out[:insertAt], append(toInsert, out[insertAt:]...)...)
+		out = slices.Insert(out, insertAt, toInsert...)
 		changed = true
 	}
 

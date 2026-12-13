@@ -2,7 +2,6 @@ package fetch
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"debug/pe"
@@ -150,18 +149,16 @@ func ExtractReShadeDLL(archivePath string, arch inspect.Arch, destPath string) (
 			continue
 		}
 
-		data, err := readZipEntryCapped(f, maxExtractedDLLCap)
+		rc, err := f.Open()
 		if err != nil {
 			return "", fmt.Errorf("read %s from %s: %w", f.Name, archivePath, err)
 		}
-		if err := verifyPEArchBytes(data, arch); err != nil {
-			return "", fmt.Errorf("validate %s from %s: %w", f.Name, archivePath, err)
+		sha, err := extractReaderAtomic(rc, f.Name, destPath, maxExtractedDLLCap, &arch)
+		_ = rc.Close()
+		if err != nil {
+			return "", fmt.Errorf("extract %s from %s: %w", f.Name, archivePath, err)
 		}
-		if err := writeFileAtomic(destPath, data, 0o644); err != nil {
-			return "", err
-		}
-		sum := sha256.Sum256(data)
-		return hex.EncodeToString(sum[:]), nil
+		return sha, nil
 	}
 
 	return "", fmt.Errorf("%w: %s in %s", ErrNotFoundInArchive, wantName, archivePath)
@@ -172,24 +169,68 @@ func zipEntryBaseName(name string) string {
 	return path.Base(normalized)
 }
 
-func readZipEntryCapped(f *zip.File, limit int64) ([]byte, error) {
-	rc, err := f.Open()
-	if err != nil {
-		return nil, err
+// extractReaderAtomic streams r into a temp file beside destPath while computing SHA256,
+// optionally verifies PE architecture directly on the temp file, and atomically renames to destPath.
+func extractReaderAtomic(r io.Reader, entryName, destPath string, limit int64, verifyArch *inspect.Arch) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return "", fmt.Errorf("create extract directory: %w", err)
 	}
-	defer rc.Close()
 
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".solas-extract-*.tmp")
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("create temp extract file: %w", err)
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("entry %s exceeds size limit of %d bytes", f.Name, limit)
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	hasher := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(r, limit+1))
+	if err != nil {
+		_ = tmp.Close()
+		return "", err
 	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("entry %s is empty", f.Name)
+	if n > limit {
+		_ = tmp.Close()
+		return "", fmt.Errorf("entry %s exceeds size limit of %d bytes", entryName, limit)
 	}
-	return data, nil
+	if n == 0 {
+		_ = tmp.Close()
+		return "", fmt.Errorf("entry %s is empty", entryName)
+	}
+
+	if verifyArch != nil {
+		pf, peErr := pe.NewFile(tmp)
+		if peErr != nil {
+			_ = tmp.Close()
+			return "", fmt.Errorf("invalid PE binary: %w", peErr)
+		}
+		if archErr := checkPEMachine(pf.FileHeader.Machine, *verifyArch); archErr != nil {
+			_ = tmp.Close()
+			return "", archErr
+		}
+	}
+
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, destPath); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func verifyPEArchFile(path string, want inspect.Arch) error {
@@ -198,14 +239,6 @@ func verifyPEArchFile(path string, want inspect.Arch) error {
 		return fmt.Errorf("invalid PE binary %s: %w", path, err)
 	}
 	defer f.Close()
-	return checkPEMachine(f.FileHeader.Machine, want)
-}
-
-func verifyPEArchBytes(data []byte, want inspect.Arch) error {
-	f, err := pe.NewFile(bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("invalid PE binary: %w", err)
-	}
 	return checkPEMachine(f.FileHeader.Machine, want)
 }
 

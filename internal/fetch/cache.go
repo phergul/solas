@@ -206,6 +206,8 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 	}, nil
 }
 
+var defaultFetchHTTPClient = &http.Client{Timeout: 2 * time.Minute}
+
 func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return "", fmt.Errorf("create cache directory: %w", err)
@@ -223,7 +225,7 @@ func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA 
 
 	httpClient := c.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
+		httpClient = defaultFetchHTTPClient
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

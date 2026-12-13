@@ -2,6 +2,7 @@ package apply
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,7 +91,7 @@ func PatchUserRegContent(content string, overrides []planner.DLLOverride, now ti
 	}
 
 	var (
-		out         []string
+		out         = make([]string, 0, len(lines)+len(reqOrder)+2)
 		inSection   bool
 		foundSec    bool
 		changed     bool
@@ -118,7 +119,7 @@ func PatchUserRegContent(content string, overrides []planner.DLLOverride, now ti
 		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
 			insertAt--
 		}
-		out = append(out[:insertAt], append(toInsert, out[insertAt:]...)...)
+		out = slices.Insert(out, insertAt, toInsert...)
 		changed = true
 	}
 
@@ -234,7 +235,7 @@ func RevertUserRegContent(content string, backups []UserRegEntryBackup) (string,
 
 	lines, hasTrailingEOL := splitLinesPreserve(content)
 	var (
-		out       []string
+		out       = make([]string, 0, len(lines)+len(backupOrder))
 		inSection bool
 		changed   bool
 		handled   = make(map[string]bool, len(backupOrder))
@@ -260,7 +261,7 @@ func RevertUserRegContent(content string, backups []UserRegEntryBackup) (string,
 		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
 			insertAt--
 		}
-		out = append(out[:insertAt], append(toInsert, out[insertAt:]...)...)
+		out = slices.Insert(out, insertAt, toInsert...)
 		changed = true
 	}
 

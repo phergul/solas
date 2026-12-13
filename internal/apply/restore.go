@@ -128,26 +128,32 @@ func prepareUserReg(
 	backupDir string,
 	now time.Time,
 ) (preparedUserReg, error) {
-	var regPath string
+	var (
+		regPath string
+		regInfo os.FileInfo
+	)
 	if strings.TrimSpace(prefixPath) != "" {
 		candidate := filepath.Join(filepath.Clean(prefixPath), "user.reg")
 		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
 			regPath = candidate
+			regInfo = fi
 		}
 	}
 	if regPath == "" && prevManifest != nil && prevManifest.UserReg != nil {
 		if fi, err := os.Stat(prevManifest.UserReg.Path); err == nil && !fi.IsDir() {
 			regPath = prevManifest.UserReg.Path
+			regInfo = fi
 		}
 	}
 	if regPath == "" {
 		return preparedUserReg{}, nil
 	}
 
-	fi, err := os.Stat(regPath)
-	if err != nil {
-		return preparedUserReg{}, err
+	hasPrevEntries := prevManifest != nil && prevManifest.UserReg != nil && len(prevManifest.UserReg.Entries) > 0
+	if len(overrides) == 0 && !hasPrevEntries {
+		return preparedUserReg{path: regPath}, nil
 	}
+
 	raw, err := os.ReadFile(regPath)
 	if err != nil {
 		return preparedUserReg{}, fmt.Errorf("read %s: %w", regPath, err)
@@ -157,7 +163,7 @@ func prepareUserReg(
 	if prevManifest != nil && prevManifest.UserReg != nil && prevManifest.UserReg.BackupFile != "" {
 		backupFile = prevManifest.UserReg.BackupFile
 	} else {
-		if _, err := copyFileAtomic(regPath, filepath.Join(backupDir, backupFile), fi.Mode().Perm()); err != nil {
+		if _, err := copyFileAtomic(regPath, filepath.Join(backupDir, backupFile), regInfo.Mode().Perm()); err != nil {
 			return preparedUserReg{}, fmt.Errorf("backup user.reg: %w", err)
 		}
 	}
@@ -228,7 +234,7 @@ func prepareUserReg(
 
 	return preparedUserReg{
 		path:               regPath,
-		perm:               fi.Mode().Perm(),
+		perm:               regInfo.Mode().Perm(),
 		patchedContent:     patched,
 		writeNeeded:        revertedChanged || patchChanged,
 		transitionManifest: transitionM,
