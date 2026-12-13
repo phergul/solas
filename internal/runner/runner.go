@@ -15,12 +15,6 @@ import (
 	"github.com/phergul/solas/internal/planner"
 )
 
-var appIDEnvPriority = []string{
-	"STEAM_COMPAT_APP_ID",
-	"SteamAppId",
-	"SteamGameId",
-}
-
 // Run resolves the current Steam game's Solas config, merges environment and wrappers,
 // and replaces the current process via syscall.Exec.
 func Run(args []string) error {
@@ -106,27 +100,30 @@ func ParseRunArgs(args []string) (cmdArgs []string, appIDOverride string, err er
 	if len(cmdArgs) == 0 {
 		return nil, "", errors.New("usage: solas run -- <command> [args...]")
 	}
-	return append([]string(nil), cmdArgs...), appIDOverride, nil
+	return slices.Clone(cmdArgs), appIDOverride, nil
 }
 
 // ResolveAppID resolves the Steam AppID from environ in priority order:
 // STEAM_COMPAT_APP_ID -> SteamAppId -> SteamGameId.
 func ResolveAppID(environ []string) string {
-	vals := make(map[string]string, len(appIDEnvPriority))
+	var compatID, appID, gameID string
 	for _, entry := range environ {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
-		for _, target := range appIDEnvPriority {
-			if k == target {
-				vals[target] = strings.TrimSpace(v)
-			}
+		switch k {
+		case "STEAM_COMPAT_APP_ID":
+			compatID = strings.TrimSpace(v)
+		case "SteamAppId":
+			appID = strings.TrimSpace(v)
+		case "SteamGameId":
+			gameID = strings.TrimSpace(v)
 		}
 	}
 
-	for _, target := range appIDEnvPriority {
-		if v := vals[target]; v != "" && v != "0" {
+	for _, v := range [3]string{compatID, appID, gameID} {
+		if v != "" && v != "0" {
 			return v
 		}
 	}
@@ -141,10 +138,12 @@ func MergeEnv(baseEnv []string, planEnv map[string]string) []string {
 		return out
 	}
 
-	idxByKey := make(map[string]int, len(out))
+	idxByKey := make(map[string]int, len(planEnv))
 	for i, entry := range out {
 		if k, _, ok := strings.Cut(entry, "="); ok {
-			idxByKey[k] = i
+			if _, wanted := planEnv[k]; wanted {
+				idxByKey[k] = i
+			}
 		}
 	}
 

@@ -2,8 +2,8 @@ package planner
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -329,25 +329,24 @@ func buildRuntimeEnvAndWrappers(plan *Plan, cfg config.GameConfig) {
 	// Wrapper ordering: gamescope [flags] -- -> gamemoderun -> mangohud -> %command%
 	useGamescope := cfg.HDRMode == config.HDRGamescope || cfg.Gamescope.Enabled
 	if useGamescope {
-		gs := []string{"gamescope"}
+		plan.Wrappers = append(plan.Wrappers, "gamescope")
 		if cfg.Gamescope.Width > 0 {
-			gs = append(gs, "-W", strconv.Itoa(cfg.Gamescope.Width))
+			plan.Wrappers = append(plan.Wrappers, "-W", strconv.Itoa(cfg.Gamescope.Width))
 		}
 		if cfg.Gamescope.Height > 0 {
-			gs = append(gs, "-H", strconv.Itoa(cfg.Gamescope.Height))
+			plan.Wrappers = append(plan.Wrappers, "-H", strconv.Itoa(cfg.Gamescope.Height))
 		}
 		if cfg.Gamescope.RefreshRate > 0 {
-			gs = append(gs, "-r", strconv.Itoa(cfg.Gamescope.RefreshRate))
+			plan.Wrappers = append(plan.Wrappers, "-r", strconv.Itoa(cfg.Gamescope.RefreshRate))
 		}
-		gs = append(gs, "-f")
+		plan.Wrappers = append(plan.Wrappers, "-f")
 		if cfg.HDRMode == config.HDRGamescope {
-			gs = append(gs, "--hdr-enabled")
+			plan.Wrappers = append(plan.Wrappers, "--hdr-enabled")
 		}
 		if cfg.Gamescope.VRR {
-			gs = append(gs, "--adaptive-sync")
+			plan.Wrappers = append(plan.Wrappers, "--adaptive-sync")
 		}
-		gs = append(gs, "--")
-		plan.Wrappers = append(plan.Wrappers, gs...)
+		plan.Wrappers = append(plan.Wrappers, "--")
 	}
 
 	if cfg.GameMode {
@@ -359,28 +358,20 @@ func buildRuntimeEnvAndWrappers(plan *Plan, cfg config.GameConfig) {
 }
 
 func buildExtraEnvAndArgs(plan *Plan, cfg config.GameConfig) {
-	if len(cfg.ExtraEnv) > 0 {
-		keys := make([]string, 0, len(cfg.ExtraEnv))
-		for k := range cfg.ExtraEnv {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			v := cfg.ExtraEnv[k]
-			if k == "WINEDLLOVERRIDES" {
-				merged := MergeWineDLLOverrides(plan.Env["WINEDLLOVERRIDES"], v)
-				plan.WineDLLOverrides = merged
-				if merged != "" {
-					plan.Env["WINEDLLOVERRIDES"] = merged
-				}
-				continue
+	for k, v := range cfg.ExtraEnv {
+		if k == "WINEDLLOVERRIDES" {
+			merged := MergeWineDLLOverrides(plan.Env["WINEDLLOVERRIDES"], v)
+			plan.WineDLLOverrides = merged
+			if merged != "" {
+				plan.Env["WINEDLLOVERRIDES"] = merged
 			}
-			plan.Env[k] = v
+			continue
 		}
+		plan.Env[k] = v
 	}
 
 	if len(cfg.ExtraArgs) > 0 {
-		plan.ExtraArgs = append([]string(nil), cfg.ExtraArgs...)
+		plan.ExtraArgs = slices.Clone(cfg.ExtraArgs)
 	}
 }
 
@@ -476,12 +467,7 @@ func (p Plan) EnvKeys() []string {
 	if len(p.Env) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(p.Env))
-	for k := range p.Env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(p.Env))
 }
 
 // EffectiveCommand builds the full wrapped argv around baseCmd (defaulting to ["%command%"]).
@@ -550,12 +536,9 @@ func (p Plan) ApplySignature() string {
 
 // HasWarningCode reports whether the plan contains a warning with the given code.
 func (p Plan) HasWarningCode(code string) bool {
-	for _, w := range p.Warnings {
-		if w.Code == code {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.Warnings, func(w Warning) bool {
+		return w.Code == code
+	})
 }
 
 func dllOverrideName(filename string) string {

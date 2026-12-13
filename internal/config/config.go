@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -91,15 +92,9 @@ func (c *GameConfig) Normalize() {
 		c.HDRMode = HDROff
 	}
 
-	if c.Gamescope.Width < 0 {
-		c.Gamescope.Width = 0
-	}
-	if c.Gamescope.Height < 0 {
-		c.Gamescope.Height = 0
-	}
-	if c.Gamescope.RefreshRate < 0 {
-		c.Gamescope.RefreshRate = 0
-	}
+	c.Gamescope.Width = max(c.Gamescope.Width, 0)
+	c.Gamescope.Height = max(c.Gamescope.Height, 0)
+	c.Gamescope.RefreshRate = max(c.Gamescope.RefreshRate, 0)
 
 	switch c.Mods.ReShade {
 	case ReShadeStandard, ReShadeAddon:
@@ -111,31 +106,46 @@ func (c *GameConfig) Normalize() {
 	c.Mods.RenoDXAddon = strings.TrimSpace(c.Mods.RenoDXAddon)
 
 	if len(c.ExtraEnv) > 0 {
-		clean := make(map[string]string, len(c.ExtraEnv))
-		for k, v := range c.ExtraEnv {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
+		needsClean := false
+		for k := range c.ExtraEnv {
+			if strings.TrimSpace(k) != k || k == "" {
+				needsClean = true
+				break
 			}
-			clean[k] = v
 		}
-		if len(clean) == 0 {
-			c.ExtraEnv = nil
-		} else {
-			c.ExtraEnv = clean
+		if needsClean {
+			clean := make(map[string]string, len(c.ExtraEnv))
+			for k, v := range c.ExtraEnv {
+				k = strings.TrimSpace(k)
+				if k == "" {
+					continue
+				}
+				clean[k] = v
+			}
+			if len(clean) == 0 {
+				c.ExtraEnv = nil
+			} else {
+				c.ExtraEnv = clean
+			}
 		}
 	} else {
 		c.ExtraEnv = nil
 	}
 
 	if len(c.ExtraArgs) > 0 {
-		var clean []string
-		for _, a := range c.ExtraArgs {
-			if a != "" {
-				clean = append(clean, a)
+		if slices.Contains(c.ExtraArgs, "") {
+			clean := make([]string, 0, len(c.ExtraArgs))
+			for _, a := range c.ExtraArgs {
+				if a != "" {
+					clean = append(clean, a)
+				}
+			}
+			if len(clean) == 0 {
+				c.ExtraArgs = nil
+			} else {
+				c.ExtraArgs = clean
 			}
 		}
-		c.ExtraArgs = clean
 	} else {
 		c.ExtraArgs = nil
 	}
@@ -319,11 +329,7 @@ func FormatExtraEnv(env map[string]string) string {
 	if len(env) == 0 {
 		return ""
 	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(env))
 
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
@@ -360,7 +366,7 @@ func SplitShellWords(s string) []string {
 		escaped  bool
 	)
 
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		ch := s[i]
 		if escaped {
 			cur.WriteByte(ch)
@@ -428,9 +434,9 @@ func QuoteShellWord(s string) string {
 		return `""`
 	}
 	needsQuote := false
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
-		if c <= ' ' || strings.ContainsRune(`"'\\;$&|<>()*?[]{}!`, rune(c)) {
+		if c <= ' ' || strings.IndexByte(`"'\$&|<>()*?[]{}!;`, c) >= 0 {
 			needsQuote = true
 			break
 		}
@@ -448,7 +454,7 @@ func validateAppID(appID string) (string, error) {
 	if id == "" {
 		return "", errors.New("app ID must not be empty")
 	}
-	for i := 0; i < len(id); i++ {
+	for i := range len(id) {
 		c := id[i]
 		isAlphaNum := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 		if !isAlphaNum && c != '-' && c != '_' {

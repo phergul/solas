@@ -43,14 +43,17 @@ type Info struct {
 
 // Detect inspects the current Linux host environment without mutating state.
 func Detect() Info {
+	home, _ := os.UserHomeDir()
+	layers := scanVulkanLayerFiles(home)
+
 	return Info{
 		Session:   detectSession(),
 		GPUVendor: detectGPUVendor(),
 		Tools: Tools{
 			Gamescope: hasBinary("gamescope"),
-			MangoHud:  hasBinary("mangohud") || hasVulkanLayer("mangohud"),
+			MangoHud:  hasBinary("mangohud") || hasVulkanLayerIn(layers, "mangohud"),
 			GameMode:  hasBinary("gamemoderun"),
-			LSFGVK:    detectLSFGVK(),
+			LSFGVK:    detectLSFGVK(layers, home),
 		},
 	}
 }
@@ -73,8 +76,8 @@ func detectSession() SessionType {
 }
 
 func detectGPUVendor() GPUVendor {
-	matches, err := filepath.Glob("/sys/class/drm/card[0-9]*/device/vendor")
-	if err != nil || len(matches) == 0 {
+	entries, err := os.ReadDir("/sys/class/drm")
+	if err != nil || len(entries) == 0 {
 		return GPUUnknown
 	}
 
@@ -83,8 +86,13 @@ func detectGPUVendor() GPUVendor {
 		bestPriority = 0
 	)
 
-	for _, vendorPath := range matches {
-		raw, err := os.ReadFile(vendorPath)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isDRMCardName(name) {
+			continue
+		}
+		deviceDir := filepath.Join("/sys/class/drm", name, "device")
+		raw, err := os.ReadFile(filepath.Join(deviceDir, "vendor"))
 		if err != nil {
 			continue
 		}
@@ -99,8 +107,7 @@ func detectGPUVendor() GPUVendor {
 		if vendor == GPUAMD || vendor == GPUNVIDIA {
 			priority = 3
 		}
-		bootPath := filepath.Join(filepath.Dir(vendorPath), "boot_vga")
-		if bootRaw, err := os.ReadFile(bootPath); err == nil && strings.TrimSpace(string(bootRaw)) == "1" {
+		if bootRaw, err := os.ReadFile(filepath.Join(deviceDir, "boot_vga")); err == nil && strings.TrimSpace(string(bootRaw)) == "1" {
 			priority++
 		}
 
@@ -111,6 +118,19 @@ func detectGPUVendor() GPUVendor {
 	}
 
 	return bestVendor
+}
+
+func isDRMCardName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "card")
+	if !ok || rest == "" {
+		return false
+	}
+	for i := range len(rest) {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func parsePCIVendor(hexID string) GPUVendor {
@@ -131,20 +151,39 @@ func hasBinary(name string) bool {
 	return err == nil
 }
 
-func detectLSFGVK() bool {
-	if hasVulkanLayer("lsfg") {
+func detectLSFGVK(layers []string, home string) bool {
+	if hasVulkanLayerIn(layers, "lsfg") {
 		return true
 	}
 	if hasBinary("lsfg-vk") || hasBinary("lsfg-vk-ui") {
 		return true
 	}
-	return hasLibrary("liblsfg-vk.so")
+	return hasLibrary("liblsfg-vk.so", home)
 }
 
-func hasVulkanLayer(needle string) bool {
+func hasVulkanLayerIn(layers []string, needle string) bool {
 	needle = strings.ToLower(needle)
-	for _, dir := range vulkanLayerDirs() {
-		entries, err := os.ReadDir(dir)
+	for _, name := range layers {
+		if strings.Contains(name, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func scanVulkanLayerFiles(home string) []string {
+	var (
+		files   []string
+		seenDir = make(map[string]bool)
+	)
+	for _, dir := range vulkanLayerDirs(home) {
+		clean := filepath.Clean(dir)
+		if seenDir[clean] {
+			continue
+		}
+		seenDir[clean] = true
+
+		entries, err := os.ReadDir(clean)
 		if err != nil {
 			continue
 		}
@@ -153,15 +192,15 @@ func hasVulkanLayer(needle string) bool {
 				continue
 			}
 			name := strings.ToLower(entry.Name())
-			if strings.HasSuffix(name, ".json") && strings.Contains(name, needle) {
-				return true
+			if strings.HasSuffix(name, ".json") {
+				files = append(files, name)
 			}
 		}
 	}
-	return false
+	return files
 }
 
-func vulkanLayerDirs() []string {
+func vulkanLayerDirs(home string) []string {
 	var dirs []string
 
 	for _, envVar := range []string{"VK_LAYER_PATH", "VK_ADD_LAYER_PATH"} {
@@ -173,10 +212,8 @@ func vulkanLayerDirs() []string {
 	}
 
 	dataHome := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
-	if dataHome == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			dataHome = filepath.Join(home, ".local", "share")
-		}
+	if dataHome == "" && home != "" {
+		dataHome = filepath.Join(home, ".local", "share")
 	}
 	if dataHome != "" {
 		dirs = append(dirs,
@@ -197,14 +234,14 @@ func vulkanLayerDirs() []string {
 	return dirs
 }
 
-func hasLibrary(filename string) bool {
+func hasLibrary(filename, home string) bool {
 	libDirs := []string{
 		"/usr/lib",
 		"/usr/lib64",
 		"/usr/local/lib",
 		"/usr/local/lib64",
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home != "" {
 		libDirs = append(libDirs, filepath.Join(home, ".local", "lib"))
 	}
 
