@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.phergul.Solas</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Solas</name>
+  <summary>Linux Steam Proton launch and graphics mod manager</summary>
+  <description>
+    <p>
+      Solas manages per-game Proton launch options and graphics mods for Steam games on Linux.
+    </p>
+    <ul>
+      <li>HDR, Gamescope, MangoHud, GameMode, NTSync and native Wayland launch options</li>
+      <li>ReShade, RenoDX and OptiScaler deployment with DLL chaining and Wine overrides</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.phergul.Solas.desktop</launchable>
+  <developer id="io.github.phergul">
+    <name>phergul</name>
+  </developer>
+  <url type="homepage">https://github.com/phergul/solas</url>
+  <url type="bugtracker">https://github.com/phergul/solas/issues</url>
+  <url type="vcs-browser">https://github.com/phergul/solas</url>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>solas</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">720</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-13"/>
+  </releases>
+</component>

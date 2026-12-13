@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git tar gzip make blueprint-compiler gtk4 libadwaita \
+            desktop-file-utils appstream github-cli
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check tag matches metainfo release
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          grep -Fq "<release version=\"$ver\"" data/io.github.phergul.Solas.metainfo.xml || {
+            echo "data/io.github.phergul.Solas.metainfo.xml has no <release version=\"$ver\"> entry"
+            exit 1
+          }
+
+      - name: Test
+        run: |
+          make test
+          make lint
+          make validate
+
+      - name: Build release archives
+        run: make dist VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(
+            "$GITHUB_REF_NAME"
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            --repo "$GITHUB_REPOSITORY"
+            --title "$GITHUB_REF_NAME"
+            --draft
+            --generate-notes
+          )
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"

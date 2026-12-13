@@ -1,14 +1,29 @@
+APP_ID  := io.github.phergul.Solas
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
+ifeq ($(VERSION),)
+VERSION := dev
+endif
+
+PREFIX  ?= $(HOME)/.local
+DESTDIR ?=
+GOARCH  ?= $(shell go env GOARCH)
+
+LDFLAGS := -s -w -X main.version=$(VERSION)
+GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
+
+DIST_ARCHES := amd64 arm64
+
 .DEFAULT_GOAL := help
-.PHONY: help ui build run scan test lint clean
+.PHONY: help ui build run scan test lint validate install uninstall dist clean
 
 help: ## Show available commands
-	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 ui: ## Compile Blueprint UI files
 	blueprint-compiler batch-compile internal/ui/blueprint internal/ui/blueprint internal/ui/blueprint/*.blp
 
 build: ui ## Compile Blueprint UI and build bin/solas
-	CGO_ENABLED=0 go build -o bin/solas ./cmd/solas
+	$(GOBUILD) -o bin/solas ./cmd/solas
 
 run: build ## Build and launch the GUI
 	./bin/solas
@@ -23,5 +38,37 @@ lint: ui ## Run go vet and go fix -diff
 	CGO_ENABLED=0 go vet ./...
 	CGO_ENABLED=0 go fix -diff ./...
 
-clean: ## Remove build artifacts and compiled UI files
-	rm -rf bin internal/ui/blueprint/*.ui
+validate: ## Validate desktop entry and AppStream metainfo
+	desktop-file-validate data/$(APP_ID).desktop
+	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
+
+install: build ## Install binary, desktop entry, metainfo, and icon
+	install -Dm755 bin/solas $(DESTDIR)$(PREFIX)/bin/solas
+	install -Dm644 data/$(APP_ID).desktop $(DESTDIR)$(PREFIX)/share/applications/$(APP_ID).desktop
+	install -Dm644 data/$(APP_ID).metainfo.xml $(DESTDIR)$(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
+	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+
+uninstall: ## Remove installed files
+	rm -f $(DESTDIR)$(PREFIX)/bin/solas
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/$(APP_ID).desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
+	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+
+dist: ui ## Build release tarballs and SHA256SUMS in dist/
+	rm -rf dist
+	@set -e; for arch in $(DIST_ARCHES); do \
+		name=solas-$(VERSION)-linux-$$arch; \
+		root=dist/$$name; \
+		echo "==> $$name"; \
+		GOOS=linux GOARCH=$$arch $(GOBUILD) -o $$root/bin/solas ./cmd/solas; \
+		install -Dm644 data/$(APP_ID).desktop $$root/share/applications/$(APP_ID).desktop; \
+		install -Dm644 data/$(APP_ID).metainfo.xml $$root/share/metainfo/$(APP_ID).metainfo.xml; \
+		install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $$root/share/icons/hicolor/scalable/apps/$(APP_ID).svg; \
+		install -Dm644 LICENSE README.md -t $$root; \
+		tar -C dist -czf dist/$$name.tar.gz $$name; \
+		rm -rf $$root; \
+	done
+	cd dist && sha256sum *.tar.gz > SHA256SUMS
+
+clean: ## Remove build artifacts, dist/, and compiled UI files
+	rm -rf bin dist internal/ui/blueprint/*.ui

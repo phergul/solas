@@ -26,6 +26,8 @@ Glue:
 
 ```text
 cmd/solas/main.go           # Subcommand dispatch (GUI, run, CLI)
+cmd/solas/version.go        # Build-time version (-ldflags -X main.version) with build-info fallback
+data/                       # .desktop, AppStream metainfo, hicolor app icon
 internal/
 ├── steam/                  # Steam paths, VDF/ACF scanning, artwork, compatdata, hooks
 ├── inspect/                # PE analysis (debug/pe), engine/upscaler/anti-cheat detection

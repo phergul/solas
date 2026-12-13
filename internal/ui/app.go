@@ -35,6 +35,9 @@ var settingsDialogUI string
 //go:embed blueprint/renodx_picker.ui
 var renodxPickerUI string
 
+//go:embed blueprint/about_dialog.ui
+var aboutDialogUI string
+
 //go:embed style.css
 var styleCSS string
 
@@ -97,6 +100,7 @@ type App struct {
 	toastOverlay *adw.ToastOverlay
 	splitView    *adw.NavigationSplitView
 	cssProvider  *gtk.CssProvider
+	version      string
 	hostInfo     host.Info
 	actions      Actions
 	smokeExit    bool
@@ -104,6 +108,7 @@ type App struct {
 	sidebar    *Sidebar
 	detail     *Detail
 	settings   *SettingsDialog
+	about      *AboutDialog
 	catalogIdx catalog.Index
 
 	scanCancelMu sync.Mutex
@@ -115,10 +120,12 @@ type App struct {
 
 	// Retain GTK/GLib callback closures and GActions on the struct so Go's GC cannot collect active handlers.
 	prefsAction       *gio.SimpleAction
+	aboutAction       *gio.SimpleAction
 	focusSearchAction *gio.SimpleAction
 	rescanAction      *gio.SimpleAction
 	quitAction        *gio.SimpleAction
 	onPreferences     func(gio.SimpleAction, uintptr)
+	onAbout           func(gio.SimpleAction, uintptr)
 	onFocusSearch     func(gio.SimpleAction, uintptr)
 	onRescanAction    func(gio.SimpleAction, uintptr)
 	onQuitAction      func(gio.SimpleAction, uintptr)
@@ -128,7 +135,7 @@ type App struct {
 }
 
 // Run initializes and runs the Solas GTK4/Libadwaita GUI.
-func Run(info host.Info, actions Actions) int {
+func Run(version string, info host.Info, actions Actions) int {
 	smokeExit := os.Getenv("SOLAS_SMOKE_EXIT") == "1"
 
 	flags := gio.GApplicationFlagsNoneValue
@@ -141,6 +148,7 @@ func Run(info host.Info, actions Actions) int {
 
 	app := &App{
 		adwApp:    adw.NewApplication(AppID, flags),
+		version:   version,
 		hostInfo:  info,
 		actions:   actions,
 		smokeExit: smokeExit,
@@ -184,7 +192,7 @@ func (a *App) activate() {
 	a.loadCSS()
 
 	builder := gtk.NewBuilder()
-	for _, uiXML := range []string{windowUI, infoDialogUI, settingsDialogUI, renodxPickerUI} {
+	for _, uiXML := range []string{windowUI, infoDialogUI, settingsDialogUI, renodxPickerUI, aboutDialogUI} {
 		if _, err := builder.AddFromString(uiXML, len(uiXML)); err != nil {
 			fmt.Fprintf(os.Stderr, "solas: failed to load UI blueprint: %v\n", err)
 			a.adwApp.Quit()
@@ -235,6 +243,16 @@ func (a *App) activate() {
 	a.prefsAction.ConnectActivate(&a.onPreferences)
 	a.adwApp.AddAction(a.prefsAction)
 	a.adwApp.SetAccelsForAction("app.preferences", []string{"<Primary>comma"})
+
+	a.about = newAboutDialog(builder, a.window, a.version)
+	a.aboutAction = gio.NewSimpleAction("about", nil)
+	a.onAbout = func(_ gio.SimpleAction, _ uintptr) {
+		if a.about != nil {
+			a.about.Present()
+		}
+	}
+	a.aboutAction.ConnectActivate(&a.onAbout)
+	a.adwApp.AddAction(a.aboutAction)
 
 	a.focusSearchAction = gio.NewSimpleAction("focus-search", nil)
 	a.onFocusSearch = func(_ gio.SimpleAction, _ uintptr) {

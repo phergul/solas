@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Solas
+GenericName=Proton Mod Manager
+Comment=Linux Steam Proton launch and graphics mod manager
+Exec=solas
+Icon=io.github.phergul.Solas
+Terminal=false
+Categories=Game;
+Keywords=Steam;Proton;ReShade;RenoDX;OptiScaler;HDR;Gamescope;
+StartupNotify=true

@@ -15,15 +15,13 @@ import (
 	"github.com/phergul/solas/internal/ui"
 )
 
-var version = "0.1.0-dev"
-
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(args []string) int {
 	if len(args) == 0 {
-		return ui.Run(host.Detect(), buildUIActions())
+		return ui.Run(resolvedVersion(), host.Detect(), buildUIActions())
 	}
 
 	switch args[0] {
@@ -49,7 +47,7 @@ func run(args []string) int {
 		printUsageTo(os.Stdout)
 		return 0
 	case "-v", "--version", "version":
-		fmt.Printf("solas %s\n", version)
+		fmt.Printf("solas %s\n", resolvedVersion())
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "solas: unknown command or flag %q\n\n", args[0])
