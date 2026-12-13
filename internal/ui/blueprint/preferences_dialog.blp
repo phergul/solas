@@ -1,12 +1,23 @@
 using Gtk 4.0;
 using Adw 1;
 
-Adw.PreferencesDialog settings_dialog {
+Adw.PreferencesDialog preferences_dialog {
   title: "Preferences";
   search-enabled: false;
 
   Adw.PreferencesPage {
     title: "General";
+
+    Adw.PreferencesGroup {
+      title: "Appearance";
+
+      Adw.SwitchRow row_preferences_window_controls {
+        title: "Window Controls";
+        subtitle: "Show minimize, maximize, and close buttons in the title bar";
+        active: true;
+        use-markup: false;
+      }
+    }
 
     Adw.PreferencesGroup {
       title: "Mod Versions";
@@ -18,7 +29,7 @@ Adw.PreferencesDialog settings_dialog {
         tooltip-text: "Fetch available ReShade, OptiScaler, and RenoDX releases";
       };
 
-      Adw.ComboRow row_settings_reshade_version {
+      Adw.ComboRow row_preferences_reshade_version {
         title: "ReShade Version";
         subtitle: "Version used when applying ReShade or RenoDX";
         use-markup: false;
@@ -29,9 +40,9 @@ Adw.PreferencesDialog settings_dialog {
         };
       }
 
-      Adw.ComboRow row_settings_optiscaler_version {
+      Adw.ComboRow row_preferences_optiscaler_version {
         title: "OptiScaler Version";
-        subtitle: "Version used for OptiScaler releases";
+        subtitle: "Version used when applying OptiScaler";
         use-markup: false;
         model: StringList {
           strings [

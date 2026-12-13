@@ -44,7 +44,7 @@ internal/
 ## XDG Paths
 
 ```text
-~/.config/solas/config.json           # Global settings
+~/.config/solas/config.json           # Global preferences
 ~/.config/solas/games/<appid>.json    # Per-game desired state
 ~/.local/share/solas/backups/<appid>/ # Backed-up originals + applied file manifest
 ~/.local/share/solas/shaders/         # Shared ReShade shaders/textures

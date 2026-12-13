@@ -10,7 +10,7 @@ Deferred design concepts to revisit if Solas's scope grows.
 
 ### Approach
 
-Split settings into two tiers:
+Split preferences into two tiers:
 
 1. **Bespoke core features (stay typed + in Blueprint):** HDR Mode, Gamescope (`Adw.ExpanderRow` + sub-options), and Graphics Mods (ReShade / RenoDX / OptiScaler DLL chaining, INI edits, backups).
 2. **Schema-driven runtime tweaks:** Env vars, Proton flags, and simple wrappers defined once in a compiled-in Go registry (or `//go:embed` JSON to keep `solas run` under `<2ms`).
@@ -33,7 +33,7 @@ Split settings into two tiers:
 
 ## ReShade Shader Packs
 
-Download curated shader repositories (e.g. `reshade-shaders`, SweetFX) into the shared `~/.local/share/solas/shaders/` directory from a picker in Settings, so ReShade works out of the box.
+Download curated shader repositories (e.g. `reshade-shaders`, SweetFX) into the shared `~/.local/share/solas/shaders/` directory from a picker in Preferences, so ReShade works out of the box.
 
 ## Non-Steam Games
 

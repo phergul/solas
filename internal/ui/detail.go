@@ -195,7 +195,7 @@ func (d *Detail) wireActionButtons() {
 			d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
 			d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
 			d.refreshPreview()
-			d.toast("Reset settings for " + d.current.Game.Name)
+			d.toast("Reset preferences for " + d.current.Game.Name)
 		}
 		d.btnReset.ConnectClicked(&d.cbResetClicked)
 	}

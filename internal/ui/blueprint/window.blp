@@ -28,7 +28,7 @@ Adw.ApplicationWindow main_window {
 
         child: Adw.ToolbarView {
           [top]
-          Adw.HeaderBar {
+          Adw.HeaderBar sidebar_header_bar {
             [start]
             MenuButton sidebar_menu_button {
               icon-name: "open-menu-symbolic";
@@ -134,7 +134,7 @@ Adw.ApplicationWindow main_window {
 
         child: Adw.ToolbarView {
           [top]
-          Adw.HeaderBar {
+          Adw.HeaderBar detail_header_bar {
             title-widget: Button detail_title_button {
               visible: false;
               tooltip-text: "Game Details";
@@ -159,10 +159,10 @@ Adw.ApplicationWindow main_window {
 
               Button btn_reset {
                 icon-name: "edit-undo-symbolic";
-                tooltip-text: "Reset game settings to defaults";
+                tooltip-text: "Reset game preferences to defaults";
 
                 accessibility {
-                  label: "Reset game settings to defaults";
+                  label: "Reset game preferences to defaults";
                 }
               }
 

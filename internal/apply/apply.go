@@ -112,9 +112,9 @@ func DefaultManager() (*Manager, error) {
 	if catClient, err := catalog.DefaultClient(); err == nil {
 		resolver.Catalog = catClient
 	}
-	if settings, err := config.LoadSettings(); err == nil {
-		resolver.ReShadeVersion = settings.ReShadeVersion
-		resolver.OptiScalerVersion = settings.OptiScalerVersion
+	if prefs, err := config.LoadPreferences(); err == nil {
+		resolver.ReShadeVersion = prefs.ReShadeVersion
+		resolver.OptiScalerVersion = prefs.OptiScalerVersion
 	}
 	return NewManager(backupsDir, shadersDir, resolver), nil
 }

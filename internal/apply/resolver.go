@@ -23,7 +23,7 @@ type OptiScalerBundleResolver interface {
 }
 
 // FetchResolver resolves ReShade, RenoDX, OptiScaler, and d3dcompiler_47.dll artifacts through
-// internal/fetch, using catalog release discovery and global version settings when no explicit spec is set.
+// internal/fetch, using catalog release discovery and global version preferences when no explicit spec is set.
 type FetchResolver struct {
 	Client               *fetch.Client
 	Catalog              *catalog.Client

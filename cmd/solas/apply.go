@@ -227,9 +227,9 @@ func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Stor
 		resolver.Catalog = catClient
 	}
 	if store != nil {
-		if settings, err := store.LoadSettings(); err == nil {
-			resolver.ReShadeVersion = settings.ReShadeVersion
-			resolver.OptiScalerVersion = settings.OptiScalerVersion
+		if prefs, err := store.LoadPreferences(); err == nil {
+			resolver.ReShadeVersion = prefs.ReShadeVersion
+			resolver.OptiScalerVersion = prefs.OptiScalerVersion
 		}
 	}
 

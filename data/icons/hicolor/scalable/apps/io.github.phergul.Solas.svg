@@ -1,12 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <g fill="#FFC107">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="260.48 275.34 503.04 435.65" width="503.04" height="435.65">
+  
+  <g fill="#FFCC1D">
     
-    <path d="M 256 25 L 316 196 L 487 256 L 316 316 L 256 487 L 196 316 L 25 256 L 196 196 Z" />
+    <polygon points="502.00,275.34 502.00,554.23 260.48,693.67" />
+
     
+    <polygon points="522.00,275.34 763.52,693.67 522.00,554.23" />
+
     
-    <rect x="135" y="105" width="20" height="55" rx="5" transform="rotate(-45 145 132.5)" />
-    <rect x="357" y="105" width="20" height="55" rx="5" transform="rotate(45 367 132.5)" />
-    <rect x="357" y="352" width="20" height="55" rx="5" transform="rotate(-45 367 379.5)" />
-    <rect x="135" y="352" width="20" height="55" rx="5" transform="rotate(45 145 379.5)" />
+    <polygon points="512.00,571.55 753.52,710.99 270.48,710.99" />
   </g>
 </svg>

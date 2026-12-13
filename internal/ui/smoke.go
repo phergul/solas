@@ -67,8 +67,8 @@ func smokeActions() Actions {
 		RestoreMods: func(context.Context, GameEntry) (ApplyOutcome, error) {
 			return ApplyOutcome{Status: ModStatus{Applied: false}, Message: "Smoke mode"}, nil
 		},
-		LoadSettings: func() (config.AppSettings, error) { return config.AppSettings{}, nil },
-		SaveSettings: func(config.AppSettings) error { return nil },
+		LoadPreferences: func() (config.Preferences, error) { return config.Preferences{}, nil },
+		SavePreferences: func(config.Preferences) error { return nil },
 		LoadCatalog: func() (catalog.Index, error) {
 			return catalog.Index{
 				RenoDX: []catalog.RenoDXMod{

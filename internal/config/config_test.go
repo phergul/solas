@@ -220,3 +220,31 @@ func TestDefaultLogPathAndRotation(t *testing.T) {
 		t.Fatalf("second log unexpected contents: %s", string(secondRaw))
 	}
 }
+
+func TestPreferencesRoundTrip(t *testing.T) {
+	store := NewStore(t.TempDir())
+
+	def, err := store.LoadPreferences()
+	if err != nil {
+		t.Fatalf("LoadPreferences missing failed: %v", err)
+	}
+	if def.HideWindowControls || def.ReShadeVersion != "" || def.OptiScalerVersion != "" {
+		t.Fatalf("unexpected default Preferences: %+v", def)
+	}
+
+	want := Preferences{
+		ReShadeVersion:     "6.5.1",
+		OptiScalerVersion:  "v0.9.5",
+		HideWindowControls: true,
+	}
+	if err := store.SavePreferences(want); err != nil {
+		t.Fatalf("SavePreferences failed: %v", err)
+	}
+	got, err := store.LoadPreferences()
+	if err != nil {
+		t.Fatalf("LoadPreferences failed: %v", err)
+	}
+	if got != want {
+		t.Fatalf("LoadPreferences = %+v, want %+v", got, want)
+	}
+}

@@ -76,6 +76,13 @@ func getButton(builder *gtk.Builder, id string) *gtk.Button {
 	return nil
 }
 
+func getHeaderBar(builder *gtk.Builder, id string) *adw.HeaderBar {
+	if obj := builder.GetObject(id); obj != nil {
+		return adw.HeaderBarNewFromInternalPtr(obj.GoPointer())
+	}
+	return nil
+}
+
 func getActionRow(builder *gtk.Builder, id string) *adw.ActionRow {
 	if obj := builder.GetObject(id); obj != nil {
 		return adw.ActionRowNewFromInternalPtr(obj.GoPointer())

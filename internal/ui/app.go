@@ -29,8 +29,8 @@ var windowUI string
 //go:embed blueprint/info_dialog.ui
 var infoDialogUI string
 
-//go:embed blueprint/settings_dialog.ui
-var settingsDialogUI string
+//go:embed blueprint/preferences_dialog.ui
+var preferencesDialogUI string
 
 //go:embed blueprint/renodx_picker.ui
 var renodxPickerUI string
@@ -78,8 +78,8 @@ type Actions struct {
 	ModStatus      func(appID string) (ModStatus, error)
 	ApplyMods      func(ctx context.Context, entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ApplyOutcome, error)
 	RestoreMods    func(ctx context.Context, entry GameEntry) (ApplyOutcome, error)
-	LoadSettings   func() (config.AppSettings, error)
-	SaveSettings   func(config.AppSettings) error
+	LoadPreferences func() (config.Preferences, error)
+	SavePreferences func(config.Preferences) error
 	LoadCatalog    func() (catalog.Index, error)
 	RefreshCatalog func(ctx context.Context) (catalog.Index, error)
 	InspectCache   func() (fetch.CacheSummary, error)
@@ -96,20 +96,22 @@ type scanResultMsg struct {
 
 // App owns the GTK4 / Libadwaita application shell and retains signal handler closures.
 type App struct {
-	adwApp       *adw.Application
-	window       *adw.ApplicationWindow
-	toastOverlay *adw.ToastOverlay
-	splitView    *adw.NavigationSplitView
-	cssProvider  *gtk.CssProvider
+	adwApp           *adw.Application
+	window           *adw.ApplicationWindow
+	toastOverlay     *adw.ToastOverlay
+	splitView        *adw.NavigationSplitView
+	sidebarHeaderBar *adw.HeaderBar
+	detailHeaderBar  *adw.HeaderBar
+	cssProvider      *gtk.CssProvider
 	version      string
 	hostInfo     host.Info
 	actions      Actions
 	smokeExit    bool
 
-	sidebar    *Sidebar
-	detail     *Detail
-	settings   *SettingsDialog
-	about      *AboutDialog
+	sidebar     *Sidebar
+	detail      *Detail
+	preferences *PreferencesDialog
+	about       *AboutDialog
 	errDialog  *errorDialog
 	catalogIdx catalog.Index
 
@@ -194,7 +196,7 @@ func (a *App) activate() {
 	a.loadCSS()
 
 	builder := gtk.NewBuilder()
-	for _, uiXML := range []string{windowUI, infoDialogUI, settingsDialogUI, renodxPickerUI, aboutDialogUI} {
+	for _, uiXML := range []string{windowUI, infoDialogUI, preferencesDialogUI, renodxPickerUI, aboutDialogUI} {
 		if _, err := builder.AddFromString(uiXML, len(uiXML)); err != nil {
 			fmt.Fprintf(os.Stderr, "solas: failed to load UI blueprint: %v\n", err)
 			a.adwApp.Quit()
@@ -216,6 +218,8 @@ func (a *App) activate() {
 	if splitObj := builder.GetObject("split_view"); splitObj != nil {
 		a.splitView = adw.NavigationSplitViewNewFromInternalPtr(splitObj.GoPointer())
 	}
+	a.sidebarHeaderBar = getHeaderBar(builder, "sidebar_header_bar")
+	a.detailHeaderBar = getHeaderBar(builder, "detail_header_bar")
 
 	detailActions := a.actions
 	if a.smokeExit {
@@ -226,7 +230,13 @@ func (a *App) activate() {
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
 	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated)
 	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.startScan)
-	a.settings = newSettingsDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.handleCatalogUpdated)
+	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated)
+
+	if detailActions.LoadPreferences != nil {
+		if cfg, err := detailActions.LoadPreferences(); err == nil {
+			a.applyPreferences(cfg)
+		}
+	}
 
 	if detailActions.LoadCatalog != nil {
 		if idx, err := detailActions.LoadCatalog(); err == nil {
@@ -239,8 +249,8 @@ func (a *App) activate() {
 
 	a.prefsAction = gio.NewSimpleAction("preferences", nil)
 	a.onPreferences = func(_ gio.SimpleAction, _ uintptr) {
-		if a.settings != nil {
-			a.settings.Present()
+		if a.preferences != nil {
+			a.preferences.Present()
 		}
 	}
 	a.prefsAction.ConnectActivate(&a.onPreferences)
@@ -334,6 +344,18 @@ func (a *App) showErrorOn(parent *gtk.Widget, heading, summary, details string) 
 		return
 	}
 	a.showToast(heading + ": " + details)
+}
+
+func (a *App) applyPreferences(cfg config.Preferences) {
+	show := !cfg.HideWindowControls
+	if a.sidebarHeaderBar != nil {
+		a.sidebarHeaderBar.SetShowStartTitleButtons(show)
+		a.sidebarHeaderBar.SetShowEndTitleButtons(show)
+	}
+	if a.detailHeaderBar != nil {
+		a.detailHeaderBar.SetShowStartTitleButtons(show)
+		a.detailHeaderBar.SetShowEndTitleButtons(show)
+	}
 }
 
 func (a *App) handleEntryUpdated(updated GameEntry) {
