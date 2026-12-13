@@ -142,16 +142,17 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		renodxAddon = "renodx-*" + addonExt
 	}
 
-	hasReShadeOrRenoDX := mods.ReShade || mods.RenoDX
+	hasReShadeOrRenoDX := mods.ReShadeEnabled() || mods.RenoDX
+	useReShadeAddon := mods.ReShade == config.ReShadeAddon || mods.RenoDX
 	reshadeProvider := "ReShade"
-	if mods.RenoDX {
+	if useReShadeAddon {
 		reshadeProvider = "ReShade Addon"
 	}
 
 	switch {
 	case mods.OptiScaler && hasReShadeOrRenoDX && mods.AltProxyFallback:
 		// Alt proxy fallback + ReShade / RenoDX:
-		// Primary proxy: <primary> (ReShade Addon), Chained: winmm.dll (OptiScaler), d3dcompiler_47.dll, optional renodx addon
+		// Primary proxy: <primary> (ReShade or ReShade Addon), Chained: winmm.dll (OptiScaler), d3dcompiler_47.dll, optional renodx addon
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
 			Provider: reshadeProvider,
@@ -172,7 +173,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			File:    "OptiScaler.ini",
 			Summary: "Configure upscaler backend",
 		})
-		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(mods.RenoDX))
+		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
 		plan.DLLOverrides = append(plan.DLLOverrides,
 			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
 			DLLOverride{DLL: "winmm", Mode: "n,b"},
@@ -181,14 +182,14 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 
 	case mods.OptiScaler && hasReShadeOrRenoDX:
 		// OptiScaler + ReShade / RenoDX:
-		// Primary proxy: <primary> (OptiScaler), Chained: ReShade64.dll (Addon), d3dcompiler_47.dll, optional renodx addon
+		// Primary proxy: <primary> (OptiScaler), Chained: ReShade64.dll, d3dcompiler_47.dll, optional renodx addon
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
 			Provider: "OptiScaler",
 			Role:     "primary-proxy",
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: reshadeFile, Provider: "ReShade Addon", Role: "chained"},
+			PlannedFile{Filename: reshadeFile, Provider: reshadeProvider, Role: "chained"},
 			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: "DirectX HLSL Compiler", Role: "dependency"},
 		)
 		if mods.RenoDX {
@@ -200,7 +201,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		}
 		plan.INIEdits = append(plan.INIEdits,
 			INIEdit{File: "OptiScaler.ini", Summary: "LoadReshade=true, configure upscaler backend"},
-			reshadeINIEdit(mods.RenoDX),
+			reshadeINIEdit(useReShadeAddon),
 		)
 		plan.DLLOverrides = append(plan.DLLOverrides,
 			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
@@ -245,17 +246,17 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
 		)
 
-	case mods.ReShade:
-		// ReShade only
+	case mods.ReShadeEnabled():
+		// ReShade only (Standard or Addon Support)
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
-			Provider: "ReShade",
+			Provider: reshadeProvider,
 			Role:     "primary-proxy",
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
 			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: "DirectX HLSL Compiler", Role: "dependency"},
 		)
-		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(false))
+		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
 		plan.DLLOverrides = append(plan.DLLOverrides,
 			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
 			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},

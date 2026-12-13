@@ -12,7 +12,9 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gio"
 	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/steam"
@@ -36,6 +38,19 @@ type GameEntry struct {
 // ScanFunc loads read-only Steam games and binary analyses for the UI to present.
 type ScanFunc func(ctx context.Context) ([]GameEntry, error)
 
+// ModStatus summarizes the persisted deployment state for a game.
+type ModStatus struct {
+	Applied bool
+	Summary string
+	Files   []string
+}
+
+// ApplyOutcome reports the result of an ApplyMods or RestoreMods action.
+type ApplyOutcome struct {
+	Status  ModStatus
+	Message string
+}
+
 // Actions injects domain operations so internal/ui remains presentation-only.
 type Actions struct {
 	Scan        ScanFunc
@@ -45,6 +60,16 @@ type Actions struct {
 	PlayGame    func(appID string) error
 	HookCommand func() string
 	AutoHook    func(entry GameEntry) (steam.HookResult, error)
+	ModStatus   func(appID string) (ModStatus, error)
+	ApplyMods      func(ctx context.Context, entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ApplyOutcome, error)
+	RestoreMods    func(ctx context.Context, entry GameEntry) (ApplyOutcome, error)
+	Reanalyze      func(installDir string) (inspect.Analysis, error)
+	LoadSettings   func() (config.AppSettings, error)
+	SaveSettings   func(config.AppSettings) error
+	LoadCatalog    func() (catalog.Index, error)
+	RefreshCatalog func(ctx context.Context) (catalog.Index, error)
+	InspectCache   func() (fetch.CacheSummary, error)
+	ClearCache     func() (int, error)
 }
 
 type scanResultMsg struct {
@@ -64,15 +89,18 @@ type App struct {
 	actions      Actions
 	smokeExit    bool
 
-	sidebar *Sidebar
-	detail  *Detail
+	sidebar  *Sidebar
+	detail   *Detail
+	settings *SettingsDialog
 
 	scanMu      sync.Mutex
 	scanGen     uint64
 	scanCancel  context.CancelFunc
 	pendingScan *scanResultMsg
 
-	// Retain GTK/GLib callback closures on the struct so Go's GC cannot collect active handlers.
+	// Retain GTK/GLib callback closures and GActions on the struct so Go's GC cannot collect active handlers.
+	prefsAction   *gio.SimpleAction
+	onPreferences func(gio.SimpleAction, uintptr)
 	onActivate    func(gio.Application)
 	onSmokeExit   glib.SourceFunc
 	onScanApplied glib.SourceFunc
@@ -140,6 +168,16 @@ func (a *App) activate() {
 
 	a.detail = newDetail(builder, a.window, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated)
 	a.sidebar = newSidebar(builder, a.handleGameSelected, a.startScan)
+	a.settings = newSettingsDialog(builder, a.window, detailActions, a.showToast)
+
+	a.prefsAction = gio.NewSimpleAction("preferences", nil)
+	a.onPreferences = func(_ gio.SimpleAction, _ uintptr) {
+		if a.settings != nil {
+			a.settings.Present()
+		}
+	}
+	a.prefsAction.ConnectActivate(&a.onPreferences)
+	a.adwApp.AddAction(a.prefsAction)
 
 	a.onScanApplied = func(_ uintptr) bool {
 		a.applyPendingScan()
@@ -328,5 +366,19 @@ func smokeActions() Actions {
 		AutoHook: func(entry GameEntry) (steam.HookResult, error) {
 			return steam.HookResult{Changed: false, NewOptions: "solas run -- %command%"}, nil
 		},
+		ModStatus: func(string) (ModStatus, error) {
+			return ModStatus{Applied: false}, nil
+		},
+		ApplyMods: func(context.Context, GameEntry, config.GameConfig, bool) (ApplyOutcome, error) {
+			return ApplyOutcome{Status: ModStatus{Applied: false}, Message: "Smoke mode"}, nil
+		},
+		RestoreMods: func(context.Context, GameEntry) (ApplyOutcome, error) {
+			return ApplyOutcome{Status: ModStatus{Applied: false}, Message: "Smoke mode"}, nil
+		},
+		LoadSettings: func() (config.AppSettings, error) { return config.AppSettings{}, nil },
+		SaveSettings: func(config.AppSettings) error { return nil },
+		LoadCatalog:  func() (catalog.Index, error) { return catalog.Index{}, nil },
+		InspectCache: func() (fetch.CacheSummary, error) { return fetch.CacheSummary{}, nil },
+		ClearCache:   func() (int, error) { return 0, nil },
 	}
 }

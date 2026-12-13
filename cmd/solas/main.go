@@ -12,7 +12,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
@@ -55,6 +57,16 @@ func run(args []string) int {
 			PlayGame:    launchSteamGame,
 			HookCommand: func() string { return steam.HookCommand(resolveSolasBin()) },
 			AutoHook:    autoHookGame,
+			ModStatus:      queryModStatus,
+			ApplyMods:      applyGameMods,
+			RestoreMods:    restoreGameMods,
+			Reanalyze:      inspect.Analyze,
+			LoadSettings:   config.LoadSettings,
+			SaveSettings:   config.SaveSettings,
+			LoadCatalog:    loadCatalogIndex,
+			RefreshCatalog: refreshCatalogIndex,
+			InspectCache:   inspectDownloadCache,
+			ClearCache:     clearDownloadCache,
 		}
 		return ui.Run(host.Detect(), actions)
 	}
@@ -68,6 +80,10 @@ func run(args []string) int {
 		return 0
 	case "preview":
 		return runPreview(args[1:])
+	case "apply":
+		return runApply(args[1:])
+	case "restore":
+		return runRestore(args[1:])
 	case "scan":
 		return runScan(args[1:])
 	case "-h", "--help", "help":
@@ -336,6 +352,38 @@ func launchSteamGame(appID string) error {
 	return errors.New("neither xdg-open nor steam found in PATH")
 }
 
+func loadCatalogIndex() (catalog.Index, error) {
+	c, err := catalog.DefaultClient()
+	if err != nil {
+		return catalog.Index{}, err
+	}
+	return c.Load()
+}
+
+func refreshCatalogIndex(ctx context.Context) (catalog.Index, error) {
+	c, err := catalog.DefaultClient()
+	if err != nil {
+		return catalog.Index{}, err
+	}
+	return c.Refresh(ctx)
+}
+
+func inspectDownloadCache() (fetch.CacheSummary, error) {
+	c, err := fetch.DefaultClient()
+	if err != nil {
+		return fetch.CacheSummary{}, err
+	}
+	return c.InspectCache()
+}
+
+func clearDownloadCache() (int, error) {
+	c, err := fetch.DefaultClient()
+	if err != nil {
+		return 0, err
+	}
+	return c.ClearCache()
+}
+
 func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
 	vdfPath := strings.TrimSpace(entry.Game.LocalConfigPath)
 	if vdfPath == "" && strings.TrimSpace(entry.Game.SteamRoot) != "" {
@@ -452,13 +500,19 @@ Usage:
   solas                         Launch the GTK4 / Libadwaita GUI
   solas run -- <command> ...    Steam launch wrapper (syscall.Exec)
   solas preview [flags] <appid> Preview planned DLL chain, env, and command
+  solas apply [flags] <appid>   Deploy planned mod DLLs, INIs, and Wine overrides
+  solas restore [flags] <appid> Remove deployed mods and restore backups
   solas scan [flags]            Scan Steam libraries and inspect game binaries
   solas help                    Show this help message
   solas version                 Print version information
 
-Preview / Scan flags:
+Flags:
   --json                        Output results as JSON
-  --steam-root <path>           Override Steam root directory
-  --config-dir <path>           Override Solas config directory (preview only)
+  --steam-root <path>           Override Steam root directory (scan, preview, apply)
+  --config-dir <path>           Override Solas config directory (preview, apply)
+  --backup-dir <path>           Override Solas backups directory (apply, restore)
+  --cache-dir <path>            Override Solas downloads cache directory (apply)
+  --shaders-dir <path>          Override shared ReShade shaders directory (apply)
+  --force                       Allow DLL injection when anti-cheat is detected (apply)
 `)
 }

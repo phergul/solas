@@ -8,6 +8,8 @@ Linux-native graphics mod and Steam Proton launch manager built in Go (`CGO_ENAB
 - `solas run -- %command%` — Steam launch wrapper (reads per-game JSON live)
 - `solas scan` — Scan Steam libraries and inspect game binaries
 - `solas preview <appid>` — Print effective DLL chain and launch command
+- `solas apply <appid>` — Fetch/verify artifacts and atomically deploy mod files, INI edits, and Wine overrides
+- `solas restore <appid>` — Remove deployed mod files and restore original files and Wine overrides from backup
 
 ## Prerequisites (Arch / CachyOS)
 

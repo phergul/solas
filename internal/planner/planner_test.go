@@ -39,11 +39,21 @@ func TestBuildDLLChainingMatrix(t *testing.T) {
 			wantPrimary: "",
 		},
 		{
-			name:           "reshade only DX12",
-			mods:           config.ModsConfig{ReShade: true},
+			name:           "reshade standard DX12",
+			mods:           config.ModsConfig{ReShade: config.ReShadeStandard},
 			analysis:       dx12x64,
 			wantPrimary:    "dxgi.dll",
 			wantPrimaryPrv: "ReShade",
+			wantChained:    []string{"d3dcompiler_47.dll"},
+			wantOverrides:  "dxgi=n,b;d3dcompiler_47=n",
+			wantINIFiles:   []string{"ReShade.ini"},
+		},
+		{
+			name:           "reshade addon standalone DX12",
+			mods:           config.ModsConfig{ReShade: config.ReShadeAddon},
+			analysis:       dx12x64,
+			wantPrimary:    "dxgi.dll",
+			wantPrimaryPrv: "ReShade Addon",
 			wantChained:    []string{"d3dcompiler_47.dll"},
 			wantOverrides:  "dxgi=n,b;d3dcompiler_47=n",
 			wantINIFiles:   []string{"ReShade.ini"},
@@ -80,7 +90,7 @@ func TestBuildDLLChainingMatrix(t *testing.T) {
 		},
 		{
 			name:           "optiscaler + reshade standard chain",
-			mods:           config.ModsConfig{OptiScaler: true, ReShade: true},
+			mods:           config.ModsConfig{OptiScaler: true, ReShade: config.ReShadeStandard},
 			analysis:       dx12x64,
 			wantPrimary:    "dxgi.dll",
 			wantPrimaryPrv: "OptiScaler",
@@ -100,7 +110,7 @@ func TestBuildDLLChainingMatrix(t *testing.T) {
 		},
 		{
 			name:           "alt proxy fallback + reshade + renodx",
-			mods:           config.ModsConfig{OptiScaler: true, ReShade: true, RenoDX: true, AltProxyFallback: true},
+			mods:           config.ModsConfig{OptiScaler: true, ReShade: config.ReShadeStandard, RenoDX: true, AltProxyFallback: true},
 			analysis:       dx12x64,
 			wantPrimary:    "dxgi.dll",
 			wantPrimaryPrv: "ReShade Addon",
@@ -110,7 +120,7 @@ func TestBuildDLLChainingMatrix(t *testing.T) {
 		},
 		{
 			name:           "DX9 x86 reshade + optiscaler",
-			mods:           config.ModsConfig{OptiScaler: true, ReShade: true},
+			mods:           config.ModsConfig{OptiScaler: true, ReShade: config.ReShadeStandard},
 			analysis:       dx9x86,
 			wantPrimary:    "d3d9.dll",
 			wantPrimaryPrv: "OptiScaler",
@@ -120,7 +130,7 @@ func TestBuildDLLChainingMatrix(t *testing.T) {
 		},
 		{
 			name:           "OpenGL reshade",
-			mods:           config.ModsConfig{ReShade: true},
+			mods:           config.ModsConfig{ReShade: config.ReShadeStandard},
 			analysis:       glx64,
 			wantPrimary:    "opengl32.dll",
 			wantPrimaryPrv: "ReShade",
@@ -274,7 +284,7 @@ func TestBuildHDRRuntimeEnvAndWrapperOrder(t *testing.T) {
 			name: "ExtraEnv merges WINEDLLOVERRIDES",
 			cfg: config.GameConfig{
 				AppID: "5",
-				Mods:  config.ModsConfig{ReShade: true},
+				Mods:  config.ModsConfig{ReShade: config.ReShadeStandard},
 				ExtraEnv: map[string]string{
 					"WINEDLLOVERRIDES": "nvapi64=n;dxgi=n,b",
 					"PROTON_LOG":       "1",
@@ -317,7 +327,7 @@ func TestBuildWarnings(t *testing.T) {
 
 	// Enabling a DLL mod triggers Danger anti-cheat warning.
 	modCfg := config.DefaultGameConfig("100")
-	modCfg.Mods.ReShade = true
+	modCfg.Mods.ReShade = config.ReShadeStandard
 	modPlan := Build(modCfg, eacAnalysis)
 	if !modPlan.HasWarningCode("anti_cheat_dll_injection") {
 		t.Fatalf("expected anti_cheat_dll_injection warning, got %+v", modPlan.Warnings)

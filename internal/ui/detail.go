@@ -17,9 +17,9 @@ import (
 // Detail owns the hero banner, action buttons, and coordinates per-game controls and live preview.
 type Detail struct {
 	parentWindow  *adw.ApplicationWindow
-	headerTitle   *adw.WindowTitle
+	titleButton   *gtk.Button
+	titleLabel    *gtk.Label
 	headerActions *gtk.Box
-	btnInfo       *gtk.Button
 	btnPlay       *gtk.Button
 	btnReset      *gtk.Button
 	btnCopyHook   *gtk.Button
@@ -38,6 +38,7 @@ type Detail struct {
 
 	controls *detailControls
 	preview  *detailPreview
+	modOps   *detailModOps
 
 	hostInfo       host.Info
 	actions        Actions
@@ -73,14 +74,14 @@ func newDetail(
 		onEntryUpdated: onEntryUpdated,
 	}
 
-	if obj := builder.GetObject("detail_title"); obj != nil {
-		d.headerTitle = adw.WindowTitleNewFromInternalPtr(obj.GoPointer())
+	if obj := builder.GetObject("detail_title_button"); obj != nil {
+		d.titleButton = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("detail_title_label"); obj != nil {
+		d.titleLabel = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("detail_header_actions"); obj != nil {
 		d.headerActions = gtk.BoxNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("btn_info"); obj != nil {
-		d.btnInfo = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("btn_play"); obj != nil {
 		d.btnPlay = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
@@ -121,20 +122,28 @@ func newDetail(
 
 	d.controls = newDetailControls(builder, hostInfo, d.handleControlsChanged)
 	d.preview = newDetailPreview(builder)
+	d.modOps = newDetailModOps(
+		builder,
+		parentWindow,
+		actions,
+		notifyToast,
+		d.currentState,
+		d.handleAnalysisRefreshed,
+	)
 	d.wireActionButtons()
 
 	return d
 }
 
 func (d *Detail) wireActionButtons() {
-	if d.btnInfo != nil {
+	if d.titleButton != nil {
 		d.cbInfoClicked = func(_ gtk.Button) {
 			if !d.hasCurrent {
 				return
 			}
 			d.preview.presentInfo(d.parentWindow, d.current.Game.Name)
 		}
-		d.btnInfo.ConnectClicked(&d.cbInfoClicked)
+		d.titleButton.ConnectClicked(&d.cbInfoClicked)
 	}
 
 	if d.btnPlay != nil {
@@ -228,9 +237,11 @@ func (d *Detail) toast(msg string) {
 
 func (d *Detail) ShowEmpty(title, description string) {
 	d.hasCurrent = false
-	if d.headerTitle != nil {
-		d.headerTitle.SetTitle("")
-		d.headerTitle.SetSubtitle("")
+	if d.titleLabel != nil {
+		d.titleLabel.SetText("")
+	}
+	if d.titleButton != nil {
+		d.titleButton.SetVisible(false)
 	}
 	if d.headerActions != nil {
 		d.headerActions.SetVisible(false)
@@ -254,9 +265,11 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	game := entry.Game
 	analysis := entry.Analysis
 
-	if d.headerTitle != nil {
-		d.headerTitle.SetTitle(game.Name)
-		d.headerTitle.SetSubtitle("App ID " + game.AppID)
+	if d.titleLabel != nil {
+		d.titleLabel.SetText(game.Name)
+	}
+	if d.titleButton != nil {
+		d.titleButton.SetVisible(true)
 	}
 	if d.headerActions != nil {
 		d.headerActions.SetVisible(true)
@@ -274,6 +287,7 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	d.renderHero(entry)
 	d.controls.populate(cfg, analysis)
 	d.updateHookStatus()
+	d.modOps.loadForGame(game.AppID, cfg.Mods.AnyEnabled())
 	d.refreshPreview()
 	d.preview.renderInspection(entry)
 
@@ -307,6 +321,28 @@ func (d *Detail) refreshPreview() {
 	if d.btnReset != nil {
 		d.btnReset.SetSensitive(!d.currentCfg.IsDefault())
 	}
+	if d.modOps != nil {
+		d.modOps.syncSensitivity(d.currentCfg.Mods.AnyEnabled())
+	}
+}
+
+func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
+	if !d.hasCurrent {
+		return GameEntry{}, config.GameConfig{}, false
+	}
+	return d.current, d.currentCfg, true
+}
+
+func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis) {
+	if !d.hasCurrent || d.current.Game.AppID != appID {
+		return
+	}
+	d.current.Analysis = analysis
+	if d.onEntryUpdated != nil {
+		d.onEntryUpdated(d.current)
+	}
+	d.preview.renderInspection(d.current)
+	d.refreshPreview()
 }
 
 func (d *Detail) updateHookStatus() {

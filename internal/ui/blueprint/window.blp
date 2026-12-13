@@ -21,9 +21,15 @@ Adw.ApplicationWindow main_window {
         child: Adw.ToolbarView {
           [top]
           Adw.HeaderBar {
-            title-widget: Adw.WindowTitle sidebar_title {
+            [start]
+            MenuButton sidebar_menu_button {
+              icon-name: "open-menu-symbolic";
+              tooltip-text: "Main Menu";
+              menu-model: primary_menu;
+            }
+
+            title-widget: Adw.WindowTitle {
               title: "Solas";
-              subtitle: "";
             };
 
             [end]
@@ -107,9 +113,16 @@ Adw.ApplicationWindow main_window {
         child: Adw.ToolbarView {
           [top]
           Adw.HeaderBar {
-            title-widget: Adw.WindowTitle detail_title {
-              title: "";
-              subtitle: "";
+            title-widget: Button detail_title_button {
+              visible: false;
+              tooltip-text: "Game & Proton details";
+              styles ["flat"]
+
+              child: Label detail_title_label {
+                label: "";
+                ellipsize: end;
+                styles ["heading"]
+              };
             };
 
             [end]
@@ -117,11 +130,6 @@ Adw.ApplicationWindow main_window {
               orientation: horizontal;
               spacing: 6;
               visible: false;
-
-              Button btn_info {
-                icon-name: "dialog-information-symbolic";
-                tooltip-text: "Game & Proton details";
-              }
 
               Button btn_reset {
                 icon-name: "edit-undo-symbolic";
@@ -179,7 +187,7 @@ Adw.ApplicationWindow main_window {
                     tightening-threshold: 1100;
                     margin-start: 24;
                     margin-end: 24;
-                    margin-top: 16;
+                    margin-top: 4;
                     margin-bottom: 24;
 
                     child: Box {
@@ -265,6 +273,7 @@ Adw.ApplicationWindow main_window {
                         header-suffix: Box {
                           orientation: horizontal;
                           spacing: 6;
+                          valign: center;
 
                           Button btn_copy_hook {
                             label: "Copy Command";
@@ -397,12 +406,45 @@ Adw.ApplicationWindow main_window {
 
                           Adw.PreferencesGroup {
                             title: "Graphics Mods";
-                            description: "Plan proxy DLL chaining and Wine overrides (file deployment is not active yet).";
 
-                            Adw.SwitchRow row_mod_reshade {
+                            header-suffix: Box {
+                              orientation: horizontal;
+                              spacing: 6;
+                              valign: center;
+
+                              Button btn_restore_mods {
+                                label: "Restore";
+                                tooltip-text: "Remove deployed mods and restore original game files from backup";
+                                visible: false;
+                                sensitive: false;
+                              }
+
+                              Button btn_apply_mods {
+                                label: "Apply";
+                                tooltip-text: "Download, verify, and deploy planned mod files with automatic backups";
+                                sensitive: false;
+                              }
+                            };
+
+                            Adw.ActionRow row_mod_status {
+                              title: "Deployment Status";
+                              subtitle: "Not applied";
+                              tooltip-text: "Deploy proxy DLLs, INI configs, and Wine overrides with automatic backups.";
+                              use-markup: false;
+                              styles ["property"]
+                            }
+
+                            Adw.ComboRow row_mod_reshade {
                               title: "ReShade";
                               subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
                               use-markup: false;
+                              model: StringList {
+                                strings [
+                                  "Off",
+                                  "Standard",
+                                  "Addon Support"
+                                ]
+                              };
                             }
 
                             Adw.SwitchRow row_mod_renodx {
@@ -585,6 +627,78 @@ Adw.PreferencesDialog info_dialog {
         subtitle-selectable: true;
         use-markup: false;
         styles ["property"]
+      }
+    }
+  }
+}
+
+menu primary_menu {
+  section {
+    item ("Preferences", "app.preferences")
+  }
+}
+
+Adw.PreferencesDialog settings_dialog {
+  title: "Preferences";
+  search-enabled: false;
+
+  Adw.PreferencesPage {
+    title: "General";
+
+    Adw.PreferencesGroup {
+      title: "Mod Versions";
+
+      header-suffix: Button btn_refresh_catalog {
+        label: "Check for Updates";
+        valign: center;
+        tooltip-text: "Fetch available ReShade and OptiScaler releases";
+      };
+
+      Adw.ComboRow row_settings_reshade_version {
+        title: "ReShade Version";
+        subtitle: "Version used when applying ReShade or RenoDX";
+        use-markup: false;
+        model: StringList {
+          strings [
+            "Latest"
+          ]
+        };
+      }
+
+      Adw.ComboRow row_settings_optiscaler_version {
+        title: "OptiScaler Version";
+        subtitle: "Version used for OptiScaler releases";
+        use-markup: false;
+        model: StringList {
+          strings [
+            "Latest"
+          ]
+        };
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: "Download Cache";
+
+      header-suffix: Button btn_clear_cache {
+        label: "Clear Cache";
+        valign: center;
+        tooltip-text: "Remove cached mod archives and extracted DLLs";
+        sensitive: false;
+      };
+
+      Adw.ActionRow row_cache_summary {
+        title: "Cache Location";
+        subtitle: "Empty";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ExpanderRow row_cache_files {
+        title: "Cached Files";
+        subtitle: "No cached downloads";
+        use-markup: false;
       }
     }
   }

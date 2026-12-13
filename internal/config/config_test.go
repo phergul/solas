@@ -39,7 +39,7 @@ func TestStoreAtomicRoundTripAndDelete(t *testing.T) {
 		NTSync:      true,
 		FSR4Upgrade: true,
 		Mods: ModsConfig{
-			ReShade:          true,
+			ReShade:          ReShadeAddon,
 			RenoDX:           true,
 			OptiScaler:       true,
 			AltProxyFallback: true,

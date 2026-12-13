@@ -190,7 +190,7 @@ func TestPreparePersistedProxyDLLForDX9AndOpenGL(t *testing.T) {
 			store := config.NewStore(t.TempDir())
 			cfg := config.DefaultGameConfig(tc.appID)
 			cfg.Mods = config.ModsConfig{
-				ReShade:  true,
+				ReShade:  config.ReShadeStandard,
 				ProxyDLL: tc.proxyDLL,
 			}
 			if err := store.Save(cfg); err != nil {

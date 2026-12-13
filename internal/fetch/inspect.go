@@ -1,0 +1,152 @@
+package fetch
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// CachedFile describes an artifact currently stored in the downloads cache.
+type CachedFile struct {
+	Name    string
+	Path    string
+	Size    int64
+	ModTime time.Time
+	Kind    string
+	Version string
+}
+
+// CacheSummary summarizes the contents of the downloads cache directory.
+type CacheSummary struct {
+	Dir                string
+	Files              []CachedFile
+	TotalBytes         int64
+	ReShadeVersions    []string
+	OptiScalerVersions []string
+}
+
+// InspectCache scans CacheDir for downloaded artifacts and extracts known ReShade/OptiScaler versions.
+func (c *Client) InspectCache() (CacheSummary, error) {
+	summary := CacheSummary{Dir: c.CacheDir}
+
+	entries, err := os.ReadDir(c.CacheDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return summary, nil
+		}
+		return summary, fmt.Errorf("read cache directory %s: %w", c.CacheDir, err)
+	}
+
+	rsSeen := make(map[string]struct{})
+	optiSeen := make(map[string]struct{})
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+
+		kind, ver := classifyCachedArtifact(name)
+		summary.Files = append(summary.Files, CachedFile{
+			Name:    name,
+			Path:    filepath.Join(c.CacheDir, name),
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+			Kind:    kind,
+			Version: ver,
+		})
+		summary.TotalBytes += info.Size()
+
+		switch kind {
+		case "ReShade", "ReShade Addon":
+			if ver != "" {
+				rsSeen[ver] = struct{}{}
+			}
+		case "OptiScaler":
+			if ver != "" {
+				optiSeen[ver] = struct{}{}
+			}
+		}
+	}
+
+	slices.SortFunc(summary.Files, func(a, b CachedFile) int {
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	for v := range rsSeen {
+		summary.ReShadeVersions = append(summary.ReShadeVersions, v)
+	}
+	slices.Sort(summary.ReShadeVersions)
+	slices.Reverse(summary.ReShadeVersions)
+
+	for v := range optiSeen {
+		summary.OptiScalerVersions = append(summary.OptiScalerVersions, v)
+	}
+	slices.Sort(summary.OptiScalerVersions)
+	slices.Reverse(summary.OptiScalerVersions)
+
+	return summary, nil
+}
+
+// ClearCache removes all cached downloads, sidecars, and extracted DLLs inside CacheDir.
+func (c *Client) ClearCache() (int, error) {
+	entries, err := os.ReadDir(c.CacheDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read cache directory %s: %w", c.CacheDir, err)
+	}
+
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		target := filepath.Join(c.CacheDir, name)
+		if entry.IsDir() {
+			if name == "extracted" {
+				if err := os.RemoveAll(target); err != nil {
+					return removed, fmt.Errorf("remove %s: %w", target, err)
+				}
+			}
+			continue
+		}
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, fmt.Errorf("remove %s: %w", target, err)
+		}
+		if !strings.HasSuffix(name, ".sha256") && !strings.HasPrefix(name, ".") {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+func classifyCachedArtifact(name string) (kind, version string) {
+	if rest, ok := strings.CutPrefix(name, "ReShade_Setup_"); ok {
+		if ver, ok := strings.CutSuffix(rest, "_Addon.exe"); ok && ver != "" {
+			return "ReShade Addon", ver
+		}
+		if ver, ok := strings.CutSuffix(rest, ".exe"); ok && ver != "" {
+			return "ReShade", ver
+		}
+	}
+	lower := strings.ToLower(name)
+	if strings.HasPrefix(lower, "optiscaler") {
+		ver := strings.TrimSuffix(strings.TrimSuffix(name, ".7z"), ".zip")
+		ver = strings.TrimPrefix(ver, "OptiScaler_")
+		ver = strings.TrimPrefix(ver, "optiscaler_")
+		return "OptiScaler", ver
+	}
+	if strings.Contains(lower, "d3dcompiler_47") {
+		return "d3dcompiler_47", ""
+	}
+	return "Other", ""
+}

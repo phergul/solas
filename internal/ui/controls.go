@@ -17,6 +17,10 @@ const (
 	hdrIndexOff       uint32 = 0
 	hdrIndexWayland   uint32 = 1
 	hdrIndexGamescope uint32 = 2
+
+	reshadeIndexOff      uint32 = 0
+	reshadeIndexStandard uint32 = 1
+	reshadeIndexAddon    uint32 = 2
 )
 
 // detailControls binds Display/HDR, Runtime, and Mod preference widgets and retains their signal closures.
@@ -41,7 +45,7 @@ type detailControls struct {
 	rowExtraEnv  *adw.EntryRow
 	rowExtraArgs *adw.EntryRow
 
-	rowModReShade    *adw.SwitchRow
+	rowModReShade    *adw.ComboRow
 	rowModRenoDX     *adw.SwitchRow
 	rowModOptiScaler *adw.SwitchRow
 	rowModAltProxy   *adw.SwitchRow
@@ -73,7 +77,7 @@ func newDetailControls(builder *gtk.Builder, hostInfo host.Info, onChanged func(
 	c.rowExtraEnv = getEntryRow(builder, "row_extra_env")
 	c.rowExtraArgs = getEntryRow(builder, "row_extra_args")
 
-	c.rowModReShade = getSwitchRow(builder, "row_mod_reshade")
+	c.rowModReShade = getComboRow(builder, "row_mod_reshade")
 	c.rowModRenoDX = getSwitchRow(builder, "row_mod_renodx")
 	c.rowModOptiScaler = getSwitchRow(builder, "row_mod_optiscaler")
 	c.rowModAltProxy = getSwitchRow(builder, "row_mod_alt_proxy")
@@ -149,6 +153,12 @@ func (c *detailControls) wireSignals() {
 			c.emitChanged()
 		})
 	}
+	if c.rowModReShade != nil {
+		c.connectProp(&c.rowModReShade.Object, "selected", func() {
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		})
+	}
 
 	for _, sw := range []*adw.SwitchRow{
 		c.rowWaylandDriver,
@@ -158,7 +168,6 @@ func (c *detailControls) wireSignals() {
 		c.rowGameMode,
 		c.rowMangoHud,
 		c.rowLSFGVK,
-		c.rowModReShade,
 		c.rowModRenoDX,
 		c.rowModOptiScaler,
 		c.rowModAltProxy,
@@ -272,7 +281,7 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	}
 
 	if c.rowModReShade != nil {
-		c.rowModReShade.SetActive(cfg.Mods.ReShade)
+		c.rowModReShade.SetSelected(reshadeModeToIndex(cfg.Mods.ReShade))
 	}
 	if c.rowModRenoDX != nil {
 		c.rowModRenoDX.SetActive(cfg.Mods.RenoDX)
@@ -303,6 +312,20 @@ func (c *detailControls) syncDependentSensitivity() {
 
 	if c.rowModAltProxy != nil && c.rowModOptiScaler != nil {
 		c.rowModAltProxy.SetSensitive(c.rowModOptiScaler.GetActive())
+	}
+
+	if c.rowModReShade != nil && c.rowModRenoDX != nil {
+		if c.rowModRenoDX.GetActive() && c.selectedReShadeMode() != config.ReShadeAddon {
+			prev := c.populating
+			c.populating = true
+			c.rowModReShade.SetSelected(reshadeIndexAddon)
+			c.populating = prev
+		}
+		if c.rowModRenoDX.GetActive() {
+			c.rowModReShade.SetSubtitle("Addon Support required by RenoDX")
+		} else {
+			c.rowModReShade.SetSubtitle("Post-processing shader proxy + d3dcompiler_47.dll")
+		}
 	}
 }
 
@@ -387,7 +410,7 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 	}
 
 	if c.rowModReShade != nil {
-		cfg.Mods.ReShade = c.rowModReShade.GetActive()
+		cfg.Mods.ReShade = c.selectedReShadeMode()
 	}
 	if c.rowModRenoDX != nil {
 		cfg.Mods.RenoDX = c.rowModRenoDX.GetActive()
@@ -413,6 +436,31 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 
 	cfg.Normalize()
 	return cfg
+}
+
+func (c *detailControls) selectedReShadeMode() config.ReShadeMode {
+	if c.rowModReShade == nil {
+		return config.ReShadeOff
+	}
+	switch c.rowModReShade.GetSelected() {
+	case reshadeIndexStandard:
+		return config.ReShadeStandard
+	case reshadeIndexAddon:
+		return config.ReShadeAddon
+	default:
+		return config.ReShadeOff
+	}
+}
+
+func reshadeModeToIndex(mode config.ReShadeMode) uint32 {
+	switch mode {
+	case config.ReShadeStandard:
+		return reshadeIndexStandard
+	case config.ReShadeAddon:
+		return reshadeIndexAddon
+	default:
+		return reshadeIndexOff
+	}
 }
 
 func hdrModeToIndex(mode config.HDRMode) uint32 {

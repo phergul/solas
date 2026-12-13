@@ -1,0 +1,95 @@
+package catalog
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+)
+
+func TestRefreshAndResolveReShadeVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reshade":
+			_, _ = w.Write([]byte(`[
+				{"name": "v6.4.1"},
+				{"name": "v6.10.0"},
+				{"name": "v6.5.0"},
+				{"name": "not-a-version"}
+			]`))
+		case "/optiscaler":
+			_, _ = w.Write([]byte(`[
+				{"tag_name": "v0.7.7-pre11", "prerelease": true, "assets": [{"name": "OptiScaler_v0.7.7-pre11.7z", "browser_download_url": "https://example.invalid/opti.7z"}]},
+				{"tag_name": "v0.7.6", "prerelease": false, "assets": [{"name": "OptiScaler_v0.7.6.7z", "browser_download_url": "https://example.invalid/opti76.7z"}]},
+				{"tag_name": "v0.7.8-draft", "draft": true}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "catalog.json")
+	client := NewClient(cachePath)
+	client.HTTPClient = srv.Client()
+	client.ReShadeTagsURL = srv.URL + "/reshade"
+	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+
+	idx, err := client.Refresh(t.Context())
+	if err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+
+	if len(idx.ReShade) != 3 {
+		t.Fatalf("expected 3 reshade releases, got %d: %+v", len(idx.ReShade), idx.ReShade)
+	}
+	if idx.ReShade[0].Version != "6.10.0" || idx.ReShade[1].Version != "6.5.0" || idx.ReShade[2].Version != "6.4.1" {
+		t.Fatalf("unexpected reshade sort order: %+v", idx.ReShade)
+	}
+
+	if len(idx.OptiScaler) != 2 {
+		t.Fatalf("expected 2 optiscaler releases (draft skipped), got %d", len(idx.OptiScaler))
+	}
+	if idx.OptiScaler[0].Version != "v0.7.7-pre11" || idx.OptiScaler[0].AssetURL != "https://example.invalid/opti.7z" {
+		t.Fatalf("unexpected first optiscaler release: %+v", idx.OptiScaler[0])
+	}
+
+	// Reload from disk and resolve Latest without hitting network.
+	loaded, err := client.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if len(loaded.ReShade) != 3 {
+		t.Fatalf("expected 3 loaded reshade releases, got %d", len(loaded.ReShade))
+	}
+
+	v, err := client.ResolveReShadeVersion(t.Context(), "", nil)
+	if err != nil || v != "6.10.0" {
+		t.Fatalf("ResolveReShadeVersion(latest) = (%q, %v), want 6.10.0", v, err)
+	}
+
+	v, err = client.ResolveReShadeVersion(t.Context(), "6.4.1", nil)
+	if err != nil || v != "6.4.1" {
+		t.Fatalf("ResolveReShadeVersion(pinned) = (%q, %v), want 6.4.1", v, err)
+	}
+}
+
+func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	client := NewClient(filepath.Join(t.TempDir(), "catalog.json"))
+	client.HTTPClient = srv.Client()
+	client.ReShadeTagsURL = srv.URL + "/reshade"
+	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+
+	v, err := client.ResolveReShadeVersion(t.Context(), "", []string{"6.4.1", "6.6.0"})
+	if err != nil {
+		t.Fatalf("expected offline fallback to cached versions, got error: %v", err)
+	}
+	if v != "6.6.0" {
+		t.Fatalf("expected newest cached version 6.6.0, got %q", v)
+	}
+}

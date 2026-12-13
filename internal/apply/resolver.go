@@ -1,0 +1,149 @@
+package apply
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/phergul/solas/internal/catalog"
+	"github.com/phergul/solas/internal/fetch"
+	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+)
+
+// ArtifactResolver resolves a planned file into a verified local file path ready to copy.
+type ArtifactResolver interface {
+	Resolve(ctx context.Context, file planner.PlannedFile, arch inspect.Arch) (string, error)
+}
+
+// FetchResolver resolves ReShade and d3dcompiler_47.dll artifacts through internal/fetch,
+// using catalog release discovery and global version settings when no explicit spec is set.
+type FetchResolver struct {
+	Client               *fetch.Client
+	Catalog              *catalog.Client
+	ReShadeVersion       string
+	ReShadeSpec          *fetch.ArtifactSpec
+	ReShadeAddonSpec     *fetch.ArtifactSpec
+	D3DCompiler47X64Spec *fetch.ArtifactSpec
+	D3DCompiler47X86Spec *fetch.ArtifactSpec
+	LocalOverrides       map[string]string
+}
+
+// NewFetchResolver constructs a FetchResolver backed by client.
+func NewFetchResolver(client *fetch.Client) *FetchResolver {
+	return &FetchResolver{Client: client}
+}
+
+// Resolve fetches/extracts/verifies the artifact required for file and arch.
+func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, arch inspect.Arch) (string, error) {
+	if arch == "" || arch == inspect.ArchUnknown {
+		arch = inspect.ArchX64
+	}
+
+	if path, ok := r.lookupOverride(file); ok {
+		return path, nil
+	}
+
+	if r.Client == nil {
+		return "", fmt.Errorf("%w: fetch client is not configured", ErrArtifactUnavailable)
+	}
+
+	if strings.EqualFold(file.Filename, "d3dcompiler_47.dll") {
+		spec := r.d3dCompilerSpec(arch)
+		res, err := r.Client.EnsureD3DCompiler47(ctx, spec, arch)
+		if err != nil {
+			return "", fmt.Errorf("resolve d3dcompiler_47.dll (%s): %w", arch, err)
+		}
+		return res.Path, nil
+	}
+
+	switch strings.ToLower(strings.TrimSpace(file.Provider)) {
+	case "reshade":
+		spec, err := r.resolveReShadeSpec(ctx, false)
+		if err != nil {
+			return "", fmt.Errorf("resolve ReShade (%s): %w", arch, err)
+		}
+		res, err := r.Client.EnsureReShade(ctx, spec, arch)
+		if err != nil {
+			return "", fmt.Errorf("resolve ReShade (%s): %w", arch, err)
+		}
+		return res.Path, nil
+
+	case "reshade addon":
+		spec, err := r.resolveReShadeSpec(ctx, true)
+		if err != nil {
+			return "", fmt.Errorf("resolve ReShade Addon (%s): %w", arch, err)
+		}
+		res, err := r.Client.EnsureReShade(ctx, spec, arch)
+		if err != nil {
+			return "", fmt.Errorf("resolve ReShade Addon (%s): %w", arch, err)
+		}
+		return res.Path, nil
+
+	default:
+		return "", fmt.Errorf("%w: %s (%s) has no configured artifact source yet", ErrArtifactUnavailable, file.Filename, file.Provider)
+	}
+}
+
+func (r *FetchResolver) resolveReShadeSpec(ctx context.Context, addon bool) (fetch.ArtifactSpec, error) {
+	if addon && r.ReShadeAddonSpec != nil {
+		return *r.ReShadeAddonSpec, nil
+	}
+	if !addon && r.ReShadeSpec != nil {
+		return *r.ReShadeSpec, nil
+	}
+
+	ver := strings.TrimSpace(r.ReShadeVersion)
+	if ver == "" {
+		var cachedVersions []string
+		if summary, err := r.Client.InspectCache(); err == nil {
+			cachedVersions = summary.ReShadeVersions
+		}
+		if r.Catalog != nil {
+			resolved, err := r.Catalog.ResolveReShadeVersion(ctx, "", cachedVersions)
+			if err == nil {
+				ver = resolved
+			} else {
+				// Still allow SOLAS_RESHADE[_ADDON]_PATH or _URL env overrides to work without catalog.
+				if spec, specErr := fetch.ReShadeSpec("", addon); specErr == nil {
+					return spec, nil
+				}
+				return fetch.ArtifactSpec{}, err
+			}
+		} else if len(cachedVersions) > 0 {
+			ver = cachedVersions[0]
+		}
+	}
+
+	return fetch.ReShadeSpec(ver, addon)
+}
+
+func (r *FetchResolver) d3dCompilerSpec(arch inspect.Arch) fetch.ArtifactSpec {
+	if arch == inspect.ArchX86 {
+		if r.D3DCompiler47X86Spec != nil {
+			return *r.D3DCompiler47X86Spec
+		}
+		return fetch.DefaultD3DCompiler47Spec(inspect.ArchX86)
+	}
+	if r.D3DCompiler47X64Spec != nil {
+		return *r.D3DCompiler47X64Spec
+	}
+	return fetch.DefaultD3DCompiler47Spec(inspect.ArchX64)
+}
+
+func (r *FetchResolver) lookupOverride(file planner.PlannedFile) (string, bool) {
+	if len(r.LocalOverrides) == 0 {
+		return "", false
+	}
+	for _, key := range []string{
+		file.Filename,
+		strings.ToLower(file.Filename),
+		file.Provider,
+		strings.ToLower(file.Provider),
+	} {
+		if p := strings.TrimSpace(r.LocalOverrides[key]); p != "" {
+			return p, true
+		}
+	}
+	return "", false
+}

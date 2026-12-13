@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -12,7 +11,6 @@ import (
 
 // Sidebar owns the searchable read-only Steam game list and retains its GTK signal callbacks.
 type Sidebar struct {
-	titleWidget  *adw.WindowTitle
 	rescanButton *gtk.Button
 	searchEntry  *gtk.SearchEntry
 	stack        *gtk.Stack
@@ -38,9 +36,6 @@ func newSidebar(builder *gtk.Builder, onSelect func(GameEntry), onRescan func())
 		onRescan: onRescan,
 	}
 
-	if obj := builder.GetObject("sidebar_title"); obj != nil {
-		s.titleWidget = adw.WindowTitleNewFromInternalPtr(obj.GoPointer())
-	}
 	if obj := builder.GetObject("rescan_button"); obj != nil {
 		s.rescanButton = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
 	}
@@ -102,9 +97,6 @@ func (s *Sidebar) SetLoading(loading bool) {
 	if loading && s.stack != nil {
 		s.stack.SetVisibleChildName("loading")
 	}
-	if loading && s.titleWidget != nil {
-		s.titleWidget.SetSubtitle("Scanning…")
-	}
 }
 
 func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
@@ -114,9 +106,6 @@ func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
 	}
 
 	if scanErr != nil {
-		if s.titleWidget != nil {
-			s.titleWidget.SetSubtitle("Scan failed")
-		}
 		if s.emptyPage != nil {
 			s.emptyPage.SetTitle("Scan Failed")
 			s.emptyPage.SetDescription(scanErr.Error())
@@ -125,17 +114,6 @@ func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
 			s.stack.SetVisibleChildName("empty")
 		}
 		return
-	}
-
-	if s.titleWidget != nil {
-		switch len(entries) {
-		case 0:
-			s.titleWidget.SetSubtitle("No games")
-		case 1:
-			s.titleWidget.SetSubtitle("1 game")
-		default:
-			s.titleWidget.SetSubtitle(fmt.Sprintf("%d games", len(entries)))
-		}
 	}
 
 	s.applyFilter()
@@ -233,12 +211,14 @@ func buildSidebarRow(entry GameEntry) *gtk.ListBoxRow {
 	nameLbl.AddCssClass("sidebar-row-title")
 	textBox.Append(&nameLbl.Widget)
 
-	subLbl := gtk.NewLabel(formatSidebarSubtitle(entry))
-	subLbl.SetXalign(0)
-	subLbl.SetEllipsize(pango.EllipsizeEndValue)
-	subLbl.AddCssClass("caption")
-	subLbl.AddCssClass("sidebar-row-sub")
-	textBox.Append(&subLbl.Widget)
+	if sub := formatSidebarSubtitle(entry); sub != "" {
+		subLbl := gtk.NewLabel(sub)
+		subLbl.SetXalign(0)
+		subLbl.SetEllipsize(pango.EllipsizeEndValue)
+		subLbl.AddCssClass("caption")
+		subLbl.AddCssClass("sidebar-row-sub")
+		textBox.Append(&subLbl.Widget)
+	}
 
 	outer.Append(&textBox.Widget)
 
@@ -264,9 +244,6 @@ func formatSidebarSubtitle(entry GameEntry) string {
 	}
 	if entry.Analysis.Engine != "" && entry.Analysis.Engine != inspect.EngineUnknown {
 		parts = append(parts, string(entry.Analysis.Engine))
-	}
-	if len(parts) == 0 {
-		return "App " + entry.Game.AppID
 	}
 	return strings.Join(parts, ", ")
 }

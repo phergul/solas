@@ -28,19 +28,33 @@ type GamescopeConfig struct {
 	VRR         bool `json:"vrr,omitempty"`
 }
 
+// ReShadeMode selects whether ReShade is disabled, standard, or built with addon support.
+type ReShadeMode string
+
+const (
+	ReShadeOff      ReShadeMode = ""
+	ReShadeStandard ReShadeMode = "standard"
+	ReShadeAddon    ReShadeMode = "addon"
+)
+
 // ModsConfig holds per-game graphics mod toggles and chaining options.
 type ModsConfig struct {
-	ReShade          bool   `json:"reshade,omitempty"`
-	RenoDX           bool   `json:"renodx,omitempty"`
-	OptiScaler       bool   `json:"optiscaler,omitempty"`
-	AltProxyFallback bool   `json:"alt_proxy_fallback,omitempty"`
-	ProxyDLL         string `json:"proxy_dll,omitempty"`
-	RenoDXAddon      string `json:"renodx_addon,omitempty"`
+	ReShade          ReShadeMode `json:"reshade,omitempty"`
+	RenoDX           bool        `json:"renodx,omitempty"`
+	OptiScaler       bool        `json:"optiscaler,omitempty"`
+	AltProxyFallback bool        `json:"alt_proxy_fallback,omitempty"`
+	ProxyDLL         string      `json:"proxy_dll,omitempty"`
+	RenoDXAddon      string      `json:"renodx_addon,omitempty"`
+}
+
+// ReShadeEnabled reports whether ReShade (standard or addon) is explicitly enabled.
+func (m ModsConfig) ReShadeEnabled() bool {
+	return m.ReShade == ReShadeStandard || m.ReShade == ReShadeAddon
 }
 
 // AnyEnabled reports whether any DLL-injecting graphics mod is enabled.
 func (m ModsConfig) AnyEnabled() bool {
-	return m.ReShade || m.RenoDX || m.OptiScaler
+	return m.ReShadeEnabled() || m.RenoDX || m.OptiScaler
 }
 
 // GameConfig is the persisted per-game desired state in ~/.config/solas/games/<appid>.json.
@@ -84,6 +98,12 @@ func (c *GameConfig) Normalize() {
 	}
 	if c.Gamescope.RefreshRate < 0 {
 		c.Gamescope.RefreshRate = 0
+	}
+
+	switch c.Mods.ReShade {
+	case ReShadeStandard, ReShadeAddon:
+	default:
+		c.Mods.ReShade = ReShadeOff
 	}
 
 	c.Mods.ProxyDLL = strings.ToLower(strings.TrimSpace(c.Mods.ProxyDLL))
