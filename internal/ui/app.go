@@ -26,6 +26,15 @@ const AppID = "io.github.phergul.Solas"
 //go:embed blueprint/window.ui
 var windowUI string
 
+//go:embed blueprint/info_dialog.ui
+var infoDialogUI string
+
+//go:embed blueprint/settings_dialog.ui
+var settingsDialogUI string
+
+//go:embed blueprint/renodx_picker.ui
+var renodxPickerUI string
+
 //go:embed style.css
 var styleCSS string
 
@@ -49,23 +58,23 @@ type ModStatus struct {
 
 // ApplyOutcome reports the result of an ApplyMods or RestoreMods action.
 type ApplyOutcome struct {
-	Status  ModStatus
-	Message string
+	Status            ModStatus
+	Message           string
+	RefreshedAnalysis *inspect.Analysis
 }
 
 // Actions injects domain operations so internal/ui remains presentation-only.
 type Actions struct {
-	Scan        ScanFunc
-	LoadConfig  func(appID string) (config.GameConfig, bool, error)
-	SaveConfig  func(cfg config.GameConfig) error
-	ResetConfig func(appID string) error
-	PlayGame    func(appID string) error
-	HookCommand func() string
-	AutoHook    func(entry GameEntry) (steam.HookResult, error)
-	ModStatus   func(appID string) (ModStatus, error)
+	Scan           ScanFunc
+	LoadConfig     func(appID string) (config.GameConfig, bool, error)
+	SaveConfig     func(cfg config.GameConfig) error
+	ResetConfig    func(appID string) error
+	PlayGame       func(appID string) error
+	HookCommand    func() string
+	AutoHook       func(entry GameEntry) (steam.HookResult, error)
+	ModStatus      func(appID string) (ModStatus, error)
 	ApplyMods      func(ctx context.Context, entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ApplyOutcome, error)
 	RestoreMods    func(ctx context.Context, entry GameEntry) (ApplyOutcome, error)
-	Reanalyze      func(installDir string) (inspect.Analysis, error)
 	LoadSettings   func() (config.AppSettings, error)
 	SaveSettings   func(config.AppSettings) error
 	LoadCatalog    func() (catalog.Index, error)
@@ -76,7 +85,6 @@ type Actions struct {
 }
 
 type scanResultMsg struct {
-	gen     uint64
 	entries []GameEntry
 	catalog catalog.Index
 	err     error
@@ -98,10 +106,9 @@ type App struct {
 	settings   *SettingsDialog
 	catalogIdx catalog.Index
 
-	scanMu      sync.Mutex
-	scanGen     uint64
-	scanCancel  context.CancelFunc
-	pendingScan *scanResultMsg
+	scanCancelMu sync.Mutex
+	scanCancel   context.CancelFunc
+	scanSlot     asyncSlot[scanResultMsg]
 
 	appCtx    context.Context
 	appCancel context.CancelFunc
@@ -118,7 +125,6 @@ type App struct {
 	onActivate        func(gio.Application)
 	onShutdown        func(gio.Application)
 	onSmokeExit       glib.SourceFunc
-	onScanApplied     glib.SourceFunc
 }
 
 // Run initializes and runs the Solas GTK4/Libadwaita GUI.
@@ -156,14 +162,13 @@ func Run(info host.Info, actions Actions) int {
 }
 
 func (a *App) shutdown() {
-	a.scanMu.Lock()
+	a.scanCancelMu.Lock()
 	if a.scanCancel != nil {
 		a.scanCancel()
 		a.scanCancel = nil
 	}
-	a.scanGen++
-	a.pendingScan = nil
-	a.scanMu.Unlock()
+	a.scanCancelMu.Unlock()
+	a.scanSlot.invalidate()
 
 	if a.appCancel != nil {
 		a.appCancel()
@@ -179,10 +184,12 @@ func (a *App) activate() {
 	a.loadCSS()
 
 	builder := gtk.NewBuilder()
-	if _, err := builder.AddFromString(windowUI, len(windowUI)); err != nil {
-		fmt.Fprintf(os.Stderr, "solas: failed to load UI blueprint: %v\n", err)
-		a.adwApp.Quit()
-		return
+	for _, uiXML := range []string{windowUI, infoDialogUI, settingsDialogUI, renodxPickerUI} {
+		if _, err := builder.AddFromString(uiXML, len(uiXML)); err != nil {
+			fmt.Fprintf(os.Stderr, "solas: failed to load UI blueprint: %v\n", err)
+			a.adwApp.Quit()
+			return
+		}
 	}
 
 	winObj := builder.GetObject("main_window")
@@ -260,10 +267,7 @@ func (a *App) activate() {
 	a.adwApp.AddAction(a.quitAction)
 	a.adwApp.SetAccelsForAction("app.quit", []string{"<Primary>q"})
 
-	a.onScanApplied = func(_ uintptr) bool {
-		a.applyPendingScan()
-		return glib.SOURCE_REMOVE
-	}
+	a.scanSlot.init(a.applyPendingScan)
 
 	a.adwApp.AddWindow(&a.window.Window)
 	a.window.Present()
@@ -318,39 +322,9 @@ func (a *App) handleCatalogUpdated(idx catalog.Index) {
 	if a.sidebar != nil {
 		a.sidebar.UpdateRenoDXMatches(idx)
 	}
-	if a.detail != nil && a.detail.hasCurrent {
-		cur := a.detail.current
-		a.detail.UpdateRenoDX(matchRenoDXEntry(idx, cur))
+	if a.detail != nil {
+		a.detail.RefreshCatalogMatch(idx)
 	}
-}
-
-func matchRenoDXEntry(idx catalog.Index, entry GameEntry) *catalog.RenoDXMatch {
-	if entry.Analysis.IsNativeLinux || !idx.HasRenoDXData() {
-		return nil
-	}
-	return matchRenoDXEntryWithMatcher(idx.NewRenoDXMatcher(), entry)
-}
-
-func matchRenoDXEntryWithMatcher(matcher *catalog.RenoDXMatcher, entry GameEntry) *catalog.RenoDXMatch {
-	if entry.Analysis.IsNativeLinux || !matcher.HasData() {
-		return nil
-	}
-	primaryExe := entry.Analysis.PrimaryExe
-	if primaryExe == "" {
-		primaryExe = entry.Analysis.PrimaryRelExe
-	}
-	m, ok := matcher.Match(catalog.MatchQuery{
-		AppID:      entry.Game.AppID,
-		GameName:   entry.Game.Name,
-		InstallDir: entry.Game.InstallDir,
-		PrimaryExe: primaryExe,
-		Arch:       entry.Analysis.Arch,
-		Engine:     entry.Analysis.Engine,
-	})
-	if !ok {
-		return nil
-	}
-	return &m
 }
 
 func (a *App) handleGameSelected(entry GameEntry) {
@@ -373,19 +347,18 @@ func (a *App) startScan() {
 		return
 	}
 
-	a.scanMu.Lock()
-	if a.scanCancel != nil {
-		a.scanCancel()
-	}
-	a.scanGen++
-	gen := a.scanGen
+	gen := a.scanSlot.nextGen()
 	baseCtx := a.appCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(baseCtx)
+	a.scanCancelMu.Lock()
+	if a.scanCancel != nil {
+		a.scanCancel()
+	}
 	a.scanCancel = cancel
-	a.scanMu.Unlock()
+	a.scanCancelMu.Unlock()
 
 	if a.sidebar != nil {
 		a.sidebar.SetLoading(true)
@@ -406,34 +379,15 @@ func (a *App) startScan() {
 			return
 		}
 
-		a.scanMu.Lock()
-		if gen != a.scanGen {
-			a.scanMu.Unlock()
-			return
-		}
-		a.pendingScan = &scanResultMsg{
-			gen:     gen,
+		a.scanSlot.deliver(gen, scanResultMsg{
 			entries: entries,
 			catalog: loadedCatalog,
 			err:     err,
-		}
-		a.scanMu.Unlock()
-
-		glib.IdleAdd(&a.onScanApplied, 0)
+		})
 	}()
 }
 
-func (a *App) applyPendingScan() {
-	a.scanMu.Lock()
-	msg := a.pendingScan
-	a.pendingScan = nil
-	currentGen := a.scanGen
-	a.scanMu.Unlock()
-
-	if msg == nil || msg.gen != currentGen {
-		return
-	}
-
+func (a *App) applyPendingScan(msg scanResultMsg) {
 	if msg.catalog.HasRenoDXData() {
 		a.catalogIdx = msg.catalog
 		if a.detail != nil {
@@ -465,78 +419,4 @@ func (a *App) loadCSS() {
 		a.cssProvider,
 		uint32(gtk.STYLE_PROVIDER_PRIORITY_APPLICATION),
 	)
-}
-
-func syntheticSmokeEntry() GameEntry {
-	return GameEntry{
-		Game: steam.Game{
-			AppID:         "1091500",
-			Name:          "Cyberpunk 2077 (Smoke)",
-			InstallDir:    "/tmp/solas-smoke/Cyberpunk 2077",
-			PrefixPath:    "/tmp/solas-smoke/compatdata/1091500/pfx",
-			ProtonVersion: "9.0-4",
-			LaunchOptions: "solas run -- %command%",
-		},
-		Analysis: inspect.Analysis{
-			InstallDir:    "/tmp/solas-smoke/Cyberpunk 2077",
-			PrimaryExe:    "/tmp/solas-smoke/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe",
-			PrimaryRelExe: "bin/x64/Cyberpunk2077.exe",
-			TargetDir:     "/tmp/solas-smoke/Cyberpunk 2077/bin/x64",
-			Arch:          inspect.ArchX64,
-			GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX12},
-			Engine:        inspect.EngineRED,
-			Upscalers:     []inspect.Upscaler{inspect.UpscalerDLSS, inspect.UpscalerFSR31},
-			AntiCheat:     []inspect.AntiCheat{inspect.AntiCheatEAC},
-		},
-		RenoDX: &catalog.RenoDXMatch{
-			GameName:  "Cyberpunk 2077",
-			AddonName: "renodx-cp2077.addon64",
-			Arch:      string(inspect.ArchX64),
-			Status:    "Working",
-			MatchKind: "exact",
-		},
-	}
-}
-
-func smokeActions() Actions {
-	return Actions{
-		LoadConfig: func(appID string) (config.GameConfig, bool, error) {
-			cfg := config.DefaultGameConfig(appID)
-			cfg.HDRMode = config.HDRWayland
-			cfg.NTSync = true
-			cfg.Mods.OptiScaler = true
-			cfg.Mods.RenoDX = true
-			return cfg, true, nil
-		},
-		SaveConfig:  func(config.GameConfig) error { return nil },
-		ResetConfig: func(string) error { return nil },
-		PlayGame:    func(string) error { return nil },
-		HookCommand: func() string { return "solas run -- %command%" },
-		AutoHook: func(entry GameEntry) (steam.HookResult, error) {
-			return steam.HookResult{Changed: false, NewOptions: "solas run -- %command%"}, nil
-		},
-		ModStatus: func(string) (ModStatus, error) {
-			return ModStatus{Applied: false}, nil
-		},
-		ApplyMods: func(context.Context, GameEntry, config.GameConfig, bool) (ApplyOutcome, error) {
-			return ApplyOutcome{Status: ModStatus{Applied: false}, Message: "Smoke mode"}, nil
-		},
-		RestoreMods: func(context.Context, GameEntry) (ApplyOutcome, error) {
-			return ApplyOutcome{Status: ModStatus{Applied: false}, Message: "Smoke mode"}, nil
-		},
-		LoadSettings: func() (config.AppSettings, error) { return config.AppSettings{}, nil },
-		SaveSettings: func(config.AppSettings) error { return nil },
-		LoadCatalog: func() (catalog.Index, error) {
-			return catalog.Index{
-				RenoDX: []catalog.RenoDXMod{
-					{GameName: "Cyberpunk 2077", SteamAppID: "1091500", Addon64: "renodx-cp2077.addon64", Status: "Working"},
-					{GameName: "Unreal Engine", Addon64: "renodx-unrealengine.addon64", Generic: true},
-					{GameName: "Unity Engine", Addon64: "renodx-unityengine.addon64", Generic: true},
-				},
-			}, nil
-		},
-		InspectCache: func() (fetch.CacheSummary, error) { return fetch.CacheSummary{}, nil },
-		ClearCache:   func() (int, error) { return 0, nil },
-		OpenPath:     func(string) error { return nil },
-	}
 }

@@ -93,6 +93,20 @@ func (a Analysis) HasAntiCheat() bool {
 	return len(a.AntiCheat) > 0
 }
 
+// IsDLSSOnly reports whether the game ships DLSS without native FSR 2/3/3.1 or XeSS libraries.
+func (a Analysis) IsDLSSOnly() bool {
+	if !slices.Contains(a.Upscalers, UpscalerDLSS) {
+		return false
+	}
+	for _, u := range a.Upscalers {
+		switch u {
+		case UpscalerFSR2, UpscalerFSR3, UpscalerFSR31, UpscalerXeSS:
+			return false
+		}
+	}
+	return true
+}
+
 const maxWalkDepth = 6
 
 var (

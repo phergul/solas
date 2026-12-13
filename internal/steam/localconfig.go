@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/phergul/solas/internal/config"
 )
 
 // ErrSteamRunning is returned when refusing to patch localconfig.vdf while Steam is active.
@@ -156,7 +158,7 @@ func FormatHookPrefix(solasBin string) string {
 	if bin == "" {
 		bin = "solas"
 	}
-	return quoteShellWord(bin) + " run --"
+	return config.QuoteShellWord(bin) + " run --"
 }
 
 // HookCommand returns the standalone Steam Launch Options hook command (`solas run -- %command%`).
@@ -166,7 +168,7 @@ func HookCommand(solasBin string) string {
 
 // IsHooked reports whether a Steam LaunchOptions string is cleanly set to `<solas> run -- %command%`.
 func IsHooked(launchOptions string) bool {
-	words := splitShellWords(launchOptions)
+	words := config.SplitShellWords(launchOptions)
 	return len(words) == 4 &&
 		strings.EqualFold(filepath.Base(words[0]), "solas") &&
 		words[1] == "run" &&
@@ -237,7 +239,7 @@ func HookLocalConfigWithOptions(vdfPath, appID, solasBin string, opts HookOption
 	if fi, statErr := os.Stat(vdfPath); statErr == nil {
 		perm = fi.Mode().Perm()
 	}
-	if err := writeFileAtomic(vdfPath, []byte(patched), perm); err != nil {
+	if err := config.WriteFileAtomic(vdfPath, []byte(patched), perm); err != nil {
 		return HookResult{}, err
 	}
 
@@ -286,135 +288,8 @@ func writeLocalConfigBackup(vdfPath string, original []byte, now time.Time) (str
 		backupPath = fmt.Sprintf("%s.solas.%s-%d.bak", vdfPath, stamp, now.UnixNano()%1000000)
 	}
 
-	if err := writeFileAtomic(backupPath, original, 0o644); err != nil {
+	if err := config.WriteFileAtomic(backupPath, original, 0o644); err != nil {
 		return "", fmt.Errorf("create localconfig.vdf backup: %w", err)
 	}
 	return backupPath, nil
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".solas-vdf-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Chmod(tmpName, perm); err != nil {
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("rename file into place: %w", err)
-	}
-	cleanup = false
-	return nil
-}
-
-func splitShellWords(s string) []string {
-	var (
-		words    []string
-		cur      strings.Builder
-		inToken  bool
-		inSingle bool
-		inDouble bool
-		escaped  bool
-	)
-
-	for i := range len(s) {
-		ch := s[i]
-		if escaped {
-			cur.WriteByte(ch)
-			inToken = true
-			escaped = false
-			continue
-		}
-		if inSingle {
-			if ch == '\'' {
-				inSingle = false
-			} else {
-				cur.WriteByte(ch)
-			}
-			inToken = true
-			continue
-		}
-		if inDouble {
-			switch ch {
-			case '"':
-				inDouble = false
-			case '\\':
-				if i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\' || s[i+1] == '$') {
-					escaped = true
-				} else {
-					cur.WriteByte(ch)
-				}
-			default:
-				cur.WriteByte(ch)
-			}
-			inToken = true
-			continue
-		}
-
-		switch ch {
-		case ' ', '\t', '\n', '\r':
-			if inToken {
-				words = append(words, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		case '\'':
-			inSingle = true
-			inToken = true
-		case '"':
-			inDouble = true
-			inToken = true
-		case '\\':
-			escaped = true
-			inToken = true
-		default:
-			cur.WriteByte(ch)
-			inToken = true
-		}
-	}
-
-	if inToken {
-		words = append(words, cur.String())
-	}
-	return words
-}
-
-func quoteShellWord(s string) string {
-	if s == "" {
-		return `""`
-	}
-	needsQuote := false
-	for i := range len(s) {
-		c := s[i]
-		if c <= ' ' || strings.ContainsRune(`"'\\;$&|<>()*?[]{}!`, rune(c)) {
-			needsQuote = true
-			break
-		}
-	}
-	if !needsQuote {
-		return s
-	}
-	escaped := strings.ReplaceAll(s, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	return `"` + escaped + `"`
 }

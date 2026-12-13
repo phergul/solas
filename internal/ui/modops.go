@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
-	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
@@ -15,12 +13,10 @@ import (
 )
 
 type modOpResult struct {
-	gen          uint64
-	appID        string
-	outcome      ApplyOutcome
-	newAnalysis  *inspect.Analysis
-	err          error
-	wasRestore   bool
+	appID      string
+	outcome    ApplyOutcome
+	err        error
+	wasRestore bool
 }
 
 // detailModOps manages async Apply/Restore buttons, deployment status display, and anti-cheat confirmation.
@@ -44,15 +40,12 @@ type detailModOps struct {
 	currentAppID  string
 	currentStatus ModStatus
 
-	opMu      sync.Mutex
-	opGen     uint64
-	pendingOp *modOpResult
+	opSlot asyncSlot[modOpResult]
 
 	// Retained GTK/GLib callback closures and active dialog so Go GC cannot collect them.
 	cbApplyClicked      func(gtk.Button)
 	cbRestoreClicked    func(gtk.Button)
 	cbAntiCheatResponse func(adw.AlertDialog, string)
-	onOpFinished        glib.SourceFunc
 	antiCheatDialog     *adw.AlertDialog
 }
 
@@ -74,23 +67,14 @@ func newDetailModOps(
 		onAnalysis:   onAnalysis,
 	}
 
-	if obj := builder.GetObject("btn_play"); obj != nil {
-		m.btnPlay = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("btn_apply_mods"); obj != nil {
-		m.btnApply = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("btn_restore_mods"); obj != nil {
-		m.btnRestore = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-	}
+	m.btnPlay = getButton(builder, "btn_play")
+	m.btnApply = getButton(builder, "btn_apply_mods")
+	m.btnRestore = getButton(builder, "btn_restore_mods")
 	if obj := builder.GetObject("lbl_mod_status"); obj != nil {
 		m.lblModStatus = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
 
-	m.onOpFinished = func(_ uintptr) bool {
-		m.handlePendingOp()
-		return glib.SOURCE_REMOVE
-	}
+	m.opSlot.init(m.handlePendingOp)
 
 	m.wireButtons()
 	return m
@@ -136,7 +120,7 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 		return
 	}
 
-	acNames := joinAntiCheatNames(entry.Analysis.AntiCheat)
+	acNames := joinStringTypes(entry.Analysis.AntiCheat, "None detected")
 	body := fmt.Sprintf(
 		"%s uses %s. Deploying DLL injection mods may be blocked or risk an account ban. Proceed anyway?",
 		entry.Game.Name,
@@ -172,27 +156,8 @@ func (m *detailModOps) loadForGame(appID string) {
 	}
 }
 
-func (m *detailModOps) hasPlannedMods() bool {
-	return m.lastPlan.PrimaryProxy.Filename != ""
-}
-
 func (m *detailModOps) hasPendingChanges() bool {
-	planned := m.hasPlannedMods()
-	if !m.currentStatus.Applied {
-		return planned
-	}
-	if !planned {
-		return true
-	}
-	appliedSig := m.currentStatus.Signature
-	if appliedSig == "" {
-		appliedSig = m.currentStatus.Summary
-	}
-	plannedSig := m.lastPlan.ApplySignature()
-	if m.currentStatus.Signature == "" {
-		plannedSig = m.lastPlan.DLLChainSummary()
-	}
-	return appliedSig != "" && plannedSig != "" && appliedSig != plannedSig
+	return m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary)
 }
 
 func (m *detailModOps) syncState(plan planner.Plan) {
@@ -276,110 +241,42 @@ func (m *detailModOps) baseCtx() context.Context {
 }
 
 func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) {
-	m.busy = true
-	m.busyAppID = entry.Game.AppID
-	m.busyLabel = "Applying…"
-	m.syncState(m.lastPlan)
-
-	m.opMu.Lock()
-	m.opGen++
-	gen := m.opGen
-	m.opMu.Unlock()
-
-	ctx := m.baseCtx()
-
-	go func() {
-		outcome, err := m.actions.ApplyMods(ctx, entry, cfg, allowAntiCheat)
-		if ctx.Err() != nil {
-			return
-		}
-		var refreshed *inspect.Analysis
-		if err == nil && m.actions.Reanalyze != nil && entry.Game.InstallDir != "" {
-			if a, aErr := m.actions.Reanalyze(entry.Game.InstallDir); aErr == nil {
-				refreshed = &a
-			}
-		}
-		if ctx.Err() != nil {
-			return
-		}
-
-		m.opMu.Lock()
-		if gen != m.opGen {
-			m.opMu.Unlock()
-			return
-		}
-		m.pendingOp = &modOpResult{
-			gen:         gen,
-			appID:       entry.Game.AppID,
-			outcome:     outcome,
-			newAnalysis: refreshed,
-			err:         err,
-			wasRestore:  false,
-		}
-		m.opMu.Unlock()
-
-		glib.IdleAdd(&m.onOpFinished, 0)
-	}()
+	m.runOp(entry.Game.AppID, "Applying…", false, func(ctx context.Context) (ApplyOutcome, error) {
+		return m.actions.ApplyMods(ctx, entry, cfg, allowAntiCheat)
+	})
 }
 
 func (m *detailModOps) startRestore(entry GameEntry) {
+	m.runOp(entry.Game.AppID, "Restoring…", true, func(ctx context.Context) (ApplyOutcome, error) {
+		return m.actions.RestoreMods(ctx, entry)
+	})
+}
+
+func (m *detailModOps) runOp(appID, label string, wasRestore bool, fn func(context.Context) (ApplyOutcome, error)) {
 	m.busy = true
-	m.busyAppID = entry.Game.AppID
-	m.busyLabel = "Restoring…"
+	m.busyAppID = appID
+	m.busyLabel = label
 	m.syncState(m.lastPlan)
 
-	m.opMu.Lock()
-	m.opGen++
-	gen := m.opGen
-	m.opMu.Unlock()
-
+	gen := m.opSlot.nextGen()
 	ctx := m.baseCtx()
 
 	go func() {
-		outcome, err := m.actions.RestoreMods(ctx, entry)
-		if ctx.Err() != nil {
-			return
-		}
-		var refreshed *inspect.Analysis
-		if err == nil && m.actions.Reanalyze != nil && entry.Game.InstallDir != "" {
-			if a, aErr := m.actions.Reanalyze(entry.Game.InstallDir); aErr == nil {
-				refreshed = &a
-			}
-		}
+		outcome, err := fn(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 
-		m.opMu.Lock()
-		if gen != m.opGen {
-			m.opMu.Unlock()
-			return
-		}
-		m.pendingOp = &modOpResult{
-			gen:         gen,
-			appID:       entry.Game.AppID,
-			outcome:     outcome,
-			newAnalysis: refreshed,
-			err:         err,
-			wasRestore:  true,
-		}
-		m.opMu.Unlock()
-
-		glib.IdleAdd(&m.onOpFinished, 0)
+		m.opSlot.deliver(gen, modOpResult{
+			appID:      appID,
+			outcome:    outcome,
+			err:        err,
+			wasRestore: wasRestore,
+		})
 	}()
 }
 
-func (m *detailModOps) handlePendingOp() {
-	m.opMu.Lock()
-	res := m.pendingOp
-	m.pendingOp = nil
-	curGen := m.opGen
-	m.opMu.Unlock()
-
-	if res == nil || res.gen != curGen {
-		return
-	}
-
+func (m *detailModOps) handlePendingOp(res modOpResult) {
 	m.busy = false
 	m.busyAppID = ""
 	m.busyLabel = ""
@@ -397,8 +294,8 @@ func (m *detailModOps) handlePendingOp() {
 	if res.appID == m.currentAppID {
 		m.currentStatus = res.outcome.Status
 	}
-	if res.newAnalysis != nil && m.onAnalysis != nil {
-		m.onAnalysis(res.appID, *res.newAnalysis)
+	if res.outcome.RefreshedAnalysis != nil && m.onAnalysis != nil {
+		m.onAnalysis(res.appID, *res.outcome.RefreshedAnalysis)
 	}
 	m.syncState(m.lastPlan)
 

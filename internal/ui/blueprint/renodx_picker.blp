@@ -1,0 +1,66 @@
+using Gtk 4.0;
+using Adw 1;
+
+Adw.Dialog renodx_picker_dialog {
+  title: "Select RenoDX Addon";
+  content-width: 540;
+  content-height: 560;
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    [top]
+    Box {
+      margin-start: 12;
+      margin-end: 12;
+      margin-top: 6;
+      margin-bottom: 10;
+
+      SearchEntry renodx_picker_search {
+        placeholder-text: "Search game or .addon filename…";
+        hexpand: true;
+
+        accessibility {
+          label: "Search RenoDX addons";
+        }
+      }
+    }
+
+    content: Stack renodx_picker_stack {
+      vexpand: true;
+
+      StackPage {
+        name: "list";
+        child: ScrolledWindow {
+          hscrollbar-policy: never;
+          vexpand: true;
+
+          child: Adw.Clamp {
+            maximum-size: 540;
+            margin-start: 12;
+            margin-end: 12;
+            margin-top: 4;
+            margin-bottom: 16;
+
+            child: ListBox renodx_picker_list {
+              selection-mode: none;
+              valign: start;
+              styles ["boxed-list"]
+            };
+          };
+        };
+      }
+
+      StackPage {
+        name: "empty";
+        child: Adw.StatusPage renodx_picker_empty {
+          icon-name: "system-search-symbolic";
+          title: "No Matching Addons";
+          description: "Try a different game title or addon filename.";
+          styles ["compact"]
+        };
+      }
+    };
+  };
+}

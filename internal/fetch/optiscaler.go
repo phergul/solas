@@ -1,20 +1,15 @@
 package fetch
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/bodgit/sevenzip"
+	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
 )
 
@@ -381,7 +376,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		return OptiScalerBundle{}, fmt.Errorf("marshal OptiScaler bundle metadata: %w", err)
 	}
 	metaBytes = append(metaBytes, '\n')
-	if err := writeFileAtomic(filepath.Join(bundleDir, ".bundle.json"), metaBytes, 0o644); err != nil {
+	if err := config.WriteFileAtomic(filepath.Join(bundleDir, ".bundle.json"), metaBytes, 0o644); err != nil {
 		return OptiScalerBundle{}, err
 	}
 
@@ -474,93 +469,4 @@ func isOptiScalerCompanionDLL(lowerBase string) bool {
 		return true
 	}
 	return strings.HasPrefix(lowerBase, "amd_fidelityfx_")
-}
-
-type archiveEntry struct {
-	name string
-	open func() (io.ReadCloser, error)
-}
-
-func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error) {
-	if isSevenZipArchive(archivePath) {
-		zr, err := sevenzip.OpenReader(archivePath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("open OptiScaler archive %s as 7z: %w", archivePath, err)
-		}
-		entries := make([]archiveEntry, 0, len(zr.File))
-		for _, f := range zr.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			file := f
-			entries = append(entries, archiveEntry{
-				name: file.Name,
-				open: file.Open,
-			})
-		}
-		return entries, zr, nil
-	}
-	if zr, err := zip.OpenReader(archivePath); err == nil {
-		entries := make([]archiveEntry, 0, len(zr.File))
-		for _, f := range zr.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			file := f
-			entries = append(entries, archiveEntry{
-				name: file.Name,
-				open: file.Open,
-			})
-		}
-		return entries, zr, nil
-	}
-	return nil, nil, fmt.Errorf("open OptiScaler archive %s: unsupported or corrupt archive format (expected .7z or .zip)", archivePath)
-}
-
-func extractArchiveEntryAtomic(e archiveEntry, archivePath, destPath string, limit int64, verifyArch *inspect.Arch) (string, error) {
-	rc, err := e.open()
-	if err != nil {
-		return "", fmt.Errorf("read %s from %s: %w", e.name, archivePath, err)
-	}
-	defer rc.Close()
-
-	sha, err := extractReaderAtomic(rc, e.name, destPath, limit, verifyArch)
-	if err != nil {
-		return "", fmt.Errorf("extract %s from %s: %w", e.name, archivePath, err)
-	}
-	return sha, nil
-}
-
-func entryDepth(name string) int {
-	norm := strings.Trim(strings.ReplaceAll(name, `\`, "/"), "/")
-	if norm == "" {
-		return 0
-	}
-	return strings.Count(norm, "/")
-}
-
-func isSevenZipArchive(archivePath string) bool {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-
-	var hdr [6]byte
-	n, err := io.ReadFull(f, hdr[:])
-	if err != nil || n < len(sevenZipSignature) {
-		return false
-	}
-	return bytes.Equal(hdr[:], sevenZipSignature)
-}
-
-func urlPathBase(rawURL string) string {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return ""
-	}
-	if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
-		return path.Base(u.Path)
-	}
-	return path.Base(trimmed)
 }

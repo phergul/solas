@@ -121,7 +121,7 @@ func (p *detailPreview) presentInfo(parent *adw.ApplicationWindow, title string)
 
 func (p *detailPreview) renderPlan(plan planner.Plan) {
 	if p.rowLaunchPreview != nil {
-		p.rowLaunchPreview.SetSubtitle(summarizePlan(plan))
+		p.rowLaunchPreview.SetSubtitle(plan.Summary())
 	}
 	setRowSubtitle(p.rowPreviewCommand, plan.CommandPreview())
 	if p.rowPreviewDLLChain != nil {
@@ -144,62 +144,6 @@ func (p *detailPreview) renderHookStatus(launchOptions string) {
 	default:
 		setRowSubtitle(p.rowHookStatus, "Not linked")
 	}
-}
-
-func summarizePlan(plan planner.Plan) string {
-	var parts []string
-
-	envCount := len(plan.Env)
-	if plan.PrimaryProxy.Filename != "" && plan.WineDLLOverrides != "" {
-		if _, ok := plan.Env["WINEDLLOVERRIDES"]; ok {
-			envCount--
-		}
-	}
-	switch envCount {
-	case 0:
-	case 1:
-		parts = append(parts, "1 env var")
-	default:
-		parts = append(parts, fmt.Sprintf("%d env vars", envCount))
-	}
-
-	for _, w := range extractWrapperNames(plan.Wrappers) {
-		parts = append(parts, w)
-	}
-
-	if plan.PrimaryProxy.Filename != "" {
-		providers := []string{plan.PrimaryProxy.Provider}
-		for _, f := range plan.ChainedFiles {
-			if f.Role != "dependency" && f.Provider != "" {
-				providers = append(providers, f.Provider)
-			}
-		}
-		parts = append(parts, fmt.Sprintf("%s (%s)", plan.PrimaryProxy.Filename, strings.Join(providers, " + ")))
-	}
-
-	switch len(plan.ExtraArgs) {
-	case 0:
-	case 1:
-		parts = append(parts, "1 game arg")
-	default:
-		parts = append(parts, fmt.Sprintf("%d game args", len(plan.ExtraArgs)))
-	}
-
-	if len(parts) == 0 {
-		return "No launch overrides configured"
-	}
-	return strings.Join(parts, ", ")
-}
-
-func extractWrapperNames(wrappers []string) []string {
-	var names []string
-	for _, tok := range wrappers {
-		switch tok {
-		case "gamescope", "gamemoderun", "mangohud":
-			names = append(names, tok)
-		}
-	}
-	return names
 }
 
 func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
@@ -269,22 +213,18 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 	}
 	setRowSubtitle(p.rowExecutable, exeText)
 	setRowSubtitle(p.rowTargetDir, fallbackDash(analysis.TargetDir))
-	setRowSubtitle(p.rowAPIs, joinAPINames(analysis.GraphicsAPIs))
+	setRowSubtitle(p.rowAPIs, joinStringTypes(analysis.GraphicsAPIs, "Unknown"))
 	setRowSubtitle(p.rowEngine, fallbackUnknown(string(analysis.Engine)))
-	setRowSubtitle(p.rowUpscalers, joinUpscalerNames(analysis.Upscalers))
+	setRowSubtitle(p.rowUpscalers, joinStringTypes(analysis.Upscalers, "None detected"))
 	if analysis.HasAntiCheat() {
-		setRowSubtitle(p.rowAntiCheat, joinAntiCheatNames(analysis.AntiCheat))
+		setRowSubtitle(p.rowAntiCheat, joinStringTypes(analysis.AntiCheat, "None detected"))
 	} else {
 		setRowSubtitle(p.rowAntiCheat, "None detected")
 	}
 	if entry.RenoDX != nil {
 		matchText := entry.RenoDX.AddonName
 		if entry.RenoDX.Generic {
-			engineLabel := entry.RenoDX.GameName
-			if engineLabel == "" {
-				engineLabel = "Engine"
-			}
-			matchText = fmt.Sprintf("%s (Generic %s fallback)", matchText, engineLabel)
+			matchText = fmt.Sprintf("%s (Generic %s fallback)", matchText, entry.RenoDX.EngineLabel())
 		} else if status := catalog.NormalizeRenoDXStatus(entry.RenoDX.Status); status != "" {
 			matchText = fmt.Sprintf("%s (%s)", matchText, status)
 		}
@@ -329,22 +269,6 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 	}
 }
 
-func getButton(builder *gtk.Builder, id string) *gtk.Button {
-	obj := builder.GetObject(id)
-	if obj == nil {
-		return nil
-	}
-	return gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-}
-
-func getActionRow(builder *gtk.Builder, id string) *adw.ActionRow {
-	obj := builder.GetObject(id)
-	if obj == nil {
-		return nil
-	}
-	return adw.ActionRowNewFromInternalPtr(obj.GoPointer())
-}
-
 func setRowSubtitle(row *adw.ActionRow, text string) {
 	if row != nil {
 		row.SetSubtitle(text)
@@ -363,37 +287,4 @@ func fallbackUnknown(s string) string {
 		return "Unknown"
 	}
 	return s
-}
-
-func joinAPINames(apis []inspect.GraphicsAPI) string {
-	if len(apis) == 0 {
-		return "Unknown"
-	}
-	parts := make([]string, len(apis))
-	for i, a := range apis {
-		parts[i] = string(a)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func joinUpscalerNames(upscalers []inspect.Upscaler) string {
-	if len(upscalers) == 0 {
-		return "None detected"
-	}
-	parts := make([]string, len(upscalers))
-	for i, u := range upscalers {
-		parts[i] = string(u)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func joinAntiCheatNames(acs []inspect.AntiCheat) string {
-	if len(acs) == 0 {
-		return "None detected"
-	}
-	parts := make([]string, len(acs))
-	for i, ac := range acs {
-		parts[i] = string(ac)
-	}
-	return strings.Join(parts, ", ")
 }

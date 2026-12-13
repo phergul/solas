@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/phergul/solas/internal/config"
 )
 
 // ManifestVersion is the schema version stored in backup manifest.json files.
@@ -47,15 +49,15 @@ type UserRegManifest struct {
 // Manifest is persisted atomically to ~/.local/share/solas/backups/<appid>/manifest.json
 // before Solas modifies any file in a game directory or Wine prefix.
 type Manifest struct {
-	Version     int              `json:"version"`
-	AppID       string           `json:"app_id"`
-	GameName    string           `json:"game_name,omitempty"`
-	TargetDir   string           `json:"target_dir"`
-	AppliedAt      time.Time        `json:"applied_at"`
+	Version        int              `json:"version"`
+	AppID          string           `json:"app_id"`
+	GameName       string           `json:"game_name,omitempty"`
+	TargetDir      string           `json:"target_dir"`
+	AppliedAt      time.Time        `json:"applied_at,omitzero"`
 	PlanSummary    string           `json:"plan_summary,omitempty"`
 	ApplySignature string           `json:"apply_signature,omitempty"`
 	Files          []ManifestFile   `json:"files,omitempty"`
-	UserReg     *UserRegManifest `json:"user_reg,omitempty"`
+	UserReg        *UserRegManifest `json:"user_reg,omitempty"`
 }
 
 // DefaultBackupsDir returns ~/.local/share/solas/backups (respecting XDG_DATA_HOME).
@@ -122,7 +124,7 @@ func SaveManifest(baseDir string, m Manifest) error {
 		return fmt.Errorf("marshal backup manifest: %w", err)
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(path, data, 0o644)
+	return config.WriteFileAtomic(path, data, 0o644)
 }
 
 func validateAppID(appID string) (string, error) {
@@ -149,62 +151,6 @@ func validateRelFilename(name string) (string, error) {
 		return "", fmt.Errorf("target filename %q must not contain path separators", name)
 	}
 	return trimmed, nil
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create directory %s: %w", dir, err)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".solas-apply-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if perm == 0 {
-		perm = 0o644
-	}
-	if err := os.Chmod(tmpName, perm); err != nil {
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("commit file %s: %w", path, err)
-	}
-	cleanup = false
-	return nil
 }
 
 func copyFileAtomic(srcPath, dstPath string, perm os.FileMode) (string, error) {

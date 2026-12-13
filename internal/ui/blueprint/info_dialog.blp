@@ -1,0 +1,149 @@
+using Gtk 4.0;
+using Adw 1;
+
+Adw.PreferencesDialog info_dialog {
+  title: "Game Details";
+  search-enabled: false;
+
+  Adw.PreferencesPage {
+    title: "Details";
+
+    Adw.PreferencesGroup {
+      title: "Binary &amp; Engine";
+
+      Adw.ActionRow row_executable {
+        title: "Primary Executable";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_target_dir {
+        title: "Target Directory";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+
+        [suffix]
+        Button btn_open_target_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open target directory in file manager";
+          sensitive: false;
+          styles ["flat"]
+
+          accessibility {
+            label: "Open target directory in file manager";
+          }
+        }
+      }
+
+      Adw.ActionRow row_apis {
+        title: "Graphics APIs";
+        subtitle: "-";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_engine {
+        title: "Engine";
+        subtitle: "-";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_upscalers {
+        title: "Detected Upscalers";
+        subtitle: "-";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_anticheat {
+        title: "Anti-Cheat";
+        subtitle: "None detected";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_renodx_match {
+        title: "RenoDX Catalog Match";
+        subtitle: "None";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: "Steam &amp; Proton";
+
+      Adw.ActionRow row_appid {
+        title: "Steam App ID";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_install_dir {
+        title: "Install Directory";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+
+        [suffix]
+        Button btn_open_install_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open install directory in file manager";
+          sensitive: false;
+          styles ["flat"]
+
+          accessibility {
+            label: "Open install directory in file manager";
+          }
+        }
+      }
+
+      Adw.ActionRow row_prefix {
+        title: "Wine / Proton Prefix";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+
+        [suffix]
+        Button btn_open_prefix {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open Wine prefix in file manager";
+          sensitive: false;
+          styles ["flat"]
+
+          accessibility {
+            label: "Open Wine prefix in file manager";
+          }
+        }
+      }
+
+      Adw.ActionRow row_proton {
+        title: "Proton Version";
+        subtitle: "-";
+        use-markup: false;
+        styles ["property"]
+      }
+
+      Adw.ActionRow row_existing_mods {
+        title: "Existing Mod Files";
+        subtitle: "None detected";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+    }
+  }
+}

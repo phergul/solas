@@ -195,7 +195,8 @@ func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 	}
 	matcher := idx.NewRenoDXMatcher()
 	for i := range s.allEntries {
-		s.allEntries[i].RenoDX = matchRenoDXEntryWithMatcher(matcher, s.allEntries[i])
+		g := s.allEntries[i].Game
+		s.allEntries[i].RenoDX = matcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
 	}
 }
 

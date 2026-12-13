@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/phergul/solas/internal/inspect"
@@ -70,38 +69,9 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 	// If the cached/downloaded artifact is a ZIP (or SFX ZIP), extract the matching arch DLL without double-opening.
 	if zr, zipErr := zip.OpenReader(res.Path); zipErr == nil {
 		defer zr.Close()
-
-		prefix := res.SHA256
-		if len(prefix) > 16 {
-			prefix = prefix[:16]
-		}
-		extractedPath := filepath.Join(c.CacheDir, "extracted", prefix+"-"+D3DCompiler47CacheName(arch))
-
-		if fi, statErr := os.Stat(extractedPath); statErr == nil && !fi.IsDir() && fi.Size() > 0 {
-			if actual, hashErr := SHA256File(extractedPath); hashErr == nil {
-				if sidecar, ok := readSidecarSHA256(extractedPath); !ok || sidecar == actual {
-					if verifyPEArchFile(extractedPath, arch) == nil {
-						return Result{
-							Path:      extractedPath,
-							SHA256:    actual,
-							FromCache: res.FromCache,
-						}, nil
-					}
-				}
-			}
-		}
-
-		dllSHA, err := extractD3DCompiler47FromZipReader(zr, res.Path, arch, extractedPath)
-		if err != nil {
-			return Result{}, err
-		}
-		_ = writeSidecarSHA256(extractedPath, dllSHA)
-
-		return Result{
-			Path:      extractedPath,
-			SHA256:    dllSHA,
-			FromCache: res.FromCache,
-		}, nil
+		return c.ensureExtractedDLL(res, D3DCompiler47CacheName(arch), arch, func(destPath string) (string, error) {
+			return extractD3DCompiler47FromZipReader(zr, res.Path, arch, destPath)
+		})
 	}
 
 	// Direct PE DLL: verify architecture matches requested arch.

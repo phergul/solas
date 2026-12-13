@@ -1,8 +1,6 @@
 package planner
 
 import (
-	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,21 +9,23 @@ import (
 	"github.com/phergul/solas/internal/inspect"
 )
 
-// WarningSeverity indicates the risk level of a plan warning.
-type WarningSeverity string
-
+// PlannedFile roles.
 const (
-	SeverityInfo    WarningSeverity = "info"
-	SeverityWarning WarningSeverity = "warning"
-	SeverityDanger  WarningSeverity = "danger"
+	RolePrimaryProxy = "primary-proxy"
+	RoleAltProxy     = "alt-proxy"
+	RoleChained      = "chained"
+	RoleDependency   = "dependency"
+	RoleAddon        = "addon"
 )
 
-// Warning describes a safety or compatibility notice computed for a Plan.
-type Warning struct {
-	Code     string          `json:"code"`
-	Severity WarningSeverity `json:"severity"`
-	Message  string          `json:"message"`
-}
+// PlannedFile providers.
+const (
+	ProviderOptiScaler   = "OptiScaler"
+	ProviderReShade      = "ReShade"
+	ProviderReShadeAddon = "ReShade Addon"
+	ProviderRenoDX       = "RenoDX"
+	ProviderD3DCompiler  = "DirectX HLSL Compiler"
+)
 
 // PlannedFile describes a DLL or addon in the planned injection chain.
 type PlannedFile struct {
@@ -124,6 +124,21 @@ func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) strin
 	}
 }
 
+// ResolvePersistedProxy preserves an explicit proxy override or returns a detected non-default
+// proxy (e.g. d3d9.dll / opengl32.dll) so `solas run` can skip disk inspection at launch time.
+func ResolvePersistedProxy(cfg config.GameConfig, prevProxy string, analysis inspect.Analysis) string {
+	if !cfg.Mods.AnyEnabled() {
+		return ""
+	}
+	if prevProxy != "" {
+		return prevProxy
+	}
+	if detected := ResolvePrimaryProxy(cfg, analysis); detected != "dxgi.dll" {
+		return detected
+	}
+	return ""
+}
+
 func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis) {
 	mods := cfg.Mods
 	if !mods.AnyEnabled() {
@@ -134,21 +149,23 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	primaryOverride := dllOverrideName(primaryDLL)
 
 	reshadeFile := "ReShade64.dll"
-	addonExt := ".addon64"
+	renodxFallback := "renodx-*.addon64"
 	if analysis.Arch == inspect.ArchX86 {
 		reshadeFile = "ReShade32.dll"
-		addonExt = ".addon32"
-	}
-	renodxAddon := mods.RenoDXAddon
-	if renodxAddon == "" {
-		renodxAddon = "renodx-*" + addonExt
+		renodxFallback = "renodx-*.addon32"
 	}
 
+	renodxAddon := strings.TrimSpace(mods.RenoDXAddon)
+	if renodxAddon == "" {
+		renodxAddon = renodxFallback
+	}
+
+	// RenoDX always requires the ReShade Addon build.
+	useReShadeAddon := mods.RenoDX || mods.ReShade == config.ReShadeAddon
 	hasReShadeOrRenoDX := mods.ReShadeEnabled() || mods.RenoDX
-	useReShadeAddon := mods.ReShade == config.ReShadeAddon || mods.RenoDX
-	reshadeProvider := "ReShade"
+	reshadeProvider := ProviderReShade
 	if useReShadeAddon {
-		reshadeProvider = "ReShade Addon"
+		reshadeProvider = ProviderReShadeAddon
 	}
 
 	switch {
@@ -158,17 +175,17 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
 			Provider: reshadeProvider,
-			Role:     "primary-proxy",
+			Role:     RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "winmm.dll", Provider: "OptiScaler", Role: "alt-proxy"},
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: "DirectX HLSL Compiler", Role: "dependency"},
+			PlannedFile{Filename: "winmm.dll", Provider: ProviderOptiScaler, Role: RoleAltProxy},
+			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
 		)
 		if mods.RenoDX {
 			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
 				Filename: renodxAddon,
-				Provider: "RenoDX",
-				Role:     "addon",
+				Provider: ProviderRenoDX,
+				Role:     RoleAddon,
 			})
 		}
 		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
@@ -185,18 +202,18 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		plan.OptiScalerLoadReShade = true
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
-			Provider: "OptiScaler",
-			Role:     "primary-proxy",
+			Provider: ProviderOptiScaler,
+			Role:     RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: reshadeFile, Provider: reshadeProvider, Role: "chained"},
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: "DirectX HLSL Compiler", Role: "dependency"},
+			PlannedFile{Filename: reshadeFile, Provider: reshadeProvider, Role: RoleChained},
+			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
 		)
 		if mods.RenoDX {
 			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
 				Filename: renodxAddon,
-				Provider: "RenoDX",
-				Role:     "addon",
+				Provider: ProviderRenoDX,
+				Role:     RoleAddon,
 			})
 		}
 		plan.INIEdits = append(plan.INIEdits,
@@ -218,8 +235,8 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		}
 		plan.PrimaryProxy = PlannedFile{
 			Filename: optiProxy,
-			Provider: "OptiScaler",
-			Role:     "primary-proxy",
+			Provider: ProviderOptiScaler,
+			Role:     RolePrimaryProxy,
 		}
 		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -230,12 +247,12 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		// RenoDX (with or without ReShade toggle): ReShade Addon as primary proxy + d3dcompiler_47.dll + renodx addon
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
-			Provider: "ReShade Addon",
-			Role:     "primary-proxy",
+			Provider: ProviderReShadeAddon,
+			Role:     RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: "DirectX HLSL Compiler", Role: "dependency"},
-			PlannedFile{Filename: renodxAddon, Provider: "RenoDX", Role: "addon"},
+			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
+			PlannedFile{Filename: renodxAddon, Provider: ProviderRenoDX, Role: RoleAddon},
 		)
 		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(true))
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -248,10 +265,10 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		plan.PrimaryProxy = PlannedFile{
 			Filename: primaryDLL,
 			Provider: reshadeProvider,
-			Role:     "primary-proxy",
+			Role:     RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: "DirectX HLSL Compiler", Role: "dependency"},
+			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
 		)
 		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -327,8 +344,7 @@ func buildRuntimeEnvAndWrappers(plan *Plan, cfg config.GameConfig) {
 	}
 
 	// Wrapper ordering: gamescope [flags] -- -> gamemoderun -> mangohud -> %command%
-	useGamescope := cfg.HDRMode == config.HDRGamescope || cfg.Gamescope.Enabled
-	if useGamescope {
+	if cfg.UsesGamescope() {
 		plan.Wrappers = append(plan.Wrappers, "gamescope")
 		if cfg.Gamescope.Width > 0 {
 			plan.Wrappers = append(plan.Wrappers, "-W", strconv.Itoa(cfg.Gamescope.Width))
@@ -373,175 +389,4 @@ func buildExtraEnvAndArgs(plan *Plan, cfg config.GameConfig) {
 	if len(cfg.ExtraArgs) > 0 {
 		plan.ExtraArgs = slices.Clone(cfg.ExtraArgs)
 	}
-}
-
-func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis) {
-	if analysis.HasAntiCheat() && cfg.Mods.AnyEnabled() {
-		names := make([]string, len(analysis.AntiCheat))
-		for i, ac := range analysis.AntiCheat {
-			names[i] = string(ac)
-		}
-		plan.Warnings = append(plan.Warnings, Warning{
-			Code:     "anti_cheat_dll_injection",
-			Severity: SeverityDanger,
-			Message:  fmt.Sprintf("Anti-cheat detected (%s): DLL injection may be blocked or trigger account bans.", strings.Join(names, ", ")),
-		})
-	}
-
-	if analysis.IsNativeLinux && cfg.Mods.AnyEnabled() {
-		plan.Warnings = append(plan.Warnings, Warning{
-			Code:     "native_linux_dll_mods",
-			Severity: SeverityWarning,
-			Message:  "Native Linux binary detected: Windows DLL proxies and WINEDLLOVERRIDES only apply under Proton.",
-		})
-	}
-
-	useGamescope := cfg.HDRMode == config.HDRGamescope || cfg.Gamescope.Enabled
-	if useGamescope && (cfg.WaylandDriver || cfg.HDRMode == config.HDRWayland) {
-		plan.Warnings = append(plan.Warnings, Warning{
-			Code:     "wayland_with_gamescope",
-			Severity: SeverityWarning,
-			Message:  "PROTON_ENABLE_WAYLAND=1 combined with Gamescope may conflict with Gamescope's embedded session.",
-		})
-	}
-
-	if cfg.Mods.RenoDX && (strings.TrimSpace(cfg.Mods.RenoDXAddon) == "" || strings.ContainsAny(cfg.Mods.RenoDXAddon, "*?")) {
-		plan.Warnings = append(plan.Warnings, Warning{
-			Code:     "renodx_no_match",
-			Severity: SeverityWarning,
-			Message:  "RenoDX is enabled, but no matching .addon64/.addon32 file was resolved from the catalog.",
-		})
-	}
-
-	if cfg.Mods.OptiScaler && analysis.Arch == inspect.ArchX86 {
-		plan.Warnings = append(plan.Warnings, Warning{
-			Code:     "optiscaler_x86_unsupported",
-			Severity: SeverityWarning,
-			Message:  "OptiScaler requires a 64-bit (x64) game binary, but a 32-bit (x86) executable was detected.",
-		})
-	}
-
-	if cfg.FSR4Upgrade && len(analysis.GraphicsAPIs) > 0 {
-		hasDX12 := slices.Contains(analysis.GraphicsAPIs, inspect.APIDX12)
-		if !hasDX12 {
-			plan.Warnings = append(plan.Warnings, Warning{
-				Code:     "fsr4_non_dx12",
-				Severity: SeverityInfo,
-				Message:  "FSR 4 upgrade targets DirectX 12 games with FSR 3.1+, but DX12 was not detected.",
-			})
-		}
-	}
-}
-
-// MergeWineDLLOverrides merges two semicolon-separated WINEDLLOVERRIDES strings by
-// appending additions after existing entries without clobbering existing entries or
-// repeating identical segments.
-func MergeWineDLLOverrides(existing, additions string) string {
-	var (
-		out  []string
-		seen = make(map[string]struct{})
-	)
-
-	addParts := func(raw string) {
-		for part := range strings.SplitSeq(raw, ";") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			key := strings.ToLower(part)
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			out = append(out, part)
-		}
-	}
-
-	addParts(existing)
-	addParts(additions)
-	return strings.Join(out, ";")
-}
-
-// EnvKeys returns the sorted keys of Plan.Env.
-func (p Plan) EnvKeys() []string {
-	if len(p.Env) == 0 {
-		return nil
-	}
-	return slices.Sorted(maps.Keys(p.Env))
-}
-
-// EffectiveCommand builds the full wrapped argv around baseCmd (defaulting to ["%command%"]).
-func (p Plan) EffectiveCommand(baseCmd []string) []string {
-	if len(baseCmd) == 0 {
-		baseCmd = []string{"%command%"}
-	}
-	out := make([]string, 0, len(p.Wrappers)+len(baseCmd)+len(p.ExtraArgs))
-	out = append(out, p.Wrappers...)
-	out = append(out, baseCmd...)
-	out = append(out, p.ExtraArgs...)
-	return out
-}
-
-// CommandPreview renders a deterministic single-line launch preview string.
-func (p Plan) CommandPreview() string {
-	var parts []string
-	for _, k := range p.EnvKeys() {
-		parts = append(parts, k+"="+config.QuoteShellWord(p.Env[k]))
-	}
-	for _, tok := range p.EffectiveCommand(nil) {
-		if tok == "%command%" {
-			parts = append(parts, tok)
-		} else {
-			parts = append(parts, config.QuoteShellWord(tok))
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-// DLLChainSummary returns a concise human-readable summary of the planned DLL chain.
-func (p Plan) DLLChainSummary() string {
-	if p.PrimaryProxy.Filename == "" {
-		return "None"
-	}
-	primary := fmt.Sprintf("%s (%s)", p.PrimaryProxy.Filename, p.PrimaryProxy.Provider)
-	if len(p.ChainedFiles) == 0 {
-		return primary
-	}
-	chained := make([]string, len(p.ChainedFiles))
-	for i, f := range p.ChainedFiles {
-		if f.Role == "chained" || f.Role == "alt-proxy" {
-			chained[i] = fmt.Sprintf("%s (%s)", f.Filename, f.Provider)
-		} else {
-			chained[i] = f.Filename
-		}
-	}
-	return primary + " → " + strings.Join(chained, " + ")
-}
-
-// ApplySignature returns a deterministic fingerprint of deployed files and INI parameters
-// so status checks detect pending changes when chaining or spoofing options change.
-func (p Plan) ApplySignature() string {
-	if p.PrimaryProxy.Filename == "" {
-		return ""
-	}
-	parts := []string{p.DLLChainSummary()}
-	if p.OptiScalerLoadReShade {
-		parts = append(parts, "load_reshade=true")
-	}
-	if p.OptiScalerDLSSSpoof {
-		parts = append(parts, "dlss_spoof=true")
-	}
-	return strings.Join(parts, ";")
-}
-
-// HasWarningCode reports whether the plan contains a warning with the given code.
-func (p Plan) HasWarningCode(code string) bool {
-	return slices.ContainsFunc(p.Warnings, func(w Warning) bool {
-		return w.Code == code
-	})
-}
-
-func dllOverrideName(filename string) string {
-	lower := strings.ToLower(strings.TrimSpace(filename))
-	return strings.TrimSuffix(lower, ".dll")
 }

@@ -32,7 +32,7 @@ func InspectPE(path string) (PEInfo, error) {
 	}
 
 	info := PEInfo{
-		Arch:         archFromMachine(f.FileHeader.Machine),
+		Arch:         ArchFromMachine(f.FileHeader.Machine),
 		ImportedDLLs: readPEImportedDLLs(f, rawFile),
 	}
 	return info, nil
@@ -50,10 +50,11 @@ func inspectPEArch(path string) (Arch, error) {
 	if err != nil {
 		return ArchUnknown, err
 	}
-	return archFromMachine(f.FileHeader.Machine), nil
+	return ArchFromMachine(f.FileHeader.Machine), nil
 }
 
-func archFromMachine(machine uint16) Arch {
+// ArchFromMachine maps a PE COFF Machine header field to an Arch value.
+func ArchFromMachine(machine uint16) Arch {
 	switch machine {
 	case pe.IMAGE_FILE_MACHINE_AMD64:
 		return ArchX64

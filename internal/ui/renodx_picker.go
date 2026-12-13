@@ -199,11 +199,7 @@ func buildRenoDXPickerItems(
 	autoSub := "No automatic match"
 	if autoMatch != nil {
 		if autoMatch.Generic {
-			engineLabel := autoMatch.GameName
-			if engineLabel == "" {
-				engineLabel = "Engine"
-			}
-			autoTitle = fmt.Sprintf("Automatic (Generic %s)", engineLabel)
+			autoTitle = fmt.Sprintf("Automatic (Generic %s)", autoMatch.EngineLabel())
 		}
 		autoSub = autoMatch.AddonName
 	}

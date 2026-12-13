@@ -60,7 +60,7 @@ func (s *Store) SaveSettings(cfg AppSettings) error {
 	}
 	data = append(data, '\n')
 
-	return writeFileAtomic(path, data, 0o644)
+	return WriteFileAtomic(path, data, 0o644)
 }
 
 // LoadSettings reads global settings from the default XDG store.

@@ -2,8 +2,6 @@ package apply
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -285,7 +283,8 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	now := m.now()
 
 	// Stage backups for any pre-existing target files that are not yet backed up.
-	activeFiles := make([]ManifestFile, 0, len(plannedDLLs)+len(plannedINIs))
+	stagedDLLs := make([]stagedDLL, 0, len(plannedDLLs))
+	stagedINIs := make([]stagedINI, 0, len(plannedINIs))
 	activeSet := make(map[string]bool, len(plannedDLLs)+len(plannedINIs))
 
 	stageFile := func(relPath, provider, role string, isINI bool) (ManifestFile, error) {
@@ -342,14 +341,21 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		if stageErr != nil {
 			return ApplyResult{}, stageErr
 		}
-		activeFiles = append(activeFiles, mf)
+		stagedDLLs = append(stagedDLLs, stagedDLL{
+			file:     pf,
+			srcPath:  resolvedSources[strings.ToLower(pf.Filename)],
+			manifest: mf,
+		})
 	}
 	for _, pi := range plannedINIs {
 		mf, stageErr := stageFile(pi.filename, "Solas", "ini", true)
 		if stageErr != nil {
 			return ApplyResult{}, stageErr
 		}
-		activeFiles = append(activeFiles, mf)
+		stagedINIs = append(stagedINIs, stagedINI{
+			plan:     pi,
+			manifest: mf,
+		})
 	}
 
 	// Track any obsolete files from a prior apply that are no longer in the new plan.
@@ -369,9 +375,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// SAFETY INVARIANT: Atomically persist the backup manifest BEFORE modifying any file in TargetDir or user.reg!
-	transitionFiles := make([]ManifestFile, 0, len(activeFiles)+len(obsoleteFiles))
-	transitionFiles = append(transitionFiles, activeFiles...)
-	transitionFiles = append(transitionFiles, obsoleteFiles...)
+	transitionFiles := append(collectStagedManifestFiles(stagedDLLs, stagedINIs), obsoleteFiles...)
 
 	transitionManifest := Manifest{
 		Version:        ManifestVersion,
@@ -404,69 +408,13 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// 1. Deploy DLLs atomically (skip write when target hash already matches source).
-	for i := range plannedDLLs {
-		pf := plannedDLLs[i]
-		srcPath := resolvedSources[strings.ToLower(pf.Filename)]
-		dstPath := filepath.Join(targetDir, pf.Filename)
-
-		// Skip pre-hashing when destination is missing or its size differs from source.
-		if dstInfo, dstErr := os.Stat(dstPath); dstErr == nil && !dstInfo.IsDir() {
-			if srcInfo, srcErr := os.Stat(srcPath); srcErr == nil && srcInfo.Size() == dstInfo.Size() {
-				srcSHA, hashErr := fileSHA256(srcPath)
-				if hashErr != nil {
-					return rollbackIfFresh(fmt.Errorf("hash resolved artifact %s: %w", srcPath, hashErr))
-				}
-				if existingSHA, err := fileSHA256(dstPath); err == nil && existingSHA == srcSHA {
-					activeFiles[i].AppliedSHA256 = existingSHA
-					res.DeployedFiles = append(res.DeployedFiles, pf.Filename)
-					continue
-				}
-			}
-		}
-
-		appliedSHA, err := copyFileAtomic(srcPath, dstPath, 0o644)
-		if err != nil {
-			return rollbackIfFresh(fmt.Errorf("deploy %s: %w", pf.Filename, err))
-		}
-		activeFiles[i].AppliedSHA256 = appliedSHA
-		res.DeployedFiles = append(res.DeployedFiles, pf.Filename)
-		res.Changed = true
+	if err := deployStagedDLLs(targetDir, stagedDLLs, &res); err != nil {
+		return rollbackIfFresh(err)
 	}
 
 	// 2. Surgically patch planned INI files atomically (seeding from archive template only if missing).
-	iniOffset := len(plannedDLLs)
-	for i, pi := range plannedINIs {
-		dstPath := filepath.Join(targetDir, pi.filename)
-		var existing string
-		perm := os.FileMode(0o644)
-		fileExisted := false
-		if fi, statErr := os.Stat(dstPath); statErr == nil && !fi.IsDir() {
-			raw, readErr := os.ReadFile(dstPath)
-			if readErr != nil {
-				return rollbackIfFresh(fmt.Errorf("read %s: %w", dstPath, readErr))
-			}
-			existing = string(raw)
-			perm = fi.Mode().Perm()
-			fileExisted = true
-		} else if pi.templatePath != "" {
-			raw, readErr := os.ReadFile(pi.templatePath)
-			if readErr != nil {
-				return rollbackIfFresh(fmt.Errorf("read template %s: %w", pi.templatePath, readErr))
-			}
-			existing = string(raw)
-		}
-
-		patched, iniChanged := PatchINIContent(existing, pi.settings)
-		finalBytes := []byte(patched)
-		if !fileExisted || iniChanged {
-			if err := writeFileAtomic(dstPath, finalBytes, perm); err != nil {
-				return rollbackIfFresh(fmt.Errorf("write %s: %w", dstPath, err))
-			}
-			res.Changed = true
-		}
-		sum := sha256.Sum256(finalBytes)
-		activeFiles[iniOffset+i].AppliedSHA256 = hex.EncodeToString(sum[:])
-		res.PatchedINIs = append(res.PatchedINIs, pi.filename)
+	if err := patchStagedINIs(targetDir, stagedINIs, &res); err != nil {
+		return rollbackIfFresh(err)
 	}
 
 	// 3. Clean up obsolete files from prior deployment (restore originals or remove created files).
@@ -485,7 +433,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 
 	// 4. Write surgical user.reg patch atomically when changed.
 	if userRegPlan.writeNeeded {
-		if err := writeFileAtomic(userRegPlan.path, []byte(userRegPlan.patchedContent), userRegPlan.perm); err != nil {
+		if err := config.WriteFileAtomic(userRegPlan.path, []byte(userRegPlan.patchedContent), userRegPlan.perm); err != nil {
 			return rollbackIfFresh(fmt.Errorf("write %s: %w", userRegPlan.path, err))
 		}
 		res.UserRegUpdated = true
@@ -504,7 +452,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		AppliedAt:      now.UTC(),
 		PlanSummary:    req.Plan.DLLChainSummary(),
 		ApplySignature: req.Plan.ApplySignature(),
-		Files:          activeFiles,
+		Files:          collectStagedManifestFiles(stagedDLLs, stagedINIs),
 		UserReg:        userRegPlan.finalManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, finalManifest); err != nil {
@@ -517,91 +465,6 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	return res, nil
-}
-
-type plannedINI struct {
-	filename     string
-	templatePath string
-	settings     []INISetting
-}
-
-func (m *Manager) buildPlannedINIs(plan planner.Plan, optiBundle *fetch.OptiScalerBundle) ([]plannedINI, error) {
-	if len(plan.INIEdits) == 0 {
-		return nil, nil
-	}
-
-	var out []plannedINI
-	for _, edit := range plan.INIEdits {
-		filename, err := validateRelFilename(edit.File)
-		if err != nil {
-			return nil, err
-		}
-		switch strings.ToLower(filename) {
-		case "reshade.ini":
-			var shaders fetch.ShadersPaths
-			if strings.TrimSpace(m.ShadersDir) != "" {
-				shaders, err = fetch.EnsureShadersLayout(m.ShadersDir)
-				if err != nil {
-					return nil, err
-				}
-			}
-			addonsEnabled := planUsesReShadeAddons(plan)
-			out = append(out, plannedINI{
-				filename: filename,
-				settings: ReShadeINISettings(shaders, addonsEnabled),
-			})
-		case "optiscaler.ini":
-			loadReShade := plan.OptiScalerLoadReShade || strings.Contains(strings.ToLower(edit.Summary), "loadreshade=true")
-			var templatePath string
-			if optiBundle != nil {
-				templatePath = optiBundle.DefaultINI
-			}
-			out = append(out, plannedINI{
-				filename:     filename,
-				templatePath: templatePath,
-				settings:     OptiScalerINISettings(loadReShade),
-			})
-		}
-	}
-
-	if plan.OptiScalerDLSSSpoof && optiBundle != nil && optiBundle.FakeNVAPIINI != "" {
-		out = append(out, plannedINI{
-			filename:     "fakenvapi.ini",
-			templatePath: optiBundle.FakeNVAPIINI,
-		})
-	}
-	return out, nil
-}
-
-func planUsesOptiScaler(files []planner.PlannedFile) bool {
-	for _, f := range files {
-		if strings.EqualFold(f.Provider, "OptiScaler") {
-			return true
-		}
-	}
-	return false
-}
-
-func planUsesReShadeAddons(plan planner.Plan) bool {
-	if strings.EqualFold(plan.PrimaryProxy.Provider, "ReShade Addon") {
-		return true
-	}
-	for _, f := range plan.ChainedFiles {
-		if strings.EqualFold(f.Provider, "ReShade Addon") || f.Role == "addon" {
-			return true
-		}
-	}
-	return false
-}
-
-func collectPlannedDLLs(plan planner.Plan) []planner.PlannedFile {
-	if plan.PrimaryProxy.Filename == "" {
-		return nil
-	}
-	out := make([]planner.PlannedFile, 0, 1+len(plan.ChainedFiles))
-	out = append(out, plan.PrimaryProxy)
-	out = append(out, plan.ChainedFiles...)
-	return out
 }
 
 func (m *Manager) now() time.Time {

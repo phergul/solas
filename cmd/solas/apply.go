@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 	"github.com/phergul/solas/internal/steam"
-	"github.com/phergul/solas/internal/ui"
 )
 
 func runApply(args []string) int {
@@ -66,9 +64,9 @@ func runApply(args []string) int {
 	var renodxMatch *catalog.RenoDXMatch
 	if cfg.Mods.RenoDX {
 		catIdx := loadRenoDXCatalog(context.Background())
-		renodxMatch = matchRenoDXForGame(catIdx, game, analysis)
-		if cfg.Mods.RenoDXAddon == "" && renodxMatch != nil {
-			cfg.Mods.RenoDXAddon = renodxMatch.AddonName
+		renodxMatch = catIdx.MatchGame(game.AppID, game.Name, game.InstallDir, analysis)
+		if renodxMatch != nil {
+			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
 		}
 	}
 
@@ -105,9 +103,7 @@ func runApply(args []string) int {
 	}
 
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(res); err != nil {
+		if err := writeJSON(os.Stdout, res); err != nil {
 			fmt.Fprintf(os.Stderr, "solas apply: encode json: %v\n", err)
 			return 1
 		}
@@ -138,24 +134,17 @@ func runRestore(args []string) int {
 	}
 	appID := strings.TrimSpace(fs.Arg(0))
 
-	bDir := strings.TrimSpace(*backupDir)
-	if bDir == "" {
-		var err error
-		bDir, err = apply.DefaultBackupsDir()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "solas restore: %v\n", err)
-			return 1
-		}
+	mgr, err := openBackupManager(*backupDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "solas restore: %v\n", err)
+		return 1
 	}
 
-	mgr := apply.NewManager(bDir, "", nil)
 	res, err := mgr.Restore(appID)
 	if err != nil {
 		if errors.Is(err, apply.ErrNotApplied) {
 			if *asJSON {
-				enc := json.NewEncoder(os.Stdout)
-				enc.SetIndent("", "  ")
-				if encErr := enc.Encode(apply.RestoreResult{AppID: appID, Restored: false}); encErr != nil {
+				if encErr := writeJSON(os.Stdout, apply.RestoreResult{AppID: appID, Restored: false}); encErr != nil {
 					fmt.Fprintf(os.Stderr, "solas restore: encode json: %v\n", encErr)
 					return 1
 				}
@@ -169,9 +158,7 @@ func runRestore(args []string) int {
 	}
 
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(res); err != nil {
+		if err := writeJSON(os.Stdout, res); err != nil {
 			fmt.Fprintf(os.Stderr, "solas restore: encode json: %v\n", err)
 			return 1
 		}
@@ -182,11 +169,16 @@ func runRestore(args []string) int {
 	return 0
 }
 
-func openConfigStore(configDir string) (*config.Store, error) {
-	if strings.TrimSpace(configDir) != "" {
-		return config.NewStore(configDir), nil
+func openBackupManager(backupDir string) (*apply.Manager, error) {
+	bDir := strings.TrimSpace(backupDir)
+	if bDir == "" {
+		var err error
+		bDir, err = apply.DefaultBackupsDir()
+		if err != nil {
+			return nil, err
+		}
 	}
-	return config.DefaultStore()
+	return apply.NewManager(bDir, "", nil), nil
 }
 
 func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Store, renodxMatch *catalog.RenoDXMatch) (*apply.Manager, error) {
@@ -290,109 +282,5 @@ func printRestoreResult(w io.Writer, res apply.RestoreResult) {
 	}
 	if res.UserRegReverted {
 		fmt.Fprintf(w, "Prefix Reg:     Reverted (%s)\n", res.UserRegPath)
-	}
-}
-
-func queryModStatus(appID string) (ui.ModStatus, error) {
-	bDir, err := apply.DefaultBackupsDir()
-	if err != nil {
-		return ui.ModStatus{}, err
-	}
-	mgr := apply.NewManager(bDir, "", nil)
-	state, err := mgr.Status(appID)
-	if err != nil {
-		return ui.ModStatus{}, err
-	}
-	return modStatusFromState(state), nil
-}
-
-func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ui.ApplyOutcome, error) {
-	mgr, err := apply.DefaultManager()
-	if err != nil {
-		return ui.ApplyOutcome{}, err
-	}
-	renodxMatch := entry.RenoDX
-	if cfg.Mods.RenoDX {
-		if renodxMatch == nil {
-			catIdx := loadRenoDXCatalog(ctx)
-			renodxMatch = matchRenoDXForGame(catIdx, entry.Game, entry.Analysis)
-		}
-		if cfg.Mods.RenoDXAddon == "" && renodxMatch != nil {
-			cfg.Mods.RenoDXAddon = renodxMatch.AddonName
-		}
-		if fr, ok := mgr.Resolver.(*apply.FetchResolver); ok {
-			fr.RenoDXMatch = renodxMatch
-		}
-	}
-	plan := planner.Build(cfg, entry.Analysis)
-	res, err := mgr.Apply(ctx, apply.Request{
-		AppID:          entry.Game.AppID,
-		GameName:       entry.Game.Name,
-		TargetDir:      entry.Analysis.TargetDir,
-		PrefixPath:     entry.Game.PrefixPath,
-		Arch:           entry.Analysis.Arch,
-		Analysis:       entry.Analysis,
-		Plan:           plan,
-		AllowAntiCheat: allowAntiCheat,
-	})
-	if err != nil {
-		return ui.ApplyOutcome{}, err
-	}
-
-	state, _ := mgr.Status(entry.Game.AppID)
-	msg := fmt.Sprintf("Applied mods to %s", entry.Game.Name)
-	switch {
-	case res.Restored:
-		msg = fmt.Sprintf("Removed mods and restored %s", entry.Game.Name)
-	case !res.Changed && res.ManifestPath == "":
-		msg = "No file mods enabled to apply"
-	case !res.Changed:
-		msg = fmt.Sprintf("Mod files already up to date for %s", entry.Game.Name)
-	}
-	return ui.ApplyOutcome{
-		Status:  modStatusFromState(state),
-		Message: msg,
-	}, nil
-}
-
-func restoreGameMods(_ context.Context, entry ui.GameEntry) (ui.ApplyOutcome, error) {
-	bDir, err := apply.DefaultBackupsDir()
-	if err != nil {
-		return ui.ApplyOutcome{}, err
-	}
-	mgr := apply.NewManager(bDir, "", nil)
-	_, err = mgr.Restore(entry.Game.AppID)
-	if err != nil {
-		if errors.Is(err, apply.ErrNotApplied) {
-			return ui.ApplyOutcome{
-				Status:  ui.ModStatus{Applied: false},
-				Message: "No applied mods found to restore",
-			}, nil
-		}
-		return ui.ApplyOutcome{}, err
-	}
-	return ui.ApplyOutcome{
-		Status:  ui.ModStatus{Applied: false},
-		Message: fmt.Sprintf("Restored original files for %s", entry.Game.Name),
-	}, nil
-}
-
-func modStatusFromState(state apply.State) ui.ModStatus {
-	if !state.Applied || state.Manifest == nil {
-		return ui.ModStatus{Applied: false}
-	}
-	files := make([]string, len(state.Manifest.Files))
-	for i, f := range state.Manifest.Files {
-		files[i] = f.RelPath
-	}
-	sig := state.Manifest.ApplySignature
-	if sig == "" {
-		sig = state.Manifest.PlanSummary
-	}
-	return ui.ModStatus{
-		Applied:   true,
-		Summary:   state.Manifest.PlanSummary,
-		Signature: sig,
-		Files:     files,
 	}
 }

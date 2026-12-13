@@ -80,10 +80,7 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 		content = after
 	}
 
-	eol := "\n"
-	if strings.Contains(content, "\r\n") {
-		eol = "\r\n"
-	}
+	eol := detectEOL(content)
 
 	// Group deduplicated updates by lowercase section preserving insertion order.
 	type secUpdates struct {
@@ -149,12 +146,7 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 			return
 		}
 
-		// Insert before trailing blank lines of the current section so section spacing stays intact.
-		insertAt := len(out)
-		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
-			insertAt--
-		}
-		out = slices.Insert(out, insertAt, toInsert...)
+		out = insertBeforeTrailingBlanks(out, toInsert)
 		changed = true
 	}
 
@@ -217,11 +209,7 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 		return bom + content, false
 	}
 
-	result := strings.Join(out, eol)
-	if hasTrailingEOL && result != "" {
-		result += eol
-	}
-	return bom + result, true
+	return bom + joinLinesPreserve(out, eol, hasTrailingEOL), true
 }
 
 func parseINISectionHeader(trimmed string) (string, bool) {
@@ -272,4 +260,27 @@ func splitLinesPreserve(content string) ([]string, bool) {
 		rawLines[i] = strings.TrimSuffix(l, "\r")
 	}
 	return rawLines, hasTrailing
+}
+
+func detectEOL(content string) string {
+	if strings.Contains(content, "\r\n") {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func insertBeforeTrailingBlanks(out, toInsert []string) []string {
+	insertAt := len(out)
+	for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
+		insertAt--
+	}
+	return slices.Insert(out, insertAt, toInsert...)
+}
+
+func joinLinesPreserve(lines []string, eol string, hasTrailingEOL bool) string {
+	result := strings.Join(lines, eol)
+	if hasTrailingEOL && result != "" {
+		result += eol
+	}
+	return result
 }

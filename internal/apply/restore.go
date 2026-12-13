@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
-	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/config"
 )
 
 // Status checks whether appID currently has an active Solas deployment manifest.
@@ -77,7 +75,7 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 			}
 			reverted, changed := RevertUserRegContent(string(raw), manifest.UserReg.Entries)
 			if changed {
-				if err := writeFileAtomic(manifest.UserReg.Path, []byte(reverted), fi.Mode().Perm()); err != nil {
+				if err := config.WriteFileAtomic(manifest.UserReg.Path, []byte(reverted), fi.Mode().Perm()); err != nil {
 					return RestoreResult{}, fmt.Errorf("revert user.reg: %w", err)
 				}
 				res.UserRegReverted = true
@@ -110,134 +108,4 @@ func restoreOneFile(targetPath, backupFilesDir string, f ManifestFile) error {
 	default:
 		return fmt.Errorf("unknown manifest action %q for %s", f.Action, f.RelPath)
 	}
-}
-
-type preparedUserReg struct {
-	path               string
-	perm               os.FileMode
-	patchedContent     string
-	writeNeeded        bool
-	transitionManifest *UserRegManifest
-	finalManifest      *UserRegManifest
-}
-
-func prepareUserReg(
-	prefixPath string,
-	overrides []planner.DLLOverride,
-	prevManifest *Manifest,
-	backupDir string,
-	now time.Time,
-) (preparedUserReg, error) {
-	var (
-		regPath string
-		regInfo os.FileInfo
-	)
-	if strings.TrimSpace(prefixPath) != "" {
-		candidate := filepath.Join(filepath.Clean(prefixPath), "user.reg")
-		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
-			regPath = candidate
-			regInfo = fi
-		}
-	}
-	if regPath == "" && prevManifest != nil && prevManifest.UserReg != nil {
-		if fi, err := os.Stat(prevManifest.UserReg.Path); err == nil && !fi.IsDir() {
-			regPath = prevManifest.UserReg.Path
-			regInfo = fi
-		}
-	}
-	if regPath == "" {
-		return preparedUserReg{}, nil
-	}
-
-	hasPrevEntries := prevManifest != nil && prevManifest.UserReg != nil && len(prevManifest.UserReg.Entries) > 0
-	if len(overrides) == 0 && !hasPrevEntries {
-		return preparedUserReg{path: regPath}, nil
-	}
-
-	raw, err := os.ReadFile(regPath)
-	if err != nil {
-		return preparedUserReg{}, fmt.Errorf("read %s: %w", regPath, err)
-	}
-
-	backupFile := "user.reg.bak"
-	if prevManifest != nil && prevManifest.UserReg != nil && prevManifest.UserReg.BackupFile != "" {
-		backupFile = prevManifest.UserReg.BackupFile
-	} else {
-		if _, err := copyFileAtomic(regPath, filepath.Join(backupDir, backupFile), regInfo.Mode().Perm()); err != nil {
-			return preparedUserReg{}, fmt.Errorf("backup user.reg: %w", err)
-		}
-	}
-
-	// Preserve original pre-Solas key states from any prior apply.
-	prevEntriesByNorm := make(map[string]UserRegEntryBackup)
-	if prevManifest != nil && prevManifest.UserReg != nil {
-		for _, e := range prevManifest.UserReg.Entries {
-			prevEntriesByNorm[normalizeRegDLLKey(e.Key)] = e
-		}
-	}
-
-	newOverrideNorms := make(map[string]bool, len(overrides))
-	for _, ov := range overrides {
-		if n := normalizeRegDLLKey(ov.DLL); n != "" {
-			newOverrideNorms[n] = true
-		}
-	}
-
-	// Revert any keys that were previously managed by Solas but are no longer in overrides.
-	var toRevert []UserRegEntryBackup
-	for norm, entry := range prevEntriesByNorm {
-		if !newOverrideNorms[norm] {
-			toRevert = append(toRevert, entry)
-		}
-	}
-
-	working := string(raw)
-	revertedChanged := false
-	if len(toRevert) > 0 {
-		working, revertedChanged = RevertUserRegContent(working, toRevert)
-	}
-
-	patched, newEntries, patchChanged := PatchUserRegContent(working, overrides, now)
-
-	// Merge original pre-Solas Existed/PreviousValue into newEntries for keys carried forward.
-	finalEntries := make([]UserRegEntryBackup, 0, len(newEntries))
-	for _, entry := range newEntries {
-		norm := normalizeRegDLLKey(entry.Key)
-		if prev, hadPrev := prevEntriesByNorm[norm]; hadPrev {
-			entry.Key = prev.Key
-			entry.Existed = prev.Existed
-			entry.PreviousValue = prev.PreviousValue
-		}
-		finalEntries = append(finalEntries, entry)
-	}
-
-	// Transition manifest includes both reverted and active entries so restore can always recover.
-	transitionEntries := make([]UserRegEntryBackup, 0, len(finalEntries)+len(toRevert))
-	transitionEntries = append(transitionEntries, finalEntries...)
-	transitionEntries = append(transitionEntries, toRevert...)
-
-	var transitionM, finalM *UserRegManifest
-	if len(transitionEntries) > 0 {
-		transitionM = &UserRegManifest{
-			Path:       regPath,
-			BackupFile: backupFile,
-			Entries:    transitionEntries,
-		}
-	}
-	if len(finalEntries) > 0 {
-		finalM = &UserRegManifest{
-			Path:       regPath,
-			BackupFile: backupFile,
-			Entries:    finalEntries,
-		}
-	}
-
-	return preparedUserReg{
-		path:               regPath,
-		perm:               regInfo.Mode().Perm(),
-		patchedContent:     patched,
-		writeNeeded:        revertedChanged || patchChanged,
-		transitionManifest: transitionM,
-		finalManifest:      finalM,
-	}, nil
 }

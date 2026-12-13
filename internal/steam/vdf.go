@@ -1,11 +1,13 @@
 package steam
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,17 +47,14 @@ func ParseLibraryFoldersReader(r io.Reader) ([]string, error) {
 	}
 
 	// Sort keys so the returned slice order is deterministic.
-	keys := make([]string, 0, len(section))
-	for k := range section {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		ni, erri := strconv.Atoi(keys[i])
-		nj, errj := strconv.Atoi(keys[j])
-		if erri == nil && errj == nil {
-			return ni < nj
+	keys := slices.Collect(maps.Keys(section))
+	slices.SortFunc(keys, func(a, b string) int {
+		na, erra := strconv.Atoi(a)
+		nb, errb := strconv.Atoi(b)
+		if erra == nil && errb == nil {
+			return cmp.Compare(na, nb)
 		}
-		return keys[i] < keys[j]
+		return cmp.Compare(a, b)
 	})
 
 	var paths []string

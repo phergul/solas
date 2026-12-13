@@ -1,0 +1,319 @@
+package apply
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
+	"github.com/phergul/solas/internal/planner"
+)
+
+type stagedDLL struct {
+	file     planner.PlannedFile
+	srcPath  string
+	manifest ManifestFile
+}
+
+type stagedINI struct {
+	plan     plannedINI
+	manifest ManifestFile
+}
+
+func deployStagedDLLs(targetDir string, staged []stagedDLL, res *ApplyResult) error {
+	for i := range staged {
+		s := &staged[i]
+		dstPath := filepath.Join(targetDir, s.file.Filename)
+
+		// Skip pre-hashing when destination is missing or its size differs from source.
+		if dstInfo, dstErr := os.Stat(dstPath); dstErr == nil && !dstInfo.IsDir() {
+			if srcInfo, srcErr := os.Stat(s.srcPath); srcErr == nil && srcInfo.Size() == dstInfo.Size() {
+				srcSHA, hashErr := fetch.SHA256File(s.srcPath)
+				if hashErr != nil {
+					return fmt.Errorf("hash resolved artifact %s: %w", s.srcPath, hashErr)
+				}
+				if existingSHA, err := fetch.SHA256File(dstPath); err == nil && existingSHA == srcSHA {
+					s.manifest.AppliedSHA256 = existingSHA
+					res.DeployedFiles = append(res.DeployedFiles, s.file.Filename)
+					continue
+				}
+			}
+		}
+
+		appliedSHA, err := copyFileAtomic(s.srcPath, dstPath, 0o644)
+		if err != nil {
+			return fmt.Errorf("deploy %s: %w", s.file.Filename, err)
+		}
+		s.manifest.AppliedSHA256 = appliedSHA
+		res.DeployedFiles = append(res.DeployedFiles, s.file.Filename)
+		res.Changed = true
+	}
+	return nil
+}
+
+func patchStagedINIs(targetDir string, staged []stagedINI, res *ApplyResult) error {
+	for i := range staged {
+		s := &staged[i]
+		dstPath := filepath.Join(targetDir, s.plan.filename)
+		var existing string
+		perm := os.FileMode(0o644)
+		fileExisted := false
+		if fi, statErr := os.Stat(dstPath); statErr == nil && !fi.IsDir() {
+			raw, readErr := os.ReadFile(dstPath)
+			if readErr != nil {
+				return fmt.Errorf("read %s: %w", dstPath, readErr)
+			}
+			existing = string(raw)
+			perm = fi.Mode().Perm()
+			fileExisted = true
+		} else if s.plan.templatePath != "" {
+			raw, readErr := os.ReadFile(s.plan.templatePath)
+			if readErr != nil {
+				return fmt.Errorf("read template %s: %w", s.plan.templatePath, readErr)
+			}
+			existing = string(raw)
+		}
+
+		patched, iniChanged := PatchINIContent(existing, s.plan.settings)
+		finalBytes := []byte(patched)
+		if !fileExisted || iniChanged {
+			if err := config.WriteFileAtomic(dstPath, finalBytes, perm); err != nil {
+				return fmt.Errorf("write %s: %w", dstPath, err)
+			}
+			res.Changed = true
+		}
+		sum := sha256.Sum256(finalBytes)
+		s.manifest.AppliedSHA256 = hex.EncodeToString(sum[:])
+		res.PatchedINIs = append(res.PatchedINIs, s.plan.filename)
+	}
+	return nil
+}
+
+func collectStagedManifestFiles(dlls []stagedDLL, inis []stagedINI) []ManifestFile {
+	out := make([]ManifestFile, 0, len(dlls)+len(inis))
+	for _, d := range dlls {
+		out = append(out, d.manifest)
+	}
+	for _, ini := range inis {
+		out = append(out, ini.manifest)
+	}
+	return out
+}
+
+type plannedINI struct {
+	filename     string
+	templatePath string
+	settings     []INISetting
+}
+
+func (m *Manager) buildPlannedINIs(plan planner.Plan, optiBundle *fetch.OptiScalerBundle) ([]plannedINI, error) {
+	if len(plan.INIEdits) == 0 {
+		return nil, nil
+	}
+
+	var out []plannedINI
+	for _, edit := range plan.INIEdits {
+		filename, err := validateRelFilename(edit.File)
+		if err != nil {
+			return nil, err
+		}
+		switch strings.ToLower(filename) {
+		case "reshade.ini":
+			var shaders fetch.ShadersPaths
+			if strings.TrimSpace(m.ShadersDir) != "" {
+				shaders, err = fetch.EnsureShadersLayout(m.ShadersDir)
+				if err != nil {
+					return nil, err
+				}
+			}
+			addonsEnabled := planUsesReShadeAddons(plan)
+			out = append(out, plannedINI{
+				filename: filename,
+				settings: ReShadeINISettings(shaders, addonsEnabled),
+			})
+		case "optiscaler.ini":
+			var templatePath string
+			if optiBundle != nil {
+				templatePath = optiBundle.DefaultINI
+			}
+			out = append(out, plannedINI{
+				filename:     filename,
+				templatePath: templatePath,
+				settings:     OptiScalerINISettings(plan.OptiScalerLoadReShade),
+			})
+		}
+	}
+
+	if plan.OptiScalerDLSSSpoof && optiBundle != nil && optiBundle.FakeNVAPIINI != "" {
+		out = append(out, plannedINI{
+			filename:     "fakenvapi.ini",
+			templatePath: optiBundle.FakeNVAPIINI,
+		})
+	}
+	return out, nil
+}
+
+func planUsesOptiScaler(files []planner.PlannedFile) bool {
+	for _, f := range files {
+		if strings.EqualFold(f.Provider, planner.ProviderOptiScaler) {
+			return true
+		}
+	}
+	return false
+}
+
+func planUsesReShadeAddons(plan planner.Plan) bool {
+	if strings.EqualFold(plan.PrimaryProxy.Provider, planner.ProviderReShadeAddon) {
+		return true
+	}
+	for _, f := range plan.ChainedFiles {
+		if strings.EqualFold(f.Provider, planner.ProviderReShadeAddon) || f.Role == planner.RoleAddon {
+			return true
+		}
+	}
+	return false
+}
+
+func collectPlannedDLLs(plan planner.Plan) []planner.PlannedFile {
+	if plan.PrimaryProxy.Filename == "" {
+		return nil
+	}
+	out := make([]planner.PlannedFile, 0, 1+len(plan.ChainedFiles))
+	out = append(out, plan.PrimaryProxy)
+	out = append(out, plan.ChainedFiles...)
+	return out
+}
+
+type preparedUserReg struct {
+	path               string
+	perm               os.FileMode
+	patchedContent     string
+	writeNeeded        bool
+	transitionManifest *UserRegManifest
+	finalManifest      *UserRegManifest
+}
+
+func prepareUserReg(
+	prefixPath string,
+	overrides []planner.DLLOverride,
+	prevManifest *Manifest,
+	backupDir string,
+	now time.Time,
+) (preparedUserReg, error) {
+	var (
+		regPath string
+		regInfo os.FileInfo
+	)
+	if strings.TrimSpace(prefixPath) != "" {
+		candidate := filepath.Join(filepath.Clean(prefixPath), "user.reg")
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			regPath = candidate
+			regInfo = fi
+		}
+	}
+	if regPath == "" && prevManifest != nil && prevManifest.UserReg != nil {
+		if fi, err := os.Stat(prevManifest.UserReg.Path); err == nil && !fi.IsDir() {
+			regPath = prevManifest.UserReg.Path
+			regInfo = fi
+		}
+	}
+	if regPath == "" {
+		return preparedUserReg{}, nil
+	}
+
+	hasPrevEntries := prevManifest != nil && prevManifest.UserReg != nil && len(prevManifest.UserReg.Entries) > 0
+	if len(overrides) == 0 && !hasPrevEntries {
+		return preparedUserReg{path: regPath}, nil
+	}
+
+	raw, err := os.ReadFile(regPath)
+	if err != nil {
+		return preparedUserReg{}, fmt.Errorf("read %s: %w", regPath, err)
+	}
+
+	backupFile := "user.reg.bak"
+	if prevManifest != nil && prevManifest.UserReg != nil && prevManifest.UserReg.BackupFile != "" {
+		backupFile = prevManifest.UserReg.BackupFile
+	} else {
+		if _, err := copyFileAtomic(regPath, filepath.Join(backupDir, backupFile), regInfo.Mode().Perm()); err != nil {
+			return preparedUserReg{}, fmt.Errorf("backup user.reg: %w", err)
+		}
+	}
+
+	// Preserve original pre-Solas key states from any prior apply.
+	prevEntriesByNorm := make(map[string]UserRegEntryBackup)
+	if prevManifest != nil && prevManifest.UserReg != nil {
+		for _, e := range prevManifest.UserReg.Entries {
+			prevEntriesByNorm[normalizeRegDLLKey(e.Key)] = e
+		}
+	}
+
+	newOverrideNorms := make(map[string]bool, len(overrides))
+	for _, ov := range overrides {
+		if n := normalizeRegDLLKey(ov.DLL); n != "" {
+			newOverrideNorms[n] = true
+		}
+	}
+
+	// Revert any keys that were previously managed by Solas but are no longer in overrides.
+	var toRevert []UserRegEntryBackup
+	for norm, entry := range prevEntriesByNorm {
+		if !newOverrideNorms[norm] {
+			toRevert = append(toRevert, entry)
+		}
+	}
+
+	working := string(raw)
+	revertedChanged := false
+	if len(toRevert) > 0 {
+		working, revertedChanged = RevertUserRegContent(working, toRevert)
+	}
+
+	patched, newBackups, patchChanged := PatchUserRegContent(working, overrides, now)
+
+	// Merge backups: keep original pre-Solas state for keys we already owned.
+	finalEntries := make([]UserRegEntryBackup, 0, len(newBackups))
+	for _, nb := range newBackups {
+		norm := normalizeRegDLLKey(nb.Key)
+		if prevEntry, ok := prevEntriesByNorm[norm]; ok {
+			prevEntry.AppliedValue = nb.AppliedValue
+			finalEntries = append(finalEntries, prevEntry)
+		} else {
+			finalEntries = append(finalEntries, nb)
+		}
+	}
+
+	// Transition manifest includes both active and reverting entries so rollback can always restore everything.
+	transitionEntries := append([]UserRegEntryBackup(nil), finalEntries...)
+	transitionEntries = append(transitionEntries, toRevert...)
+
+	var transitionM, finalM *UserRegManifest
+	if len(transitionEntries) > 0 {
+		transitionM = &UserRegManifest{
+			Path:       regPath,
+			BackupFile: backupFile,
+			Entries:    transitionEntries,
+		}
+	}
+	if len(finalEntries) > 0 {
+		finalM = &UserRegManifest{
+			Path:       regPath,
+			BackupFile: backupFile,
+			Entries:    finalEntries,
+		}
+	}
+
+	return preparedUserReg{
+		path:               regPath,
+		perm:               regInfo.Mode().Perm(),
+		patchedContent:     patched,
+		writeNeeded:        revertedChanged || patchChanged,
+		transitionManifest: transitionM,
+		finalManifest:      finalM,
+	}, nil
+}

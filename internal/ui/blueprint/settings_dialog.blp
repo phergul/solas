@@ -1,0 +1,84 @@
+using Gtk 4.0;
+using Adw 1;
+
+Adw.PreferencesDialog settings_dialog {
+  title: "Preferences";
+  search-enabled: false;
+
+  Adw.PreferencesPage {
+    title: "General";
+
+    Adw.PreferencesGroup {
+      title: "Mod Versions";
+
+      header-suffix: Button btn_refresh_catalog {
+        label: "Check for _Updates";
+        use-underline: true;
+        valign: center;
+        tooltip-text: "Fetch available ReShade, OptiScaler, and RenoDX releases";
+      };
+
+      Adw.ComboRow row_settings_reshade_version {
+        title: "ReShade Version";
+        subtitle: "Version used when applying ReShade or RenoDX";
+        use-markup: false;
+        model: StringList {
+          strings [
+            "Latest"
+          ]
+        };
+      }
+
+      Adw.ComboRow row_settings_optiscaler_version {
+        title: "OptiScaler Version";
+        subtitle: "Version used for OptiScaler releases";
+        use-markup: false;
+        model: StringList {
+          strings [
+            "Latest"
+          ]
+        };
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: "Download Cache";
+
+      header-suffix: Button btn_clear_cache {
+        label: "C_lear Cache";
+        use-underline: true;
+        valign: center;
+        tooltip-text: "Remove cached mod archives and extracted DLLs";
+        sensitive: false;
+        styles ["destructive-action"]
+      };
+
+      Adw.ActionRow row_cache_summary {
+        title: "Cache Location";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+
+        [suffix]
+        Button btn_open_cache_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open download cache in file manager";
+          sensitive: false;
+          styles ["flat"]
+
+          accessibility {
+            label: "Open download cache in file manager";
+          }
+        }
+      }
+
+      Adw.ExpanderRow row_cache_files {
+        title: "Cached Files";
+        subtitle: "No cached downloads";
+        use-markup: false;
+      }
+    }
+  }
+}

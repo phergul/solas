@@ -68,7 +68,7 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 	}
 
 	switch strings.ToLower(strings.TrimSpace(file.Provider)) {
-	case "reshade":
+	case strings.ToLower(planner.ProviderReShade):
 		spec, err := r.resolveReShadeSpec(ctx, false)
 		if err != nil {
 			return "", fmt.Errorf("resolve ReShade (%s): %w", arch, err)
@@ -79,7 +79,7 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		}
 		return res.Path, nil
 
-	case "reshade addon":
+	case strings.ToLower(planner.ProviderReShadeAddon):
 		spec, err := r.resolveReShadeSpec(ctx, true)
 		if err != nil {
 			return "", fmt.Errorf("resolve ReShade Addon (%s): %w", arch, err)
@@ -90,7 +90,7 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		}
 		return res.Path, nil
 
-	case "renodx":
+	case strings.ToLower(planner.ProviderRenoDX):
 		spec, err := r.resolveRenoDXSpec(ctx, file)
 		if err != nil {
 			return "", fmt.Errorf("resolve RenoDX (%s): %w", file.Filename, err)
@@ -101,7 +101,7 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		}
 		return res.Path, nil
 
-	case "optiscaler":
+	case strings.ToLower(planner.ProviderOptiScaler):
 		bundle, err := r.ResolveOptiScalerBundle(ctx, arch)
 		if err != nil {
 			return "", err

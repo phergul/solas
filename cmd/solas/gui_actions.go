@@ -1,0 +1,278 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/phergul/solas/internal/apply"
+	"github.com/phergul/solas/internal/catalog"
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
+	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/steam"
+	"github.com/phergul/solas/internal/ui"
+)
+
+func buildUIActions() ui.Actions {
+	return ui.Actions{
+		Scan:           scanLibraryForUI,
+		LoadConfig:     config.Load,
+		SaveConfig:     config.Save,
+		ResetConfig:    config.Delete,
+		PlayGame:       launchSteamGame,
+		HookCommand:    func() string { return steam.HookCommand(resolveSolasBin()) },
+		AutoHook:       autoHookGame,
+		ModStatus:      queryModStatus,
+		ApplyMods:      applyGameMods,
+		RestoreMods:    restoreGameMods,
+		LoadSettings:   config.LoadSettings,
+		SaveSettings:   config.SaveSettings,
+		LoadCatalog:    loadCatalogIndex,
+		RefreshCatalog: refreshCatalogIndex,
+		InspectCache:   inspectDownloadCache,
+		ClearCache:     clearDownloadCache,
+		OpenPath:       openPath,
+	}
+}
+
+func scanLibraryForUI(ctx context.Context) ([]ui.GameEntry, error) {
+	scanned, err := scanLibrary(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]ui.GameEntry, len(scanned))
+	for i, s := range scanned {
+		entries[i] = ui.GameEntry{
+			Game:     s.Game,
+			Analysis: s.Analysis,
+			RenoDX:   s.RenoDX,
+		}
+	}
+	return entries, nil
+}
+
+func resolveSolasBin() string {
+	if _, err := exec.LookPath("solas"); err == nil {
+		return "solas"
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		return exe
+	}
+	return "solas"
+}
+
+func launchSteamGame(appID string) error {
+	uri := "steam://rungameid/" + strings.TrimSpace(appID)
+	var cmd *exec.Cmd
+	if path, err := exec.LookPath("xdg-open"); err == nil {
+		cmd = exec.Command(path, uri)
+	} else if path, err := exec.LookPath("steam"); err == nil {
+		cmd = exec.Command(path, uri)
+	} else {
+		return errors.New("neither xdg-open nor steam found in PATH")
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func openPath(target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return errors.New("no path available")
+	}
+	if _, err := os.Stat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("path does not exist: %s", target)
+		}
+		return err
+	}
+	var cmd *exec.Cmd
+	if bin, err := exec.LookPath("xdg-open"); err == nil {
+		cmd = exec.Command(bin, target)
+	} else if bin, err := exec.LookPath("gio"); err == nil {
+		cmd = exec.Command(bin, "open", target)
+	} else {
+		return errors.New("neither xdg-open nor gio found in PATH")
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func loadCatalogIndex() (catalog.Index, error) {
+	c, err := catalog.DefaultClient()
+	if err != nil {
+		return catalog.Index{}, err
+	}
+	return c.Load()
+}
+
+func refreshCatalogIndex(ctx context.Context) (catalog.Index, error) {
+	c, err := catalog.DefaultClient()
+	if err != nil {
+		return catalog.Index{}, err
+	}
+	return c.Refresh(ctx)
+}
+
+func inspectDownloadCache() (fetch.CacheSummary, error) {
+	c, err := fetch.DefaultClient()
+	if err != nil {
+		return fetch.CacheSummary{}, err
+	}
+	return c.InspectCache()
+}
+
+func clearDownloadCache() (int, error) {
+	c, err := fetch.DefaultClient()
+	if err != nil {
+		return 0, err
+	}
+	return c.ClearCache()
+}
+
+func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
+	vdfPath := strings.TrimSpace(entry.Game.LocalConfigPath)
+	if vdfPath == "" && strings.TrimSpace(entry.Game.SteamRoot) != "" {
+		paths, err := steam.FindLocalConfigPaths(entry.Game.SteamRoot)
+		if err != nil {
+			return steam.HookResult{}, err
+		}
+		if len(paths) > 0 {
+			vdfPath = paths[0]
+		}
+	}
+	if vdfPath == "" {
+		return steam.HookResult{}, errors.New("no Steam localconfig.vdf found for this installation")
+	}
+	return steam.HookLocalConfig(vdfPath, entry.Game.AppID, resolveSolasBin())
+}
+
+func queryModStatus(appID string) (ui.ModStatus, error) {
+	mgr, err := openBackupManager("")
+	if err != nil {
+		return ui.ModStatus{}, err
+	}
+	state, err := mgr.Status(appID)
+	if err != nil {
+		return ui.ModStatus{}, err
+	}
+	return modStatusFromState(state), nil
+}
+
+func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ui.ApplyOutcome, error) {
+	mgr, err := apply.DefaultManager()
+	if err != nil {
+		return ui.ApplyOutcome{}, err
+	}
+	renodxMatch := entry.RenoDX
+	if cfg.Mods.RenoDX {
+		if renodxMatch == nil {
+			catIdx := loadRenoDXCatalog(ctx)
+			renodxMatch = catIdx.MatchGame(entry.Game.AppID, entry.Game.Name, entry.Game.InstallDir, entry.Analysis)
+		}
+		if renodxMatch != nil {
+			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
+		}
+		if fr, ok := mgr.Resolver.(*apply.FetchResolver); ok {
+			fr.RenoDXMatch = renodxMatch
+		}
+	}
+	plan := planner.Build(cfg, entry.Analysis)
+	res, err := mgr.Apply(ctx, apply.Request{
+		AppID:          entry.Game.AppID,
+		GameName:       entry.Game.Name,
+		TargetDir:      entry.Analysis.TargetDir,
+		PrefixPath:     entry.Game.PrefixPath,
+		Arch:           entry.Analysis.Arch,
+		Analysis:       entry.Analysis,
+		Plan:           plan,
+		AllowAntiCheat: allowAntiCheat,
+	})
+	if err != nil {
+		return ui.ApplyOutcome{}, err
+	}
+
+	var refreshed *inspect.Analysis
+	if entry.Game.InstallDir != "" {
+		if a, aErr := inspect.Analyze(entry.Game.InstallDir); aErr == nil {
+			refreshed = &a
+		}
+	}
+
+	state, _ := mgr.Status(entry.Game.AppID)
+	msg := fmt.Sprintf("Applied mods to %s", entry.Game.Name)
+	switch {
+	case res.Restored:
+		msg = fmt.Sprintf("Removed mods and restored %s", entry.Game.Name)
+	case !res.Changed && res.ManifestPath == "":
+		msg = "No file mods enabled to apply"
+	case !res.Changed:
+		msg = fmt.Sprintf("Mod files already up to date for %s", entry.Game.Name)
+	}
+	return ui.ApplyOutcome{
+		Status:            modStatusFromState(state),
+		Message:           msg,
+		RefreshedAnalysis: refreshed,
+	}, nil
+}
+
+func restoreGameMods(_ context.Context, entry ui.GameEntry) (ui.ApplyOutcome, error) {
+	mgr, err := openBackupManager("")
+	if err != nil {
+		return ui.ApplyOutcome{}, err
+	}
+	_, err = mgr.Restore(entry.Game.AppID)
+	if err != nil {
+		if errors.Is(err, apply.ErrNotApplied) {
+			return ui.ApplyOutcome{
+				Status:  ui.ModStatus{Applied: false},
+				Message: "No applied mods found to restore",
+			}, nil
+		}
+		return ui.ApplyOutcome{}, err
+	}
+
+	var refreshed *inspect.Analysis
+	if entry.Game.InstallDir != "" {
+		if a, aErr := inspect.Analyze(entry.Game.InstallDir); aErr == nil {
+			refreshed = &a
+		}
+	}
+
+	return ui.ApplyOutcome{
+		Status:            ui.ModStatus{Applied: false},
+		Message:           fmt.Sprintf("Restored original files for %s", entry.Game.Name),
+		RefreshedAnalysis: refreshed,
+	}, nil
+}
+
+func modStatusFromState(state apply.State) ui.ModStatus {
+	if !state.Applied || state.Manifest == nil {
+		return ui.ModStatus{Applied: false}
+	}
+	files := make([]string, len(state.Manifest.Files))
+	for i, f := range state.Manifest.Files {
+		files[i] = f.RelPath
+	}
+	sig := state.Manifest.ApplySignature
+	if sig == "" {
+		sig = state.Manifest.PlanSummary
+	}
+	return ui.ModStatus{
+		Applied:   true,
+		Summary:   state.Manifest.PlanSummary,
+		Signature: sig,
+		Files:     files,
+	}
+}

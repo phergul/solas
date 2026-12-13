@@ -3,14 +3,8 @@ package fetch
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"debug/pe"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
-	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/phergul/solas/internal/inspect"
@@ -41,7 +35,7 @@ func ReShadeSpec(version string, addon bool) (ArtifactSpec, error) {
 			name = fmt.Sprintf("ReShade_Setup_%s.exe", ver)
 		}
 	} else if customURL != "" {
-		name = path.Base(customURL)
+		name = urlPathBase(customURL)
 		if name == "" || name == "." || name == "/" {
 			if addon {
 				name = "ReShade_Setup_custom_Addon.exe"
@@ -92,38 +86,9 @@ func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch insp
 		return archiveRes, nil
 	}
 
-	dllName := ReShadeDLLName(arch)
-	prefix := archiveRes.SHA256
-	if len(prefix) > 16 {
-		prefix = prefix[:16]
-	}
-	extractedPath := filepath.Join(c.CacheDir, "extracted", prefix+"-"+dllName)
-
-	if fi, statErr := os.Stat(extractedPath); statErr == nil && !fi.IsDir() && fi.Size() > 0 {
-		if actual, hashErr := SHA256File(extractedPath); hashErr == nil {
-			if sidecar, ok := readSidecarSHA256(extractedPath); !ok || sidecar == actual {
-				if verifyPEArchFile(extractedPath, arch) == nil {
-					return Result{
-						Path:      extractedPath,
-						SHA256:    actual,
-						FromCache: archiveRes.FromCache,
-					}, nil
-				}
-			}
-		}
-	}
-
-	dllSHA, err := ExtractReShadeDLL(archiveRes.Path, arch, extractedPath)
-	if err != nil {
-		return Result{}, err
-	}
-	_ = writeSidecarSHA256(extractedPath, dllSHA)
-
-	return Result{
-		Path:      extractedPath,
-		SHA256:    dllSHA,
-		FromCache: archiveRes.FromCache,
-	}, nil
+	return c.ensureExtractedDLL(archiveRes, ReShadeDLLName(arch), arch, func(destPath string) (string, error) {
+		return ExtractReShadeDLL(archiveRes.Path, arch, destPath)
+	})
 }
 
 // ExtractReShadeDLL extracts ReShade64.dll or ReShade32.dll from a ReShade SFX .exe or .zip
@@ -162,100 +127,4 @@ func ExtractReShadeDLL(archivePath string, arch inspect.Arch, destPath string) (
 	}
 
 	return "", fmt.Errorf("%w: %s in %s", ErrNotFoundInArchive, wantName, archivePath)
-}
-
-func zipEntryBaseName(name string) string {
-	normalized := strings.ReplaceAll(name, `\`, "/")
-	return path.Base(normalized)
-}
-
-// extractReaderAtomic streams r into a temp file beside destPath while computing SHA256,
-// optionally verifies PE architecture directly on the temp file, and atomically renames to destPath.
-func extractReaderAtomic(r io.Reader, entryName, destPath string, limit int64, verifyArch *inspect.Arch) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-		return "", fmt.Errorf("create extract directory: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".solas-extract-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create temp extract file: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	hasher := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(r, limit+1))
-	if err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if n > limit {
-		_ = tmp.Close()
-		return "", fmt.Errorf("entry %s exceeds size limit of %d bytes", entryName, limit)
-	}
-	if n == 0 {
-		_ = tmp.Close()
-		return "", fmt.Errorf("entry %s is empty", entryName)
-	}
-
-	if verifyArch != nil {
-		pf, peErr := pe.NewFile(tmp)
-		if peErr != nil {
-			_ = tmp.Close()
-			return "", fmt.Errorf("invalid PE binary: %w", peErr)
-		}
-		if archErr := checkPEMachine(pf.FileHeader.Machine, *verifyArch); archErr != nil {
-			_ = tmp.Close()
-			return "", archErr
-		}
-	}
-
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpName, destPath); err != nil {
-		return "", err
-	}
-	cleanup = false
-	return hex.EncodeToString(hasher.Sum(nil)), nil
-}
-
-func verifyPEArchFile(path string, want inspect.Arch) error {
-	f, err := pe.Open(path)
-	if err != nil {
-		return fmt.Errorf("invalid PE binary %s: %w", path, err)
-	}
-	defer f.Close()
-	return checkPEMachine(f.FileHeader.Machine, want)
-}
-
-func checkPEMachine(machine uint16, want inspect.Arch) error {
-	var got inspect.Arch
-	switch machine {
-	case pe.IMAGE_FILE_MACHINE_AMD64:
-		got = inspect.ArchX64
-	case pe.IMAGE_FILE_MACHINE_I386:
-		got = inspect.ArchX86
-	case pe.IMAGE_FILE_MACHINE_ARM64:
-		got = inspect.ArchARM64
-	default:
-		got = inspect.ArchUnknown
-	}
-	if want != "" && want != inspect.ArchUnknown && got != want {
-		return fmt.Errorf("%w: got %s want %s", ErrArchMismatch, got, want)
-	}
-	return nil
 }

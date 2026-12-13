@@ -2,7 +2,6 @@ package apply
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,10 +50,7 @@ func PatchUserRegContent(content string, overrides []planner.DLLOverride, now ti
 		return content, nil, false
 	}
 
-	eol := "\n"
-	if strings.Contains(content, "\r\n") {
-		eol = "\r\n"
-	}
+	eol := detectEOL(content)
 
 	// Normalize requested overrides in deterministic order.
 	type reqOverride struct {
@@ -115,11 +111,7 @@ func PatchUserRegContent(content string, overrides []planner.DLLOverride, now ti
 		if len(toInsert) == 0 {
 			return
 		}
-		insertAt := len(out)
-		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
-			insertAt--
-		}
-		out = slices.Insert(out, insertAt, toInsert...)
+		out = insertBeforeTrailingBlanks(out, toInsert)
 		changed = true
 	}
 
@@ -198,11 +190,7 @@ func PatchUserRegContent(content string, overrides []planner.DLLOverride, now ti
 		return content, backups, false
 	}
 
-	result := strings.Join(out, eol)
-	if hasTrailingEOL && result != "" {
-		result += eol
-	}
-	return result, backups, true
+	return joinLinesPreserve(out, eol, hasTrailingEOL), backups, true
 }
 
 // RevertUserRegContent surgically reverts only the keys recorded in backups inside
@@ -212,10 +200,7 @@ func RevertUserRegContent(content string, backups []UserRegEntryBackup) (string,
 		return content, false
 	}
 
-	eol := "\n"
-	if strings.Contains(content, "\r\n") {
-		eol = "\r\n"
-	}
+	eol := detectEOL(content)
 
 	var backupOrder []string
 	backupByNorm := make(map[string]UserRegEntryBackup, len(backups))
@@ -257,11 +242,7 @@ func RevertUserRegContent(content string, backups []UserRegEntryBackup) (string,
 		if len(toInsert) == 0 {
 			return
 		}
-		insertAt := len(out)
-		for insertAt > 0 && strings.TrimSpace(out[insertAt-1]) == "" {
-			insertAt--
-		}
-		out = slices.Insert(out, insertAt, toInsert...)
+		out = insertBeforeTrailingBlanks(out, toInsert)
 		changed = true
 	}
 
@@ -309,11 +290,7 @@ func RevertUserRegContent(content string, backups []UserRegEntryBackup) (string,
 		return content, false
 	}
 
-	result := strings.Join(out, eol)
-	if hasTrailingEOL && result != "" {
-		result += eol
-	}
-	return result, true
+	return joinLinesPreserve(out, eol, hasTrailingEOL), true
 }
 
 func parseWineRegSectionHeader(trimmed string) (string, bool) {

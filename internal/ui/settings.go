@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
-	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
@@ -17,7 +15,6 @@ import (
 )
 
 type catalogRefreshResult struct {
-	gen    uint64
 	idx    catalog.Index
 	err    error
 	notify bool
@@ -49,18 +46,15 @@ type SettingsDialog struct {
 	optiValues     []string
 	cacheRows      []*adw.ActionRow
 
-	refreshMu      sync.Mutex
-	refreshGen     uint64
-	refreshing     bool
-	pendingRefresh *catalogRefreshResult
+	refreshing  bool
+	refreshSlot asyncSlot[catalogRefreshResult]
 
-	// Retained GTK/GObject/GLib callbacks.
+	// Retained GTK/GObject callbacks.
 	cbRefreshClicked   func(gtk.Button)
 	cbClearClicked     func(gtk.Button)
 	cbOpenCacheClicked func(gtk.Button)
 	cbReShadeNotify    func(gobject.Object, uintptr)
 	cbOptiNotify       func(gobject.Object, uintptr)
-	onRefreshFinished  glib.SourceFunc
 }
 
 func newSettingsDialog(
@@ -90,10 +84,7 @@ func newSettingsDialog(
 	s.rowCacheSummary = getActionRow(builder, "row_cache_summary")
 	s.rowCacheFiles = getExpanderRow(builder, "row_cache_files")
 
-	s.onRefreshFinished = func(_ uintptr) bool {
-		s.handlePendingRefresh()
-		return glib.SOURCE_REMOVE
-	}
+	s.refreshSlot.init(s.handlePendingRefresh)
 
 	s.wireSignals()
 	return s
@@ -135,11 +126,7 @@ func (s *SettingsDialog) wireSignals() {
 				return
 			}
 			if err := s.actions.OpenPath(s.cacheDir); err != nil {
-				if s.dialog != nil {
-					s.dialog.AddToast(adw.NewToast("Failed to open folder: " + err.Error()))
-				} else {
-					s.toast("Failed to open folder: " + err.Error())
-				}
+				s.toast("Failed to open folder: " + err.Error())
 			}
 		}
 		s.btnOpenCacheDir.ConnectClicked(&s.cbOpenCacheClicked)
@@ -308,15 +295,11 @@ func (s *SettingsDialog) startCatalogRefresh(notify bool) {
 		return
 	}
 
-	s.refreshMu.Lock()
 	if s.refreshing {
-		s.refreshMu.Unlock()
 		return
 	}
 	s.refreshing = true
-	s.refreshGen++
-	gen := s.refreshGen
-	s.refreshMu.Unlock()
+	gen := s.refreshSlot.nextGen()
 
 	if s.btnRefreshCatalog != nil {
 		s.btnRefreshCatalog.SetSensitive(false)
@@ -334,38 +317,20 @@ func (s *SettingsDialog) startCatalogRefresh(notify bool) {
 			return
 		}
 
-		s.refreshMu.Lock()
-		if gen != s.refreshGen {
-			s.refreshMu.Unlock()
-			return
-		}
-		s.pendingRefresh = &catalogRefreshResult{
-			gen:    gen,
+		s.refreshSlot.deliver(gen, catalogRefreshResult{
 			idx:    idx,
 			err:    err,
 			notify: notify,
-		}
-		s.refreshMu.Unlock()
-
-		glib.IdleAdd(&s.onRefreshFinished, 0)
+		})
 	}()
 }
 
-func (s *SettingsDialog) handlePendingRefresh() {
-	s.refreshMu.Lock()
-	res := s.pendingRefresh
-	s.pendingRefresh = nil
-	curGen := s.refreshGen
+func (s *SettingsDialog) handlePendingRefresh(res catalogRefreshResult) {
 	s.refreshing = false
-	s.refreshMu.Unlock()
 
 	if s.btnRefreshCatalog != nil {
 		s.btnRefreshCatalog.SetSensitive(true)
 		s.btnRefreshCatalog.SetLabel("Check for Updates")
-	}
-
-	if res == nil || res.gen != curGen {
-		return
 	}
 
 	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || res.idx.HasRenoDXData() {
