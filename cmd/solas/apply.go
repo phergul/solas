@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -42,6 +43,9 @@ func runApply(args []string) int {
 		return 2
 	}
 	appID := strings.TrimSpace(fs.Arg(0))
+
+	_, cleanupLog, _ := config.InitLogging(config.LogOptions{MirrorStderr: false})
+	defer cleanupLog()
 
 	store, err := openConfigStore(*configDir)
 	if err != nil {
@@ -94,6 +98,7 @@ func runApply(args []string) int {
 		AllowAntiCheat: *force,
 	})
 	if err != nil {
+		slog.Error("CLI apply failed", "app_id", appID, "game", game.Name, "err", err)
 		if errors.Is(err, apply.ErrAntiCheatBlocked) {
 			fmt.Fprintf(os.Stderr, "solas apply: %v (pass --force to proceed)\n", err)
 		} else {
@@ -134,8 +139,12 @@ func runRestore(args []string) int {
 	}
 	appID := strings.TrimSpace(fs.Arg(0))
 
+	_, cleanupLog, _ := config.InitLogging(config.LogOptions{MirrorStderr: false})
+	defer cleanupLog()
+
 	mgr, err := openBackupManager(*backupDir)
 	if err != nil {
+		slog.Error("CLI restore failed", "app_id", appID, "err", err)
 		fmt.Fprintf(os.Stderr, "solas restore: %v\n", err)
 		return 1
 	}
@@ -153,6 +162,7 @@ func runRestore(args []string) int {
 			fmt.Printf("No applied Solas mods found for AppID %s.\n", appID)
 			return 0
 		}
+		slog.Error("CLI restore failed", "app_id", appID, "err", err)
 		fmt.Fprintf(os.Stderr, "solas restore: %v\n", err)
 		return 1
 	}

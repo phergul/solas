@@ -27,6 +27,7 @@ type SettingsDialog struct {
 	appCtx           context.Context
 	actions          Actions
 	notifyToast      func(string)
+	showErrorOn      func(parent *gtk.Widget, heading, summary, details string)
 	onCatalogUpdated func(catalog.Index)
 
 	rowReShadeVersion    *adw.ComboRow
@@ -63,6 +64,7 @@ func newSettingsDialog(
 	appCtx context.Context,
 	actions Actions,
 	notifyToast func(string),
+	showErrorOn func(parent *gtk.Widget, heading, summary, details string),
 	onCatalogUpdated func(catalog.Index),
 ) *SettingsDialog {
 	s := &SettingsDialog{
@@ -70,6 +72,7 @@ func newSettingsDialog(
 		appCtx:           appCtx,
 		actions:          actions,
 		notifyToast:      notifyToast,
+		showErrorOn:      showErrorOn,
 		onCatalogUpdated: onCatalogUpdated,
 	}
 
@@ -343,7 +346,11 @@ func (s *SettingsDialog) handlePendingRefresh(res catalogRefreshResult) {
 
 	if res.err != nil {
 		if res.notify {
-			s.toast("Update check failed: " + res.err.Error())
+			if s.showErrorOn != nil && s.dialog != nil {
+				s.showErrorOn(&s.dialog.Widget, "Update Check Failed", "Could not refresh release information.", res.err.Error())
+			} else {
+				s.toast("Update check failed: " + res.err.Error())
+			}
 		}
 	} else if res.notify {
 		s.toast("Release list updated")

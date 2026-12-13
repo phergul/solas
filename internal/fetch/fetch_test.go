@@ -645,3 +645,38 @@ func TestLoadCachedOptiScalerBundleRejectsTraversalFilenames(t *testing.T) {
 		})
 	}
 }
+
+func TestOptiScalerBundleIncludesXeLLAndSizeLimits(t *testing.T) {
+	// Ensure extraction cap accommodates modern XeSS 2.x DLLs (>70 MiB).
+	if maxExtractedDLLCap < 128<<20 {
+		t.Fatalf("maxExtractedDLLCap = %d, want at least 128 MiB for modern libxess.dll", maxExtractedDLLCap)
+	}
+	if defaultMaxBytes < 256<<20 {
+		t.Fatalf("defaultMaxBytes = %d, want at least 256 MiB for modern OptiScaler archives", defaultMaxBytes)
+	}
+
+	optiDLL := buildMinimalPE(true, "optiscaler-v0.9.5")
+	libXeSS := buildMinimalPE(true, "libxess-v2")
+	libXeLL := buildMinimalPE(true, "libxell-v2")
+	archive := buildSFXZip(t, nil, map[string][]byte{
+		"OptiScaler.dll": optiDLL,
+		"libxess.dll":    libXeSS,
+		"libxell.dll":    libXeLL,
+	})
+
+	archivePath := filepath.Join(t.TempDir(), "OptiScaler_v0.9.5.zip")
+	if err := os.WriteFile(archivePath, archive, 0o644); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+
+	bundle, err := ExtractOptiScalerBundle(archivePath, inspect.ArchX64, filepath.Join(t.TempDir(), "bundle"))
+	if err != nil {
+		t.Fatalf("ExtractOptiScalerBundle failed: %v", err)
+	}
+	if _, ok := bundle.CompanionDLLs["libxess.dll"]; !ok {
+		t.Errorf("expected libxess.dll in CompanionDLLs: %+v", bundle.CompanionDLLs)
+	}
+	if _, ok := bundle.CompanionDLLs["libxell.dll"]; !ok {
+		t.Errorf("expected libxell.dll in CompanionDLLs: %+v", bundle.CompanionDLLs)
+	}
+}

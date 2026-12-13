@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,7 +19,7 @@ import (
 	"github.com/phergul/solas/internal/ui"
 )
 
-func buildUIActions() ui.Actions {
+func buildUIActions(logPath string) ui.Actions {
 	return ui.Actions{
 		Scan:           scanLibraryForUI,
 		LoadConfig:     config.Load,
@@ -37,14 +38,18 @@ func buildUIActions() ui.Actions {
 		InspectCache:   inspectDownloadCache,
 		ClearCache:     clearDownloadCache,
 		OpenPath:       openPath,
+		LogPath:        logPath,
 	}
 }
 
 func scanLibraryForUI(ctx context.Context) ([]ui.GameEntry, error) {
+	slog.Info("scanning Steam library")
 	scanned, err := scanLibrary(ctx, "")
 	if err != nil {
+		slog.Error("Steam library scan failed", "err", err)
 		return nil, err
 	}
+	slog.Info("Steam library scan complete", "games", len(scanned))
 	entries := make([]ui.GameEntry, len(scanned))
 	for i, s := range scanned {
 		entries[i] = ui.GameEntry{
@@ -120,9 +125,17 @@ func loadCatalogIndex() (catalog.Index, error) {
 func refreshCatalogIndex(ctx context.Context) (catalog.Index, error) {
 	c, err := catalog.DefaultClient()
 	if err != nil {
+		slog.Error("open catalog client failed", "err", err)
 		return catalog.Index{}, err
 	}
-	return c.Refresh(ctx)
+	slog.Info("refreshing release catalog")
+	idx, err := c.Refresh(ctx)
+	if err != nil {
+		slog.Error("refresh release catalog failed", "err", err)
+		return idx, err
+	}
+	slog.Info("refreshed release catalog", "reshade", len(idx.ReShade), "optiscaler", len(idx.OptiScaler), "renodx", len(idx.RenoDX))
+	return idx, nil
 }
 
 func inspectDownloadCache() (fetch.CacheSummary, error) {
@@ -153,9 +166,17 @@ func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
 		}
 	}
 	if vdfPath == "" {
-		return steam.HookResult{}, errors.New("no Steam localconfig.vdf found for this installation")
+		err := errors.New("no Steam localconfig.vdf found for this installation")
+		slog.Error("auto-hook Steam failed", "app_id", entry.Game.AppID, "err", err)
+		return steam.HookResult{}, err
 	}
-	return steam.HookLocalConfig(vdfPath, entry.Game.AppID, resolveSolasBin())
+	res, err := steam.HookLocalConfig(vdfPath, entry.Game.AppID, resolveSolasBin())
+	if err != nil {
+		slog.Error("auto-hook Steam failed", "app_id", entry.Game.AppID, "vdf", vdfPath, "err", err)
+		return steam.HookResult{}, err
+	}
+	slog.Info("auto-hook Steam complete", "app_id", entry.Game.AppID, "changed", res.Changed, "vdf", res.VDFPath)
+	return res, nil
 }
 
 func queryModStatus(appID string) (ui.ModStatus, error) {
@@ -200,6 +221,7 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 		AllowAntiCheat: allowAntiCheat,
 	})
 	if err != nil {
+		slog.Error("apply mods failed", "app_id", entry.Game.AppID, "game", entry.Game.Name, "err", err)
 		return ui.ApplyOutcome{}, err
 	}
 
@@ -240,6 +262,7 @@ func restoreGameMods(_ context.Context, entry ui.GameEntry) (ui.ApplyOutcome, er
 				Message: "No applied mods found to restore",
 			}, nil
 		}
+		slog.Error("restore mods failed", "app_id", entry.Game.AppID, "game", entry.Game.Name, "err", err)
 		return ui.ApplyOutcome{}, err
 	}
 

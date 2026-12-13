@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -178,6 +179,8 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
+
+	slog.Info("applying mods", "app_id", appID, "game", req.GameName, "target_dir", targetDir, "arch", arch, "plan", req.Plan.DLLChainSummary())
 
 	// Collect all planned DLLs in deterministic order and validate filenames.
 	plannedDLLs := collectPlannedDLLs(req.Plan)
@@ -402,7 +405,10 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 
 	rollbackIfFresh := func(applyErr error) (ApplyResult, error) {
 		if prevManifest == nil {
-			_, _ = m.Restore(appID)
+			slog.Warn("rolling back fresh mod apply after error", "app_id", appID, "err", applyErr)
+			if _, rbErr := m.Restore(appID); rbErr != nil {
+				slog.Error("rollback after apply failure failed", "app_id", appID, "err", rbErr)
+			}
 		}
 		return ApplyResult{}, applyErr
 	}
@@ -464,6 +470,14 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		_ = os.Remove(backupPath)
 	}
 
+	slog.Info("applied mods",
+		"app_id", appID,
+		"changed", res.Changed,
+		"deployed", len(res.DeployedFiles),
+		"patched_inis", len(res.PatchedINIs),
+		"removed", len(res.RemovedFiles),
+		"user_reg_updated", res.UserRegUpdated,
+	)
 	return res, nil
 }
 

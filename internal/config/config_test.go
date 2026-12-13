@@ -1,9 +1,11 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +161,62 @@ func TestExtraEnvAndArgsHelpers(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ParseExtraArgs(FormatExtraArgs(args)), wantArgs) {
 		t.Fatalf("FormatExtraArgs round-trip failed: %q", FormatExtraArgs(args))
+	}
+}
+
+func TestDefaultLogPathAndRotation(t *testing.T) {
+	stateRoot := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+
+	gotPath, err := DefaultLogPath()
+	if err != nil {
+		t.Fatalf("DefaultLogPath failed: %v", err)
+	}
+	wantPath := filepath.Join(stateRoot, "solas", "solas.log")
+	if gotPath != wantPath {
+		t.Fatalf("DefaultLogPath = %q, want %q", gotPath, wantPath)
+	}
+
+	// Write enough data to exceed a small rotation threshold on the next InitLogging call.
+	logPath, cleanup, err := InitLogging(LogOptions{Path: gotPath, MaxBytes: 64})
+	if err != nil {
+		t.Fatalf("first InitLogging failed: %v", err)
+	}
+	if logPath != wantPath {
+		t.Fatalf("InitLogging path = %q, want %q", logPath, wantPath)
+	}
+	slog.Info("first session entry", "detail", strings.Repeat("x", 80))
+	cleanup()
+
+	firstRaw, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read first log file: %v", err)
+	}
+	if !strings.Contains(string(firstRaw), "first session entry") {
+		t.Fatalf("first log missing expected entry: %s", string(firstRaw))
+	}
+
+	// Second InitLogging rotates solas.log -> solas.log.1 and starts fresh.
+	_, cleanup2, err := InitLogging(LogOptions{Path: gotPath, MaxBytes: 64})
+	if err != nil {
+		t.Fatalf("second InitLogging failed: %v", err)
+	}
+	slog.Info("second session entry")
+	cleanup2()
+
+	rotatedRaw, err := os.ReadFile(wantPath + ".1")
+	if err != nil {
+		t.Fatalf("read rotated log file: %v", err)
+	}
+	if !strings.Contains(string(rotatedRaw), "first session entry") {
+		t.Fatalf("rotated log missing first session entry: %s", string(rotatedRaw))
+	}
+
+	secondRaw, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read second log file: %v", err)
+	}
+	if !strings.Contains(string(secondRaw), "second session entry") || strings.Contains(string(secondRaw), "first session entry") {
+		t.Fatalf("second log unexpected contents: %s", string(secondRaw))
 	}
 }

@@ -85,6 +85,7 @@ type Actions struct {
 	InspectCache   func() (fetch.CacheSummary, error)
 	ClearCache     func() (int, error)
 	OpenPath       func(path string) error
+	LogPath        string
 }
 
 type scanResultMsg struct {
@@ -109,6 +110,7 @@ type App struct {
 	detail     *Detail
 	settings   *SettingsDialog
 	about      *AboutDialog
+	errDialog  *errorDialog
 	catalogIdx catalog.Index
 
 	scanCancelMu sync.Mutex
@@ -221,9 +223,10 @@ func (a *App) activate() {
 		detailActions = smokeActions()
 	}
 
-	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated, a.handleAnalysisUpdated)
+	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
+	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated)
 	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.startScan)
-	a.settings = newSettingsDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.handleCatalogUpdated)
+	a.settings = newSettingsDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.handleCatalogUpdated)
 
 	if detailActions.LoadCatalog != nil {
 		if idx, err := detailActions.LoadCatalog(); err == nil {
@@ -315,6 +318,22 @@ func (a *App) showToast(message string) {
 	}
 	toast := adw.NewToast(message)
 	a.toastOverlay.AddToast(toast)
+}
+
+func (a *App) showError(heading, summary, details string) {
+	if a.errDialog != nil {
+		a.errDialog.present(heading, summary, details)
+		return
+	}
+	a.showToast(heading + ": " + details)
+}
+
+func (a *App) showErrorOn(parent *gtk.Widget, heading, summary, details string) {
+	if a.errDialog != nil {
+		a.errDialog.presentOn(parent, heading, summary, details)
+		return
+	}
+	a.showToast(heading + ": " + details)
 }
 
 func (a *App) handleEntryUpdated(updated GameEntry) {

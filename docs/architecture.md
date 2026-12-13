@@ -48,6 +48,7 @@ internal/
 ~/.config/solas/games/<appid>.json    # Per-game desired state
 ~/.local/share/solas/backups/<appid>/ # Backed-up originals + applied file manifest
 ~/.local/share/solas/shaders/         # Shared ReShade shaders/textures
+~/.local/state/solas/solas.log        # Structured application log (rotates to solas.log.1)
 ~/.cache/solas/downloads/             # Verified downloaded archives & DLLs
 ~/.cache/solas/catalog.json           # Cached remote manifest & RenoDX index
 ```

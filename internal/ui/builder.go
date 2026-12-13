@@ -92,9 +92,23 @@ func getSwitchRow(builder *gtk.Builder, id string) *adw.SwitchRow {
 
 func getComboRow(builder *gtk.Builder, id string) *adw.ComboRow {
 	if obj := builder.GetObject(id); obj != nil {
-		return adw.ComboRowNewFromInternalPtr(obj.GoPointer())
+		row := adw.ComboRowNewFromInternalPtr(obj.GoPointer())
+		alignDescendantPopovers(&row.Widget, gtk.AlignEndValue)
+		return row
 	}
 	return nil
+}
+
+func alignDescendantPopovers(root *gtk.Widget, align gtk.Align) {
+	if root == nil {
+		return
+	}
+	for child := root.GetFirstChild(); child != nil; child = child.GetNextSibling() {
+		if child.GetCssName() == "popover" {
+			child.SetHalign(align)
+		}
+		alignDescendantPopovers(child, align)
+	}
 }
 
 func getExpanderRow(builder *gtk.Builder, id string) *adw.ExpanderRow {

@@ -1,12 +1,15 @@
 package fetch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/phergul/solas/internal/config"
@@ -287,88 +290,131 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 	if mainEntry == nil {
 		return OptiScalerBundle{}, fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
 	}
-
-	mainDst := filepath.Join(bundleDir, "OptiScaler.dll")
-	mainSHA, err := extractArchiveEntryAtomic(*mainEntry, archivePath, mainDst, maxExtractedDLLCap, &arch)
-	if err != nil {
-		return OptiScalerBundle{}, err
+	if iniEntry == nil {
+		iniEntry = iniFallback
+	}
+	if fakeNVAPIEntry == nil {
+		fakeNVAPIEntry = fakeNVAPIFall
 	}
 
-	meta := cachedOptiScalerBundle{
-		MainDLL:    "OptiScaler.dll",
-		MainSHA256: mainSHA,
-	}
-	bundle := OptiScalerBundle{
-		MainDLL: Result{
-			Path:   mainDst,
-			SHA256: mainSHA,
-		},
+	type extractKind uint8
+	const (
+		kindMain extractKind = iota
+		kindCompanion
+		kindINI
+		kindFakeNVAPI
+		kindFakeNVAPIINI
+	)
+	type plannedExtract struct {
+		kind  extractKind
+		base  string
+		entry archiveEntry
 	}
 
-	// Extract bundled companion backend DLLs (libxess*, amd_fidelityfx_*).
+	plan := make([]plannedExtract, 0, 4+len(companionByName))
+	plan = append(plan, plannedExtract{kind: kindMain, base: "OptiScaler.dll", entry: *mainEntry})
 	for _, entry := range companionByName {
 		base := zipEntryBaseName(entry.name)
 		if _, err := validateCacheFilename(base); err != nil {
 			continue
 		}
-		dst := filepath.Join(bundleDir, base)
-		sha, extErr := extractArchiveEntryAtomic(entry, archivePath, dst, maxExtractedDLLCap, &arch)
-		if extErr != nil {
-			// Skip wrong-architecture or non-PE companion binaries if an archive ships multi-arch builds.
-			if errors.Is(extErr, ErrArchMismatch) || strings.Contains(extErr.Error(), "invalid PE binary") {
-				continue
-			}
-			return OptiScalerBundle{}, fmt.Errorf("extract companion %s from %s: %w", entry.name, archivePath, extErr)
-		}
-		if bundle.CompanionDLLs == nil {
-			bundle.CompanionDLLs = make(map[string]string)
-		}
-		if meta.Companions == nil {
-			meta.Companions = make(map[string]string)
-		}
-		bundle.CompanionDLLs[base] = dst
-		meta.Companions[base] = sha
-	}
-
-	// Extract default OptiScaler.ini template if present.
-	if iniEntry == nil {
-		iniEntry = iniFallback
+		plan = append(plan, plannedExtract{kind: kindCompanion, base: base, entry: entry})
 	}
 	if iniEntry != nil {
-		iniDst := filepath.Join(bundleDir, "OptiScaler.ini")
-		sha, extErr := extractArchiveEntryAtomic(*iniEntry, archivePath, iniDst, maxExtractedINICap, nil)
-		if extErr != nil {
-			return OptiScalerBundle{}, extErr
-		}
-		bundle.DefaultINI = iniDst
-		meta.DefaultINI = "OptiScaler.ini"
-		meta.DefaultINISHA = sha
-	}
-
-	// Extract bundled fakenvapi (nvapi64.dll / fakenvapi.dll + fakenvapi.ini) if present.
-	if fakeNVAPIEntry == nil {
-		fakeNVAPIEntry = fakeNVAPIFall
+		plan = append(plan, plannedExtract{kind: kindINI, base: "OptiScaler.ini", entry: *iniEntry})
 	}
 	if fakeNVAPIEntry != nil {
-		nvapiDst := filepath.Join(bundleDir, "nvapi64.dll")
-		sha, extErr := extractArchiveEntryAtomic(*fakeNVAPIEntry, archivePath, nvapiDst, maxExtractedDLLCap, &arch)
-		if extErr == nil {
-			bundle.FakeNVAPIDLL = nvapiDst
-			meta.FakeNVAPIDLL = "nvapi64.dll"
-			meta.FakeNVAPISHA = sha
-		} else if !errors.Is(extErr, ErrArchMismatch) && !strings.Contains(extErr.Error(), "invalid PE binary") {
-			return OptiScalerBundle{}, extErr
+		plan = append(plan, plannedExtract{kind: kindFakeNVAPI, base: "nvapi64.dll", entry: *fakeNVAPIEntry})
+		if fakeNVAPIINI != nil {
+			plan = append(plan, plannedExtract{kind: kindFakeNVAPIINI, base: "fakenvapi.ini", entry: *fakeNVAPIINI})
 		}
 	}
-	if fakeNVAPIINI != nil && bundle.FakeNVAPIDLL != "" {
-		dst := filepath.Join(bundleDir, "fakenvapi.ini")
-		sha, extErr := extractArchiveEntryAtomic(*fakeNVAPIINI, archivePath, dst, maxExtractedINICap, nil)
-		if extErr != nil {
-			return OptiScalerBundle{}, extErr
+
+	// Extract in archive order so solid .7z blocks stream sequentially instead of re-decompressing.
+	slices.SortFunc(plan, func(a, b plannedExtract) int {
+		return cmp.Compare(a.entry.index, b.entry.index)
+	})
+
+	slog.Info("extracting OptiScaler bundle", "archive", archivePath, "arch", arch, "entries", len(plan))
+
+	var (
+		meta            cachedOptiScalerBundle
+		bundle          OptiScalerBundle
+		fakeNVAPIINIDst string
+		fakeNVAPIINISHA string
+	)
+
+	for _, item := range plan {
+		dst := filepath.Join(bundleDir, item.base)
+		switch item.kind {
+		case kindMain:
+			mainSHA, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
+			if extErr != nil {
+				return OptiScalerBundle{}, extErr
+			}
+			meta.MainDLL = item.base
+			meta.MainSHA256 = mainSHA
+			bundle.MainDLL = Result{
+				Path:   dst,
+				SHA256: mainSHA,
+			}
+
+		case kindCompanion:
+			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
+			if extErr != nil {
+				// Skip wrong-architecture or non-PE companion binaries if an archive ships multi-arch builds.
+				if errors.Is(extErr, ErrArchMismatch) || strings.Contains(extErr.Error(), "invalid PE binary") {
+					slog.Debug("skipping OptiScaler companion DLL", "entry", item.entry.name, "reason", extErr)
+					continue
+				}
+				return OptiScalerBundle{}, fmt.Errorf("companion DLL: %w", extErr)
+			}
+			if bundle.CompanionDLLs == nil {
+				bundle.CompanionDLLs = make(map[string]string)
+			}
+			if meta.Companions == nil {
+				meta.Companions = make(map[string]string)
+			}
+			bundle.CompanionDLLs[item.base] = dst
+			meta.Companions[item.base] = sha
+
+		case kindINI:
+			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedINICap, nil)
+			if extErr != nil {
+				return OptiScalerBundle{}, extErr
+			}
+			bundle.DefaultINI = dst
+			meta.DefaultINI = item.base
+			meta.DefaultINISHA = sha
+
+		case kindFakeNVAPI:
+			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
+			if extErr == nil {
+				bundle.FakeNVAPIDLL = dst
+				meta.FakeNVAPIDLL = item.base
+				meta.FakeNVAPISHA = sha
+			} else if !errors.Is(extErr, ErrArchMismatch) && !strings.Contains(extErr.Error(), "invalid PE binary") {
+				return OptiScalerBundle{}, extErr
+			}
+
+		case kindFakeNVAPIINI:
+			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedINICap, nil)
+			if extErr != nil {
+				return OptiScalerBundle{}, extErr
+			}
+			fakeNVAPIINIDst = dst
+			fakeNVAPIINISHA = sha
 		}
-		bundle.FakeNVAPIINI = dst
-		meta.FakeNVAPIINI = "fakenvapi.ini"
-		meta.FakeNVAPIISHA = sha
+	}
+
+	if fakeNVAPIINIDst != "" {
+		if bundle.FakeNVAPIDLL != "" {
+			bundle.FakeNVAPIINI = fakeNVAPIINIDst
+			meta.FakeNVAPIINI = "fakenvapi.ini"
+			meta.FakeNVAPIISHA = fakeNVAPIINISHA
+		} else {
+			_ = os.Remove(fakeNVAPIINIDst)
+		}
 	}
 
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
@@ -380,6 +426,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		return OptiScalerBundle{}, err
 	}
 
+	slog.Info("extracted OptiScaler bundle", "archive", filepath.Base(archivePath), "companions", len(bundle.CompanionDLLs), "default_ini", bundle.DefaultINI != "", "fakenvapi", bundle.FakeNVAPIDLL != "")
 	return bundle, nil
 }
 
@@ -465,7 +512,7 @@ func isOptiScalerCompanionDLL(lowerBase string) bool {
 		return false
 	}
 	switch lowerBase {
-	case "libxess.dll", "libxess_dx11.dll", "libxess_fg.dll":
+	case "libxess.dll", "libxess_dx11.dll", "libxess_fg.dll", "libxell.dll":
 		return true
 	}
 	return strings.HasPrefix(lowerBase, "amd_fidelityfx_")

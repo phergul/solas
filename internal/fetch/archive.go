@@ -19,8 +19,9 @@ import (
 )
 
 type archiveEntry struct {
-	name string
-	open func() (io.ReadCloser, error)
+	index int
+	name  string
+	open  func() (io.ReadCloser, error)
 }
 
 func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error) {
@@ -30,28 +31,30 @@ func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error
 			return nil, nil, fmt.Errorf("open OptiScaler archive %s as 7z: %w", archivePath, err)
 		}
 		entries := make([]archiveEntry, 0, len(zr.File))
-		for _, f := range zr.File {
+		for i, f := range zr.File {
 			if f.FileInfo().IsDir() {
 				continue
 			}
 			file := f
 			entries = append(entries, archiveEntry{
-				name: file.Name,
-				open: file.Open,
+				index: i,
+				name:  file.Name,
+				open:  file.Open,
 			})
 		}
 		return entries, zr, nil
 	}
 	if zr, err := zip.OpenReader(archivePath); err == nil {
 		entries := make([]archiveEntry, 0, len(zr.File))
-		for _, f := range zr.File {
+		for i, f := range zr.File {
 			if f.FileInfo().IsDir() {
 				continue
 			}
 			file := f
 			entries = append(entries, archiveEntry{
-				name: file.Name,
-				open: file.Open,
+				index: i,
+				name:  file.Name,
+				open:  file.Open,
 			})
 		}
 		return entries, zr, nil

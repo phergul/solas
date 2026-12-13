@@ -14,6 +14,7 @@ import (
 
 type modOpResult struct {
 	appID      string
+	gameName   string
 	outcome    ApplyOutcome
 	err        error
 	wasRestore bool
@@ -25,6 +26,7 @@ type detailModOps struct {
 	appCtx       context.Context
 	actions      Actions
 	notifyToast  func(string)
+	showError    errorDialogPresenter
 	getState     func() (GameEntry, config.GameConfig, bool)
 	onAnalysis   func(appID string, analysis inspect.Analysis)
 
@@ -55,6 +57,7 @@ func newDetailModOps(
 	appCtx context.Context,
 	actions Actions,
 	notifyToast func(string),
+	showError errorDialogPresenter,
 	getState func() (GameEntry, config.GameConfig, bool),
 	onAnalysis func(appID string, analysis inspect.Analysis),
 ) *detailModOps {
@@ -63,6 +66,7 @@ func newDetailModOps(
 		appCtx:       appCtx,
 		actions:      actions,
 		notifyToast:  notifyToast,
+		showError:    showError,
 		getState:     getState,
 		onAnalysis:   onAnalysis,
 	}
@@ -241,18 +245,18 @@ func (m *detailModOps) baseCtx() context.Context {
 }
 
 func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) {
-	m.runOp(entry.Game.AppID, "Applying…", false, func(ctx context.Context) (ApplyOutcome, error) {
+	m.runOp(entry.Game.AppID, entry.Game.Name, "Applying…", false, func(ctx context.Context) (ApplyOutcome, error) {
 		return m.actions.ApplyMods(ctx, entry, cfg, allowAntiCheat)
 	})
 }
 
 func (m *detailModOps) startRestore(entry GameEntry) {
-	m.runOp(entry.Game.AppID, "Restoring…", true, func(ctx context.Context) (ApplyOutcome, error) {
+	m.runOp(entry.Game.AppID, entry.Game.Name, "Restoring…", true, func(ctx context.Context) (ApplyOutcome, error) {
 		return m.actions.RestoreMods(ctx, entry)
 	})
 }
 
-func (m *detailModOps) runOp(appID, label string, wasRestore bool, fn func(context.Context) (ApplyOutcome, error)) {
+func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn func(context.Context) (ApplyOutcome, error)) {
 	m.busy = true
 	m.busyAppID = appID
 	m.busyLabel = label
@@ -269,6 +273,7 @@ func (m *detailModOps) runOp(appID, label string, wasRestore bool, fn func(conte
 
 		m.opSlot.deliver(gen, modOpResult{
 			appID:      appID,
+			gameName:   gameName,
 			outcome:    outcome,
 			err:        err,
 			wasRestore: wasRestore,
@@ -282,7 +287,21 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 	m.busyLabel = ""
 
 	if res.err != nil {
-		if res.wasRestore {
+		if m.showError != nil {
+			heading := "Apply Failed"
+			summary := "Could not deploy mods."
+			if res.gameName != "" {
+				summary = fmt.Sprintf("Could not deploy mods for %s.", res.gameName)
+			}
+			if res.wasRestore {
+				heading = "Restore Failed"
+				summary = "Could not restore original game files."
+				if res.gameName != "" {
+					summary = fmt.Sprintf("Could not restore original files for %s.", res.gameName)
+				}
+			}
+			m.showError(heading, summary, res.err.Error())
+		} else if res.wasRestore {
 			m.toast("Restore failed: " + res.err.Error())
 		} else {
 			m.toast("Apply failed: " + res.err.Error())

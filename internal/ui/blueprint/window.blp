@@ -33,7 +33,10 @@ Adw.ApplicationWindow main_window {
             MenuButton sidebar_menu_button {
               icon-name: "open-menu-symbolic";
               tooltip-text: "Main Menu";
-              menu-model: primary_menu;
+              popover: PopoverMenu {
+                menu-model: primary_menu;
+                halign: start;
+              };
 
               accessibility {
                 label: "Main Menu";
@@ -141,23 +144,10 @@ Adw.ApplicationWindow main_window {
                 label: "Open Game Details";
               }
 
-              child: Box {
-                orientation: horizontal;
-                spacing: 6;
-                valign: center;
-
-                Label detail_title_label {
-                  label: "";
-                  ellipsize: end;
-                  styles ["heading"]
-                }
-
-                Image {
-                  icon-name: "dialog-information-symbolic";
-                  pixel-size: 14;
-                  valign: center;
-                  styles ["dimmed"]
-                }
+              child: Label detail_title_label {
+                label: "";
+                ellipsize: end;
+                styles ["heading"]
               };
             };
 
@@ -644,6 +634,6 @@ Adw.ApplicationWindow main_window {
 menu primary_menu {
   section {
     item ("_Preferences", "app.preferences")
-    item ("_About Solas", "app.about")
+    item ("_About", "app.about")
   }
 }

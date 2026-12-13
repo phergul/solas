@@ -54,6 +54,7 @@ type Detail struct {
 	hostInfo          host.Info
 	actions           Actions
 	notifyToast       func(string)
+	showError         errorDialogPresenter
 	onEntryUpdated    func(GameEntry)
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis)
 
@@ -78,6 +79,7 @@ func newDetail(
 	hostInfo host.Info,
 	actions Actions,
 	notifyToast func(string),
+	showError errorDialogPresenter,
 	onEntryUpdated func(GameEntry),
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis),
 ) *Detail {
@@ -89,6 +91,7 @@ func newDetail(
 		hostInfo:          hostInfo,
 		actions:           actions,
 		notifyToast:       notifyToast,
+		showError:         showError,
 		onEntryUpdated:    onEntryUpdated,
 		onAnalysisUpdated: onAnalysisUpdated,
 	}
@@ -144,6 +147,7 @@ func newDetail(
 		appCtx,
 		actions,
 		notifyToast,
+		showError,
 		d.currentState,
 		d.handleAnalysisRefreshed,
 	)
@@ -226,6 +230,8 @@ func (d *Detail) wireActionButtons() {
 			if err != nil {
 				if errors.Is(err, steam.ErrSteamRunning) {
 					d.toast("Close Steam before updating Steam launch options")
+				} else if d.showError != nil {
+					d.showError("Steam Update Failed", "Could not update Steam launch options for "+d.current.Game.Name+".", err.Error())
 				} else {
 					d.toast("Failed to update Steam launch options: " + err.Error())
 				}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,8 +19,8 @@ import (
 
 const (
 	defaultUserAgent   = "Solas/0.1"
-	defaultMaxBytes    = 128 << 20 // 128 MiB cap for downloaded archives/DLLs
-	maxExtractedDLLCap = 64 << 20  // 64 MiB cap for a single extracted DLL
+	defaultMaxBytes    = 512 << 20 // 512 MiB cap for downloaded archives/DLLs
+	maxExtractedDLLCap = 256 << 20 // 256 MiB cap for a single extracted DLL
 )
 
 var (
@@ -229,6 +230,8 @@ func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA 
 	if httpClient == nil {
 		httpClient = defaultFetchHTTPClient
 	}
+	slog.Info("downloading artifact", "url", url, "dest", destPath)
+
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", url, err)
@@ -291,6 +294,7 @@ func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA 
 		return "", fmt.Errorf("commit cached file %s: %w", destPath, err)
 	}
 	cleanup = false
+	slog.Info("downloaded artifact", "dest", destPath, "bytes", n, "sha256", actual[:12])
 	return actual, nil
 }
 

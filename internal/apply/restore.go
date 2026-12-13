@@ -3,6 +3,7 @@ package apply
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -87,6 +88,13 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 		return RestoreResult{}, fmt.Errorf("clean up backup directory %s: %w", backupDir, err)
 	}
 
+	slog.Info("restored mods",
+		"app_id", id,
+		"target_dir", manifest.TargetDir,
+		"removed", len(res.RemovedFiles),
+		"restored", len(res.RestoredFiles),
+		"user_reg_reverted", res.UserRegReverted,
+	)
 	return res, nil
 }
 
