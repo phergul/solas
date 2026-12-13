@@ -466,10 +466,39 @@ Adw.ApplicationWindow main_window {
                                 };
                               }
 
-                              Adw.SwitchRow row_mod_renodx {
+                              Adw.ExpanderRow row_mod_renodx {
                                 title: "RenoDX";
                                 subtitle: "Native HDR tone-mapping addon";
+                                show-enable-switch: true;
                                 use-markup: false;
+
+                                Adw.ActionRow row_mod_renodx_addon {
+                                  title: "Addon";
+                                  subtitle: "Automatic";
+                                  activatable: true;
+                                  use-markup: false;
+
+                                  [suffix]
+                                  Box {
+                                    orientation: horizontal;
+                                    spacing: 6;
+                                    valign: center;
+
+                                    Button btn_renodx_addon_reset {
+                                      icon-name: "edit-undo-symbolic";
+                                      tooltip-text: "Use automatic match";
+                                      valign: center;
+                                      visible: false;
+                                      styles ["flat"]
+                                    }
+
+                                    Image {
+                                      icon-name: "go-next-symbolic";
+                                      valign: center;
+                                      styles ["dim-label"]
+                                    }
+                                  }
+                                }
                               }
 
                               Adw.SwitchRow row_mod_optiscaler {
@@ -766,4 +795,64 @@ Adw.PreferencesDialog settings_dialog {
       }
     }
   }
+}
+
+Adw.Dialog renodx_picker_dialog {
+  title: "Select RenoDX Addon";
+  content-width: 540;
+  content-height: 560;
+
+  child: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    [top]
+    Box {
+      margin-start: 12;
+      margin-end: 12;
+      margin-top: 6;
+      margin-bottom: 10;
+
+      SearchEntry renodx_picker_search {
+        placeholder-text: "Search game or .addon filename…";
+        hexpand: true;
+      }
+    }
+
+    content: Stack renodx_picker_stack {
+      vexpand: true;
+
+      StackPage {
+        name: "list";
+        child: ScrolledWindow {
+          hscrollbar-policy: never;
+          vexpand: true;
+
+          child: Adw.Clamp {
+            maximum-size: 540;
+            margin-start: 12;
+            margin-end: 12;
+            margin-top: 4;
+            margin-bottom: 16;
+
+            child: ListBox renodx_picker_list {
+              selection-mode: none;
+              valign: start;
+              styles ["boxed-list"]
+            };
+          };
+        };
+      }
+
+      StackPage {
+        name: "empty";
+        child: Adw.StatusPage renodx_picker_empty {
+          icon-name: "system-search-symbolic";
+          title: "No Matching Addons";
+          description: "Try a different game title or addon filename.";
+          styles ["compact"]
+        };
+      }
+    };
+  };
 }

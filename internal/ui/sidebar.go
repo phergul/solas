@@ -125,12 +125,7 @@ func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 		return
 	}
 	updateEntry := func(e *GameEntry) {
-		e.RenoDX = nil
-		if !e.Analysis.IsNativeLinux {
-			if m, ok := idx.MatchRenoDX(e.Game.AppID, e.Game.Name, e.Analysis.Arch); ok {
-				e.RenoDX = &m
-			}
-		}
+		e.RenoDX = matchRenoDXEntry(idx, *e)
 	}
 	for i := range s.allEntries {
 		updateEntry(&s.allEntries[i])

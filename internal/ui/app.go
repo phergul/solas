@@ -91,9 +91,10 @@ type App struct {
 	actions      Actions
 	smokeExit    bool
 
-	sidebar  *Sidebar
-	detail   *Detail
-	settings *SettingsDialog
+	sidebar    *Sidebar
+	detail     *Detail
+	settings   *SettingsDialog
+	catalogIdx catalog.Index
 
 	scanMu      sync.Mutex
 	scanGen     uint64
@@ -172,6 +173,15 @@ func (a *App) activate() {
 	a.sidebar = newSidebar(builder, a.handleGameSelected, a.startScan)
 	a.settings = newSettingsDialog(builder, a.window, detailActions, a.showToast, a.handleCatalogUpdated)
 
+	if detailActions.LoadCatalog != nil {
+		if idx, err := detailActions.LoadCatalog(); err == nil {
+			a.catalogIdx = idx
+			if a.detail != nil {
+				a.detail.SetCatalog(idx)
+			}
+		}
+	}
+
 	a.prefsAction = gio.NewSimpleAction("preferences", nil)
 	a.onPreferences = func(_ gio.SimpleAction, _ uintptr) {
 		if a.settings != nil {
@@ -238,19 +248,39 @@ func (a *App) handleCatalogUpdated(idx catalog.Index) {
 	if !idx.HasRenoDXData() {
 		return
 	}
+	a.catalogIdx = idx
+	if a.detail != nil {
+		a.detail.SetCatalog(idx)
+	}
 	if a.sidebar != nil {
 		a.sidebar.UpdateRenoDXMatches(idx)
 	}
 	if a.detail != nil && a.detail.hasCurrent {
 		cur := a.detail.current
-		var match *catalog.RenoDXMatch
-		if !cur.Analysis.IsNativeLinux {
-			if m, ok := idx.MatchRenoDX(cur.Game.AppID, cur.Game.Name, cur.Analysis.Arch); ok {
-				match = &m
-			}
-		}
-		a.detail.UpdateRenoDX(match)
+		a.detail.UpdateRenoDX(matchRenoDXEntry(idx, cur))
 	}
+}
+
+func matchRenoDXEntry(idx catalog.Index, entry GameEntry) *catalog.RenoDXMatch {
+	if entry.Analysis.IsNativeLinux || !idx.HasRenoDXData() {
+		return nil
+	}
+	primaryExe := entry.Analysis.PrimaryExe
+	if primaryExe == "" {
+		primaryExe = entry.Analysis.PrimaryRelExe
+	}
+	m, ok := idx.MatchRenoDXForGame(catalog.MatchQuery{
+		AppID:      entry.Game.AppID,
+		GameName:   entry.Game.Name,
+		InstallDir: entry.Game.InstallDir,
+		PrimaryExe: primaryExe,
+		Arch:       entry.Analysis.Arch,
+		Engine:     entry.Analysis.Engine,
+	})
+	if !ok {
+		return nil
+	}
+	return &m
 }
 
 func (a *App) handleGameSelected(entry GameEntry) {
@@ -318,6 +348,15 @@ func (a *App) applyPendingScan() {
 
 	if msg == nil || msg.gen != currentGen {
 		return
+	}
+
+	if a.actions.LoadCatalog != nil {
+		if idx, err := a.actions.LoadCatalog(); err == nil && idx.HasRenoDXData() {
+			a.catalogIdx = idx
+			if a.detail != nil {
+				a.detail.SetCatalog(idx)
+			}
+		}
 	}
 
 	if a.sidebar != nil {
@@ -405,7 +444,15 @@ func smokeActions() Actions {
 		},
 		LoadSettings: func() (config.AppSettings, error) { return config.AppSettings{}, nil },
 		SaveSettings: func(config.AppSettings) error { return nil },
-		LoadCatalog:  func() (catalog.Index, error) { return catalog.Index{}, nil },
+		LoadCatalog: func() (catalog.Index, error) {
+			return catalog.Index{
+				RenoDX: []catalog.RenoDXMod{
+					{GameName: "Cyberpunk 2077", SteamAppID: "1091500", Addon64: "renodx-cp2077.addon64", Status: "Working"},
+					{GameName: "Unreal Engine", Addon64: "renodx-unrealengine.addon64", Generic: true},
+					{GameName: "Unity Engine", Addon64: "renodx-unityengine.addon64", Generic: true},
+				},
+			}, nil
+		},
 		InspectCache: func() (fetch.CacheSummary, error) { return fetch.CacheSummary{}, nil },
 		ClearCache:   func() (int, error) { return 0, nil },
 		OpenPath:     func(string) error { return nil },

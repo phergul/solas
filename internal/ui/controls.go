@@ -36,8 +36,13 @@ type detailControls struct {
 	userGamescopeEnabled bool
 	userReShadeMode      config.ReShadeMode
 	wasGamescopeImplied  bool
+	catalogIdx           catalog.Index
+	currentArch          inspect.Arch
 	currentRenoDX        *catalog.RenoDXMatch
-	currentRenoDXAddon   string
+	userRenoDXOverride   string
+	renodxOptions        []catalog.RenoDXOption
+
+	picker *renoDXPickerDialog
 
 	rowHDRMode       *adw.ComboRow
 	rowWaylandDriver *adw.SwitchRow
@@ -55,20 +60,25 @@ type detailControls struct {
 	rowExtraEnv  *adw.EntryRow
 	rowExtraArgs *adw.EntryRow
 
-	rowModReShade    *adw.ComboRow
-	rowModRenoDX     *adw.SwitchRow
-	rowModOptiScaler *adw.SwitchRow
-	rowModAltProxy   *adw.SwitchRow
+	rowModReShade        *adw.ComboRow
+	rowModRenoDX         *adw.ExpanderRow
+	rowModRenoDXAddon    *adw.ActionRow
+	btnRenoDXAddonReset  *gtk.Button
+	rowModOptiScaler     *adw.SwitchRow
+	rowModAltProxy       *adw.SwitchRow
 
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
-	notifyCallbacks []*func(gobject.Object, uintptr)
-	entryCallbacks  []*func(adw.EntryRow)
+	notifyCallbacks   []*func(gobject.Object, uintptr)
+	entryCallbacks    []*func(adw.EntryRow)
+	cbRenoDXPick      func(adw.ActionRow)
+	cbRenoDXResetPick func(gtk.Button)
 }
 
-func newDetailControls(builder *gtk.Builder, hostInfo host.Info, onChanged func()) *detailControls {
+func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow, hostInfo host.Info, onChanged func()) *detailControls {
 	c := &detailControls{
 		hostInfo:  hostInfo,
 		onChanged: onChanged,
+		picker:    newRenoDXPickerDialog(builder, parentWindow),
 	}
 
 	c.rowHDRMode = getComboRow(builder, "row_hdr_mode")
@@ -88,7 +98,9 @@ func newDetailControls(builder *gtk.Builder, hostInfo host.Info, onChanged func(
 	c.rowExtraArgs = getEntryRow(builder, "row_extra_args")
 
 	c.rowModReShade = getComboRow(builder, "row_mod_reshade")
-	c.rowModRenoDX = getSwitchRow(builder, "row_mod_renodx")
+	c.rowModRenoDX = getExpanderRow(builder, "row_mod_renodx")
+	c.rowModRenoDXAddon = getActionRow(builder, "row_mod_renodx_addon")
+	c.btnRenoDXAddonReset = getButton(builder, "btn_renodx_addon_reset")
 	c.rowModOptiScaler = getSwitchRow(builder, "row_mod_optiscaler")
 	c.rowModAltProxy = getSwitchRow(builder, "row_mod_alt_proxy")
 
@@ -165,7 +177,7 @@ func (c *detailControls) wireSignals() {
 	}
 	if c.rowModReShade != nil {
 		c.connectProp(&c.rowModReShade.Object, "selected", func() {
-			if c.rowModRenoDX == nil || !c.rowModRenoDX.GetActive() {
+			if !c.isRenoDXActive() {
 				c.userReShadeMode = c.selectedReShadeMode()
 			}
 			c.syncDependentSensitivity()
@@ -190,7 +202,6 @@ func (c *detailControls) wireSignals() {
 		c.rowGameMode,
 		c.rowMangoHud,
 		c.rowLSFGVK,
-		c.rowModRenoDX,
 		c.rowModOptiScaler,
 		c.rowModAltProxy,
 	} {
@@ -201,6 +212,39 @@ func (c *detailControls) wireSignals() {
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
+	}
+
+	if c.rowModRenoDX != nil {
+		c.connectProp(&c.rowModRenoDX.Object, "enable-expansion", func() {
+			if c.rowModRenoDX.GetEnableExpansion() && c.currentRenoDX == nil && c.userRenoDXOverride == "" {
+				c.rowModRenoDX.SetExpanded(true)
+			}
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		})
+	}
+	if c.rowModRenoDXAddon != nil {
+		c.cbRenoDXPick = func(_ adw.ActionRow) {
+			if c.picker == nil {
+				return
+			}
+			c.picker.Present(c.renodxOptions, c.currentRenoDX, c.userRenoDXOverride, func(chosen string) {
+				c.userRenoDXOverride = strings.TrimSpace(chosen)
+				c.updateRenoDXAddonRow()
+				c.syncDependentSensitivity()
+				c.emitChanged()
+			})
+		}
+		c.rowModRenoDXAddon.ConnectActivated(&c.cbRenoDXPick)
+	}
+	if c.btnRenoDXAddonReset != nil {
+		c.cbRenoDXResetPick = func(_ gtk.Button) {
+			c.userRenoDXOverride = ""
+			c.updateRenoDXAddonRow()
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		}
+		c.btnRenoDXAddonReset.ConnectClicked(&c.cbRenoDXResetPick)
 	}
 
 	if c.rowGamescope != nil {
@@ -255,6 +299,10 @@ func (c *detailControls) emitChanged() {
 	c.onChanged()
 }
 
+func (c *detailControls) setCatalog(idx catalog.Index) {
+	c.catalogIdx = idx
+}
+
 func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) {
 	c.populating = true
 	defer func() { c.populating = false }()
@@ -263,8 +311,9 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.userGamescopeEnabled = cfg.Gamescope.Enabled
 	c.userReShadeMode = cfg.Mods.ReShade
 	c.wasGamescopeImplied = false
+	c.currentArch = analysis.Arch
 	c.currentRenoDX = renodx
-	c.currentRenoDXAddon = cfg.Mods.RenoDXAddon
+	c.userRenoDXOverride = deriveRenoDXOverride(cfg.Mods.RenoDXAddon, renodx)
 
 	if c.rowHDRMode != nil {
 		c.rowHDRMode.SetSelected(hdrModeToIndex(cfg.HDRMode))
@@ -315,7 +364,8 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 		c.rowModReShade.SetSelected(reshadeModeToIndex(cfg.Mods.ReShade))
 	}
 	if c.rowModRenoDX != nil {
-		c.rowModRenoDX.SetActive(cfg.Mods.RenoDX)
+		c.rowModRenoDX.SetEnableExpansion(cfg.Mods.RenoDX)
+		c.rowModRenoDX.SetExpanded(cfg.Mods.RenoDX && (c.userRenoDXOverride != "" || renodx == nil))
 	}
 	if c.rowModOptiScaler != nil {
 		c.rowModOptiScaler.SetActive(cfg.Mods.OptiScaler)
@@ -327,25 +377,76 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.updateHDRSubtitle(cfg.HDRMode)
 	c.updateRenoDX(cfg.Mods.RenoDX, cfg.Mods.RenoDXAddon, renodx)
 	c.syncDependentSensitivity()
-	_ = analysis
 }
 
 func (c *detailControls) updateRenoDX(enabled bool, configuredAddon string, match *catalog.RenoDXMatch) {
+	prevPop := c.populating
+	c.populating = true
+	defer func() { c.populating = prevPop }()
+
 	c.currentRenoDX = match
-	c.currentRenoDXAddon = strings.TrimSpace(configuredAddon)
+	if strings.TrimSpace(configuredAddon) != "" || c.userRenoDXOverride == "" {
+		c.userRenoDXOverride = deriveRenoDXOverride(configuredAddon, match)
+	}
+	c.renodxOptions = c.catalogIdx.ListRenoDXAddons(c.currentArch)
+	c.updateRenoDXAddonRow()
+	c.updateRenoDXRowSubtitle(enabled)
+}
+
+func (c *detailControls) updateRenoDXAddonRow() {
+	if c.rowModRenoDXAddon == nil {
+		return
+	}
+	hasOptions := len(c.renodxOptions) > 0 || c.userRenoDXOverride != ""
+	c.rowModRenoDXAddon.SetSensitive(hasOptions)
+
+	switch {
+	case c.userRenoDXOverride != "":
+		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("%s (Manual override)", c.userRenoDXOverride))
+	case c.currentRenoDX != nil && c.currentRenoDX.Generic:
+		engineLabel := c.currentRenoDX.GameName
+		if engineLabel == "" {
+			engineLabel = "Engine"
+		}
+		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("Automatic (%s, Generic %s)", c.currentRenoDX.AddonName, engineLabel))
+	case c.currentRenoDX != nil:
+		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("Automatic (%s)", c.currentRenoDX.AddonName))
+	case hasOptions:
+		c.rowModRenoDXAddon.SetSubtitle("None selected")
+	default:
+		c.rowModRenoDXAddon.SetSubtitle("No catalog addons available")
+	}
+
+	if c.btnRenoDXAddonReset != nil {
+		c.btnRenoDXAddonReset.SetVisible(c.userRenoDXOverride != "")
+	}
+}
+
+func (c *detailControls) updateRenoDXRowSubtitle(enabled bool) {
 	if c.rowModRenoDX == nil {
 		return
 	}
+	hasCatalogOptions := len(c.renodxOptions) > 0
 	switch {
-	case match != nil:
-		sub := match.AddonName
-		if status := catalog.NormalizeRenoDXStatus(match.Status); status != "" {
-			sub = fmt.Sprintf("%s (%s)", match.AddonName, status)
+	case c.userRenoDXOverride != "":
+		c.rowModRenoDX.SetSubtitle(fmt.Sprintf("%s (Override)", c.userRenoDXOverride))
+		c.rowModRenoDX.SetSensitive(true)
+	case c.currentRenoDX != nil && c.currentRenoDX.Generic:
+		engineLabel := c.currentRenoDX.GameName
+		if engineLabel == "" {
+			engineLabel = "Engine"
+		}
+		c.rowModRenoDX.SetSubtitle(fmt.Sprintf("%s (Generic %s)", c.currentRenoDX.AddonName, engineLabel))
+		c.rowModRenoDX.SetSensitive(true)
+	case c.currentRenoDX != nil:
+		sub := c.currentRenoDX.AddonName
+		if status := catalog.NormalizeRenoDXStatus(c.currentRenoDX.Status); status != "" {
+			sub = fmt.Sprintf("%s (%s)", c.currentRenoDX.AddonName, status)
 		}
 		c.rowModRenoDX.SetSubtitle(sub)
 		c.rowModRenoDX.SetSensitive(true)
-	case c.currentRenoDXAddon != "":
-		c.rowModRenoDX.SetSubtitle(c.currentRenoDXAddon)
+	case hasCatalogOptions:
+		c.rowModRenoDX.SetSubtitle("No automatic match")
 		c.rowModRenoDX.SetSensitive(true)
 	case enabled:
 		c.rowModRenoDX.SetSubtitle("No matching addon in catalog")
@@ -423,8 +524,8 @@ func (c *detailControls) syncDependentSensitivity() {
 	}
 
 	if c.rowModReShade != nil && c.rowModRenoDX != nil {
-		renodxActive := c.rowModRenoDX.GetActive()
-		c.updateRenoDX(renodxActive, c.currentRenoDXAddon, c.currentRenoDX)
+		renodxActive := c.isRenoDXActive()
+		c.updateRenoDXRowSubtitle(renodxActive)
 		if renodxActive {
 			c.rowModReShade.SetSelected(reshadeIndexAddon)
 			c.rowModReShade.SetSensitive(false)
@@ -514,23 +615,20 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 	}
 
 	cfg.Mods.ReShade = c.userReShadeMode
-	if c.rowModRenoDX != nil {
-		cfg.Mods.RenoDX = c.rowModRenoDX.GetActive()
-	}
+	cfg.Mods.RenoDX = c.isRenoDXActive()
 	if c.rowModOptiScaler != nil {
 		cfg.Mods.OptiScaler = c.rowModOptiScaler.GetActive()
 	}
 	if c.rowModAltProxy != nil {
 		cfg.Mods.AltProxyFallback = c.rowModAltProxy.GetActive()
 	}
-	if cfg.Mods.RenoDX {
-		cfg.Mods.RenoDXAddon = prev.Mods.RenoDXAddon
-		if cfg.Mods.RenoDXAddon == "" && renodx != nil {
-			cfg.Mods.RenoDXAddon = renodx.AddonName
-		}
-	} else if renodx == nil || !strings.EqualFold(prev.Mods.RenoDXAddon, renodx.AddonName) {
-		// Preserve any user-specified custom addon name; clear auto-matched name when RenoDX is turned off.
-		cfg.Mods.RenoDXAddon = prev.Mods.RenoDXAddon
+	switch {
+	case c.userRenoDXOverride != "":
+		cfg.Mods.RenoDXAddon = c.userRenoDXOverride
+	case cfg.Mods.RenoDX && renodx != nil:
+		cfg.Mods.RenoDXAddon = renodx.AddonName
+	default:
+		cfg.Mods.RenoDXAddon = ""
 	}
 
 	// Preserve any explicit proxy override, or persist non-default detected proxies
@@ -546,6 +644,21 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 
 	cfg.Normalize()
 	return cfg
+}
+
+func (c *detailControls) isRenoDXActive() bool {
+	return c.rowModRenoDX != nil && c.rowModRenoDX.GetEnableExpansion()
+}
+
+func deriveRenoDXOverride(configuredAddon string, match *catalog.RenoDXMatch) string {
+	addon := strings.TrimSpace(configuredAddon)
+	if addon == "" {
+		return ""
+	}
+	if match != nil && strings.EqualFold(addon, match.AddonName) {
+		return ""
+	}
+	return addon
 }
 
 func (c *detailControls) selectedReShadeMode() config.ReShadeMode {

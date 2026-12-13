@@ -457,3 +457,167 @@ func TestNormalizeRenoDXStatus(t *testing.T) {
 		t.Fatalf("parsed mods = %+v, want single mod with Status=Working", mods)
 	}
 }
+
+func TestMatchRenoDXExeDirAndEngineFallback(t *testing.T) {
+	mods := ParseRenoDXModsMarkdown(sampleRenoDXModsMD)
+	assets, err := ParseRenoDXSnapshotJSON([]byte(sampleSnapshotJSON))
+	if err != nil {
+		t.Fatalf("ParseRenoDXSnapshotJSON failed: %v", err)
+	}
+	idx := Index{
+		RenoDX:       mods,
+		RenoDXAssets: assets,
+	}
+
+	t.Run("exe name matches when Steam title is stylized/localized", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName:   "ニーア オートマタ",
+			InstallDir: "/steam/steamapps/common/SomeFolder",
+			PrimaryExe: "/steam/steamapps/common/SomeFolder/NieRAutomata.exe",
+			Arch:       inspect.ArchX64,
+		})
+		if !ok || m.AddonName != "renodx-nierautomata.addon64" || m.MatchKind != "exe" || m.Generic {
+			t.Fatalf("got (%+v, %v), want renodx-nierautomata.addon64 kind=exe generic=false", m, ok)
+		}
+	})
+
+	t.Run("UE Win64-Shipping exe suffix stripped for slug matching", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName:   "Expedition 33 (Preview)",
+			InstallDir: "/steam/steamapps/common/Sandfall",
+			PrimaryExe: "/steam/steamapps/common/Sandfall/Binaries/Win64/ClairObscur_Expedition33-Win64-Shipping.exe",
+			Arch:       inspect.ArchX64,
+			Engine:     inspect.EngineUnreal,
+		})
+		if !ok || m.AddonName != "renodx-clairobscur_expedition33.addon64" || m.MatchKind != "exe" || m.Generic {
+			t.Fatalf("got (%+v, %v), want renodx-clairobscur_expedition33.addon64 kind=exe generic=false", m, ok)
+		}
+	})
+
+	t.Run("install dir matches when Steam title differs", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName:   "CDPR RPG",
+			InstallDir: "/steam/steamapps/common/Cyberpunk 2077",
+			PrimaryExe: "/steam/steamapps/common/Cyberpunk 2077/bin/x64/Game.exe",
+			Arch:       inspect.ArchX64,
+		})
+		if !ok || m.AddonName != "renodx-cp2077.addon64" || m.MatchKind != "dir" || m.Generic {
+			t.Fatalf("got (%+v, %v), want renodx-cp2077.addon64 kind=dir generic=false", m, ok)
+		}
+	})
+
+	t.Run("generic exe and folder names never false-match", func(t *testing.T) {
+		if m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName:   "Totally Unrelated Indie",
+			InstallDir: "/steam/steamapps/common/Game",
+			PrimaryExe: "/steam/steamapps/common/Game/Launcher.exe",
+			Arch:       inspect.ArchX64,
+		}); ok {
+			t.Fatalf("expected no match for generic exe/dir, got %+v", m)
+		}
+	})
+
+	t.Run("generic Unreal Engine fallback flagged Generic=true", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName:   "Unmatched UE5 Demo",
+			InstallDir: "/steam/steamapps/common/UnmatchedUE5",
+			PrimaryExe: "/steam/steamapps/common/UnmatchedUE5/Unmatched-Win64-Shipping.exe",
+			Arch:       inspect.ArchX64,
+			Engine:     inspect.EngineUnreal,
+		})
+		if !ok || m.AddonName != "renodx-unrealengine.addon64" || !m.Generic || m.MatchKind != "engine" {
+			t.Fatalf("got (%+v, %v), want renodx-unrealengine.addon64 generic=true kind=engine", m, ok)
+		}
+	})
+
+	t.Run("UE-Extended preferred over generic unrealengine when present", func(t *testing.T) {
+		withExtended := idx
+		withExtended.RenoDXAssets = append([]RenoDXAsset(nil), idx.RenoDXAssets...)
+		withExtended.RenoDXAssets = append(withExtended.RenoDXAssets, RenoDXAsset{
+			Name:        "renodx-ue-extended.addon64",
+			DownloadURL: "https://example.invalid/renodx-ue-extended.addon64",
+		})
+		m, ok := withExtended.MatchRenoDXForGame(MatchQuery{
+			GameName: "Unmatched UE5 Title",
+			Arch:     inspect.ArchX64,
+			Engine:   inspect.EngineUnreal,
+		})
+		if !ok || m.AddonName != "renodx-ue-extended.addon64" || !m.Generic || m.MatchKind != "engine" {
+			t.Fatalf("got (%+v, %v), want renodx-ue-extended.addon64 generic=true kind=engine", m, ok)
+		}
+	})
+
+	t.Run("generic Unity fallback flagged Generic=true", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName: "Big Walk",
+			Arch:     inspect.ArchX64,
+			Engine:   inspect.EngineUnity,
+		})
+		if !ok || m.AddonName != "renodx-unity.addon64" || !m.Generic || m.MatchKind != "engine" {
+			t.Fatalf("got (%+v, %v), want renodx-unity.addon64 generic=true kind=engine", m, ok)
+		}
+	})
+
+	t.Run("bespoke game match beats generic engine fallback", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName: "METAL GEAR SOLID Δ: SNAKE EATER",
+			Arch:     inspect.ArchX64,
+			Engine:   inspect.EngineUnreal,
+		})
+		if !ok || m.AddonName != "renodx-mgsdelta.addon64" || m.Generic {
+			t.Fatalf("got (%+v, %v), want bespoke renodx-mgsdelta.addon64 generic=false", m, ok)
+		}
+	})
+}
+
+func TestListRenoDXAddonsArchFilteringAndOrdering(t *testing.T) {
+	mods := ParseRenoDXModsMarkdown(sampleRenoDXModsMD)
+	assets, err := ParseRenoDXSnapshotJSON([]byte(sampleSnapshotJSON))
+	if err != nil {
+		t.Fatalf("ParseRenoDXSnapshotJSON failed: %v", err)
+	}
+	idx := Index{
+		RenoDX:       mods,
+		RenoDXAssets: assets,
+	}
+
+	x64Opts := idx.ListRenoDXAddons(inspect.ArchX64)
+	if len(x64Opts) == 0 {
+		t.Fatalf("expected non-empty x64 addon options")
+	}
+	// Generic addons must appear first with friendly engine names (never blank "Engine").
+	if !x64Opts[0].Generic || !x64Opts[1].Generic {
+		t.Errorf("expected generic engine options first, got first two: %+v, %+v", x64Opts[0], x64Opts[1])
+	}
+	if x64Opts[0].GameName != "Unity" || x64Opts[1].GameName != "Unreal Engine" {
+		t.Errorf("expected friendly generic engine names, got %q and %q", x64Opts[0].GameName, x64Opts[1].GameName)
+	}
+	for _, opt := range x64Opts {
+		if opt.Arch != string(inspect.ArchX64) {
+			t.Errorf("x64 ListRenoDXAddons returned non-x64 option: %+v", opt)
+		}
+	}
+
+	// Regression: a bespoke game row that links to a generic engine addon must not rename the generic addon to the game title.
+	idxWithGameUsingUE := Index{
+		RenoDX: []RenoDXMod{
+			{
+				GameName: "S.T.A.L.K.E.R. 2: Heart of Chornobyl",
+				Addon64:  "renodx-unrealengine.addon64",
+				Generic:  true,
+			},
+		},
+		RenoDXAssets: []RenoDXAsset{
+			{Name: "renodx-unrealengine.addon64", DownloadURL: "https://example.invalid/renodx-unrealengine.addon64"},
+		},
+	}
+	opts := idxWithGameUsingUE.ListRenoDXAddons(inspect.ArchX64)
+	if len(opts) != 1 || opts[0].GameName != "Unreal Engine" {
+		t.Errorf("expected generic UE addon display name %q, got %+v", "Unreal Engine", opts)
+	}
+
+	x86Opts := idx.ListRenoDXAddons(inspect.ArchX86)
+	if len(x86Opts) != 1 || x86Opts[0].AddonName != "renodx-bioshock.addon32" {
+		t.Errorf("x86 ListRenoDXAddons = %+v, want only renodx-bioshock.addon32", x86Opts)
+	}
+}

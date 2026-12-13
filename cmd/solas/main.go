@@ -222,7 +222,13 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 		}
 		if renodxMatch != nil {
 			label := renodxMatch.AddonName
-			if renodxMatch.Status != "" {
+			if renodxMatch.Generic {
+				engineLabel := renodxMatch.GameName
+				if engineLabel == "" {
+					engineLabel = "engine"
+				}
+				label = fmt.Sprintf("%s (generic %s fallback)", label, engineLabel)
+			} else if renodxMatch.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, renodxMatch.Status)
 			}
 			fmt.Fprintf(w, "RenoDX Match:     %s\n", label)
@@ -372,7 +378,18 @@ func matchRenoDXForGame(idx catalog.Index, game steam.Game, analysis inspect.Ana
 	if analysis.IsNativeLinux || !idx.HasRenoDXData() {
 		return nil
 	}
-	m, ok := idx.MatchRenoDX(game.AppID, game.Name, analysis.Arch)
+	primaryExe := analysis.PrimaryExe
+	if primaryExe == "" {
+		primaryExe = analysis.PrimaryRelExe
+	}
+	m, ok := idx.MatchRenoDXForGame(catalog.MatchQuery{
+		AppID:      game.AppID,
+		GameName:   game.Name,
+		InstallDir: game.InstallDir,
+		PrimaryExe: primaryExe,
+		Arch:       analysis.Arch,
+		Engine:     analysis.Engine,
+	})
 	if !ok {
 		return nil
 	}
@@ -517,6 +534,9 @@ func printScanTable(w io.Writer, entries []ui.GameEntry) {
 		renodx := "-"
 		if e.RenoDX != nil {
 			renodx = e.RenoDX.AddonName
+			if e.RenoDX.Generic {
+				renodx += " (generic)"
+			}
 		}
 		antiCheat := joinAntiCheat(e.Analysis.AntiCheat)
 		exe := e.Analysis.PrimaryRelExe

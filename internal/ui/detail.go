@@ -49,6 +49,7 @@ type Detail struct {
 	hasCurrent bool
 	current    GameEntry
 	currentCfg config.GameConfig
+	catalogIdx catalog.Index
 
 	// Retained GTK signal closures.
 	cbInfoClicked     func(gtk.Button)
@@ -121,7 +122,7 @@ func newDetail(
 		d.heroBadges = gtk.BoxNewFromInternalPtr(obj.GoPointer())
 	}
 
-	d.controls = newDetailControls(builder, hostInfo, d.handleControlsChanged)
+	d.controls = newDetailControls(builder, parentWindow, hostInfo, d.handleControlsChanged)
 	d.preview = newDetailPreview(builder, actions.OpenPath)
 	d.modOps = newDetailModOps(
 		builder,
@@ -312,6 +313,16 @@ func (d *Detail) handleControlsChanged() {
 	d.refreshPreview()
 }
 
+func (d *Detail) SetCatalog(idx catalog.Index) {
+	d.catalogIdx = idx
+	if d.controls != nil {
+		d.controls.setCatalog(idx)
+		if d.hasCurrent {
+			d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, d.current.RenoDX)
+		}
+	}
+}
+
 func (d *Detail) UpdateRenoDX(match *catalog.RenoDXMatch) {
 	if !d.hasCurrent {
 		return
@@ -459,10 +470,20 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 	}
 
 	if entry.RenoDX != nil {
-		lbl := gtk.NewLabel("RenoDX")
+		pillText := "RenoDX"
+		tooltip := "RenoDX addon available: " + entry.RenoDX.AddonName
+		if entry.RenoDX.Generic {
+			pillText = "RenoDX (Generic)"
+			engineLabel := entry.RenoDX.GameName
+			if engineLabel == "" {
+				engineLabel = "Engine"
+			}
+			tooltip = fmt.Sprintf("Generic %s fallback: %s", engineLabel, entry.RenoDX.AddonName)
+		}
+		lbl := gtk.NewLabel(pillText)
 		lbl.AddCssClass("caption")
 		lbl.AddCssClass("hero-pill-accent")
-		lbl.SetTooltipText("RenoDX addon available: " + entry.RenoDX.AddonName)
+		lbl.SetTooltipText(tooltip)
 		d.heroBadges.Append(&lbl.Widget)
 	}
 

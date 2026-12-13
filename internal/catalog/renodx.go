@@ -47,7 +47,19 @@ type RenoDXMatch struct {
 	Status      string `json:"status,omitempty"`
 	Maintainer  string `json:"maintainer,omitempty"`
 	Notes       string `json:"notes,omitempty"`
+	Generic     bool   `json:"generic,omitempty"`
 	MatchKind   string `json:"match_kind,omitempty"`
+}
+
+// RenoDXOption describes a selectable .addon64/.addon32 entry from the cached catalog.
+type RenoDXOption struct {
+	AddonName   string
+	GameName    string
+	DownloadURL string
+	SHA256      string
+	Arch        string
+	Status      string
+	Generic     bool
 }
 
 var (
@@ -354,9 +366,7 @@ func parseModsTableRow(cells []string, cols modsTableColumns, inGenericSection b
 		return RenoDXMod{}, false
 	}
 
-	mod.Generic = inGenericSection || isGenericModName(mod.GameName) ||
-		(mod.Addon64 != "" && isGenericAddonFilename(mod.Addon64)) ||
-		(mod.Addon32 != "" && isGenericAddonFilename(mod.Addon32))
+	mod.Generic = isGenericModRow(mod.GameName, mod.Addon64, mod.Addon32, inGenericSection)
 
 	return mod, true
 }
@@ -380,9 +390,7 @@ func parseModsBulletLine(line string, inGenericSection bool) (RenoDXMod, bool) {
 		return RenoDXMod{}, false
 	}
 	mod.GameName = name
-	mod.Generic = inGenericSection || isGenericModName(mod.GameName) ||
-		(mod.Addon64 != "" && isGenericAddonFilename(mod.Addon64)) ||
-		(mod.Addon32 != "" && isGenericAddonFilename(mod.Addon32))
+	mod.Generic = isGenericModRow(mod.GameName, mod.Addon64, mod.Addon32, inGenericSection)
 	return mod, true
 }
 

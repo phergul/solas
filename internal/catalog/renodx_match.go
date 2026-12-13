@@ -1,15 +1,29 @@
 package catalog
 
 import (
+	"cmp"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/phergul/solas/internal/inspect"
 )
 
+// MatchQuery supplies Steam and binary inspection signals for matching a RenoDX addon.
+type MatchQuery struct {
+	AppID      string
+	GameName   string
+	InstallDir string
+	PrimaryExe string
+	Arch       inspect.Arch
+	Engine     inspect.Engine
+}
+
 var (
-	reTechParen = regexp.MustCompile(`(?i)\((?:dx9|dx10|dx11|dx12|directx\s*\d+|vulkan|opengl|pc|steam|windows|64-?bit|32-?bit|x64|x86|hdr|win64|win32)\)`)
+	reTechParen  = regexp.MustCompile(`(?i)\((?:dx9|dx10|dx11|dx12|directx\s*\d+|vulkan|opengl|pc|steam|windows|64-?bit|32-?bit|x64|x86|hdr|win64|win32)\)`)
+	reExeSuffix  = regexp.MustCompile(`(?i)(?:[-_\s]+(?:win64|win32|shipping|x64|x86|64|32|dx12|dx11|dx9|d3d12|d3d11|vk|vulkan|steam|retail|release|client|game))+$`)
 
 	editionSuffixes = []string{
 		"game of the year edition",
@@ -62,8 +76,12 @@ var (
 		"universal":    true,
 		"unreal":       true,
 		"unrealengine": true,
+		"ue":           true,
 		"ue4":          true,
 		"ue5":          true,
+		"ueextended":   true,
+		"ue4extended":  true,
+		"ue5extended":  true,
 		"unity":        true,
 		"unityengine":  true,
 		"cryengine":    true,
@@ -78,38 +96,66 @@ var (
 	}
 
 	genericModNames = map[string]bool{
-		"generic":             true,
-		"universal":           true,
-		"unreal engine":       true,
-		"unreal engine 4":     true,
-		"unreal engine 5":     true,
-		"unreal engine 4 5":   true,
-		"unity":               true,
-		"unity engine":        true,
-		"cryengine":           true,
-		"godot":               true,
-		"directx 9":           true,
-		"directx 11":          true,
-		"directx 12":          true,
-		"generic unreal":      true,
-		"generic unity":       true,
+		"generic":                true,
+		"universal":              true,
+		"unreal engine":          true,
+		"unreal engine 4":        true,
+		"unreal engine 5":        true,
+		"unreal engine 4 5":      true,
+		"unreal engine extended": true,
+		"ue extended":            true,
+		"unity":                  true,
+		"unity engine":           true,
+		"cryengine":              true,
+		"godot":                  true,
+		"directx 9":              true,
+		"directx 11":             true,
+		"directx 12":             true,
+		"generic unreal":         true,
+		"generic unity":          true,
+	}
+
+	// Generic executable/directory names that must never be matched as game identifiers.
+	ignoredExeDirSlugs = map[string]bool{
+		"game": true, "start": true, "play": true, "main": true,
+		"client": true, "launcher": true, "bootstrap": true, "shipping": true,
+		"win64": true, "win32": true, "binaries": true, "retail": true,
+		"release": true, "steam": true, "common": true, "steamapps": true,
+		"unreal": true, "unity": true, "godot": true, "demo": true,
+		"gameclient": true, "gamelauncher": true, "application": true,
+	}
+
+	unrealFallbackStems = []string{
+		"ueextended", "ue4extended", "ue5extended",
+		"unrealengine", "unreal", "ue5", "ue4", "ue",
+	}
+	unityFallbackStems = []string{
+		"unityengine", "unity",
 	}
 )
 
-// MatchRenoDX finds the best matching RenoDX .addon64/.addon32 mod in idx for a Steam game.
-// arch should be inspect.ArchX64, inspect.ArchX86, or "" / inspect.ArchUnknown.
+// MatchRenoDX finds the best matching RenoDX .addon64/.addon32 mod in idx by AppID, title, and arch.
 func (idx Index) MatchRenoDX(appID, gameName string, arch inspect.Arch) (RenoDXMatch, bool) {
+	return idx.MatchRenoDXForGame(MatchQuery{
+		AppID:    appID,
+		GameName: gameName,
+		Arch:     arch,
+	})
+}
+
+// MatchRenoDXForGame finds the best matching RenoDX .addon64/.addon32 mod in idx using
+// AppID, game title, install folder, primary executable name, architecture, and engine fallback.
+func (idx Index) MatchRenoDXForGame(q MatchQuery) (RenoDXMatch, bool) {
 	if !idx.HasRenoDXData() {
 		return RenoDXMatch{}, false
 	}
 
-	appID = strings.TrimSpace(appID)
+	appID := strings.TrimSpace(q.AppID)
+	gameName := q.GameName
+	arch := q.Arch
 	strictQuery := normalizeStrictTitle(gameName)
 	canonQuery := normalizeCanonicalTitle(gameName)
 	baseQuery := normalizeEditionStrippedTitle(gameName)
-	if appID == "" && strictQuery == "" {
-		return RenoDXMatch{}, false
-	}
 
 	assetsByName := make(map[string]RenoDXAsset, len(idx.RenoDXAssets))
 	for _, a := range idx.RenoDXAssets {
@@ -131,6 +177,7 @@ func (idx Index) MatchRenoDX(appID, gameName string, arch inspect.Arch) (RenoDXM
 			Status:      mod.Status,
 			Maintainer:  mod.Maintainer,
 			Notes:       mod.Notes,
+			Generic:     mod.Generic,
 			MatchKind:   kind,
 		}, true
 	}
@@ -147,65 +194,87 @@ func (idx Index) MatchRenoDX(appID, gameName string, arch inspect.Arch) (RenoDXM
 		}
 	}
 
-	if strictQuery == "" {
-		return RenoDXMatch{}, false
-	}
-
-	// Tier 2: Exact strict normalized title match against Mods.md aliases.
-	for _, mod := range idx.RenoDX {
-		if mod.Generic {
-			continue
-		}
-		for _, alias := range splitGameAliases(mod.GameName) {
-			if normalizeStrictTitle(alias) == strictQuery {
-				if m, ok := buildModMatch(mod, "exact"); ok {
-					return m, true
-				}
-			}
-		}
-	}
-
-	// Tier 3: Canonical title match (Roman numerals, &/and, optional leading "the").
-	for _, mod := range idx.RenoDX {
-		if mod.Generic {
-			continue
-		}
-		for _, alias := range splitGameAliases(mod.GameName) {
-			if normalizeCanonicalTitle(alias) == canonQuery {
-				if m, ok := buildModMatch(mod, "normalized"); ok {
-					return m, true
-				}
-			}
-		}
-	}
-
-	// Tier 4: Edition-stripped title match (e.g. "Control Ultimate Edition" -> "Control").
-	if baseQuery != "" {
+	if strictQuery != "" {
+		// Tier 2: Exact strict normalized title match against Mods.md aliases.
 		for _, mod := range idx.RenoDX {
 			if mod.Generic {
 				continue
 			}
 			for _, alias := range splitGameAliases(mod.GameName) {
-				if normalizeEditionStrippedTitle(alias) == baseQuery {
-					if m, ok := buildModMatch(mod, "edition"); ok {
+				if normalizeStrictTitle(alias) == strictQuery {
+					if m, ok := buildModMatch(mod, "exact"); ok {
 						return m, true
 					}
 				}
 			}
 		}
+
+		// Tier 3: Canonical title match (Roman numerals, &/and, optional leading "the").
+		for _, mod := range idx.RenoDX {
+			if mod.Generic {
+				continue
+			}
+			for _, alias := range splitGameAliases(mod.GameName) {
+				if normalizeCanonicalTitle(alias) == canonQuery {
+					if m, ok := buildModMatch(mod, "normalized"); ok {
+						return m, true
+					}
+				}
+			}
+		}
+
+		// Tier 4: Edition-stripped title match (e.g. "Control Ultimate Edition" -> "Control").
+		if baseQuery != "" {
+			for _, mod := range idx.RenoDX {
+				if mod.Generic {
+					continue
+				}
+				for _, alias := range splitGameAliases(mod.GameName) {
+					if normalizeEditionStrippedTitle(alias) == baseQuery {
+						if m, ok := buildModMatch(mod, "edition"); ok {
+							return m, true
+						}
+					}
+				}
+			}
+		}
+
+		// Tier 5: Exact compact alphanumeric slug match against Mods.md titles/addon stems,
+		// then snapshot release asset stems (minimum 4 chars to prevent short-slug collisions).
+		querySlugs := make([]string, 0, 2)
+		if s := compactSlug(canonQuery); len(s) >= 4 {
+			querySlugs = append(querySlugs, s)
+		}
+		if s := compactSlug(baseQuery); len(s) >= 4 && (len(querySlugs) == 0 || querySlugs[0] != s) {
+			querySlugs = append(querySlugs, s)
+		}
+
+		if m, ok := idx.matchBySlugs(querySlugs, gameName, arch, "slug", buildModMatch); ok {
+			return m, true
+		}
 	}
 
-	// Tier 5: Exact compact alphanumeric slug match against Mods.md titles/addon stems,
-	// then snapshot release asset stems (minimum 4 chars to prevent short-slug collisions).
-	querySlugs := make([]string, 0, 2)
-	if s := compactSlug(canonQuery); len(s) >= 4 {
-		querySlugs = append(querySlugs, s)
-	}
-	if s := compactSlug(baseQuery); len(s) >= 4 && (len(querySlugs) == 0 || querySlugs[0] != s) {
-		querySlugs = append(querySlugs, s)
+	// Tier 6: Install folder name and primary executable name slug fallback.
+	if m, ok := idx.matchByExeOrDir(q, buildModMatch); ok {
+		return m, true
 	}
 
-	for _, qSlug := range querySlugs {
+	// Tier 7: Generic engine fallback (Unreal Engine / Unity) clearly flagged Generic=true.
+	if m, ok := idx.matchGenericEngine(q.Engine, arch, buildModMatch); ok {
+		return m, true
+	}
+
+	return RenoDXMatch{}, false
+}
+
+func (idx Index) matchBySlugs(
+	slugs []string,
+	gameName string,
+	arch inspect.Arch,
+	kind string,
+	buildModMatch func(RenoDXMod, string) (RenoDXMatch, bool),
+) (RenoDXMatch, bool) {
+	for _, qSlug := range slugs {
 		for _, mod := range idx.RenoDX {
 			if mod.Generic {
 				continue
@@ -225,15 +294,14 @@ func (idx Index) MatchRenoDX(appID, gameName string, arch inspect.Arch) (RenoDXM
 				}
 			}
 			if matched {
-				if m, ok := buildModMatch(mod, "slug"); ok {
+				if m, ok := buildModMatch(mod, kind); ok {
 					return m, true
 				}
 			}
 		}
 	}
 
-	// Fallback: match directly against snapshot release asset filenames.
-	for _, qSlug := range querySlugs {
+	for _, qSlug := range slugs {
 		for _, asset := range idx.RenoDXAssets {
 			if isGenericAddonFilename(asset.Name) {
 				continue
@@ -249,13 +317,243 @@ func (idx Index) MatchRenoDX(appID, gameName string, arch inspect.Arch) (RenoDXM
 					DownloadURL: asset.DownloadURL,
 					SHA256:      asset.SHA256,
 					Arch:        assetArch,
-					MatchKind:   "slug",
+					MatchKind:   kind,
 				}, true
 			}
 		}
 	}
 
 	return RenoDXMatch{}, false
+}
+
+func (idx Index) matchByExeOrDir(
+	q MatchQuery,
+	buildModMatch func(RenoDXMod, string) (RenoDXMatch, bool),
+) (RenoDXMatch, bool) {
+	type signal struct {
+		kind  string
+		slugs []string
+	}
+	var signals []signal
+
+	if dir := strings.TrimSpace(q.InstallDir); dir != "" {
+		base := filepath.Base(filepath.Clean(dir))
+		if slugs := extractPathCandidateSlugs(base); len(slugs) > 0 {
+			signals = append(signals, signal{kind: "dir", slugs: slugs})
+		}
+	}
+	if exe := strings.TrimSpace(q.PrimaryExe); exe != "" {
+		base := filepath.Base(strings.ReplaceAll(exe, `\`, "/"))
+		base = strings.TrimSuffix(base, filepath.Ext(base))
+		if slugs := extractExeCandidateSlugs(base); len(slugs) > 0 {
+			signals = append(signals, signal{kind: "exe", slugs: slugs})
+		}
+	}
+
+	for _, sig := range signals {
+		if m, ok := idx.matchBySlugs(sig.slugs, q.GameName, q.Arch, sig.kind, buildModMatch); ok {
+			return m, true
+		}
+	}
+	return RenoDXMatch{}, false
+}
+
+func (idx Index) matchGenericEngine(
+	engine inspect.Engine,
+	arch inspect.Arch,
+	buildModMatch func(RenoDXMod, string) (RenoDXMatch, bool),
+) (RenoDXMatch, bool) {
+	var preferredStems []string
+	var fallbackLabel string
+	switch engine {
+	case inspect.EngineUnreal:
+		preferredStems = unrealFallbackStems
+		fallbackLabel = "Unreal Engine"
+	case inspect.EngineUnity:
+		preferredStems = unityFallbackStems
+		fallbackLabel = "Unity"
+	default:
+		return RenoDXMatch{}, false
+	}
+
+	for _, wantStem := range preferredStems {
+		for _, mod := range idx.RenoDX {
+			if (mod.Addon64 != "" && addonStemSlug(mod.Addon64) == wantStem) ||
+				(mod.Addon32 != "" && addonStemSlug(mod.Addon32) == wantStem) {
+				if m, ok := buildModMatch(mod, "engine"); ok {
+					m.Generic = true
+					if m.GameName == "" {
+						m.GameName = fallbackLabel
+					}
+					return m, true
+				}
+			}
+		}
+		for _, asset := range idx.RenoDXAssets {
+			if addonStemSlug(asset.Name) != wantStem {
+				continue
+			}
+			assetArch := addonArch(asset.Name)
+			if !archCompatible(arch, assetArch) {
+				continue
+			}
+			return RenoDXMatch{
+				GameName:    fallbackLabel,
+				AddonName:   asset.Name,
+				DownloadURL: asset.DownloadURL,
+				SHA256:      asset.SHA256,
+				Arch:        assetArch,
+				Generic:     true,
+				MatchKind:   "engine",
+			}, true
+		}
+	}
+
+	return RenoDXMatch{}, false
+}
+
+// ListRenoDXAddons returns all compatible .addon64/.addon32 options in idx for arch,
+// ordered with generic engine addons first followed by game-specific addons alphabetically.
+func (idx Index) ListRenoDXAddons(arch inspect.Arch) []RenoDXOption {
+	if !idx.HasRenoDXData() {
+		return nil
+	}
+
+	assetsByName := make(map[string]RenoDXAsset, len(idx.RenoDXAssets))
+	for _, a := range idx.RenoDXAssets {
+		assetsByName[strings.ToLower(a.Name)] = a
+	}
+
+	byAddon := make(map[string]RenoDXOption)
+	addOpt := func(opt RenoDXOption) {
+		if !isAddonFilename(opt.AddonName) {
+			return
+		}
+		opt.Arch = addonArch(opt.AddonName)
+		if !archCompatible(arch, opt.Arch) {
+			return
+		}
+		key := strings.ToLower(opt.AddonName)
+		if asset, ok := assetsByName[key]; ok {
+			if opt.DownloadURL == "" {
+				opt.DownloadURL = asset.DownloadURL
+			}
+			if opt.SHA256 == "" && strings.EqualFold(opt.DownloadURL, asset.DownloadURL) {
+				opt.SHA256 = asset.SHA256
+			}
+		}
+		if existing, exists := byAddon[key]; exists {
+			if existing.GameName == "" && opt.GameName != "" {
+				existing.GameName = opt.GameName
+			}
+			if existing.DownloadURL == "" && opt.DownloadURL != "" {
+				existing.DownloadURL = opt.DownloadURL
+			}
+			if existing.SHA256 == "" && opt.SHA256 != "" {
+				existing.SHA256 = opt.SHA256
+			}
+			if existing.Status == "" && opt.Status != "" {
+				existing.Status = opt.Status
+			}
+			existing.Generic = existing.Generic || opt.Generic
+			byAddon[key] = existing
+			return
+		}
+		byAddon[key] = opt
+	}
+
+	for _, mod := range idx.RenoDX {
+		if mod.Addon64 != "" {
+			addOpt(RenoDXOption{
+				AddonName:   mod.Addon64,
+				GameName:    mod.GameName,
+				DownloadURL: mod.Addon64URL,
+				Status:      mod.Status,
+				Generic:     mod.Generic || isGenericAddonFilename(mod.Addon64),
+			})
+		}
+		if mod.Addon32 != "" {
+			addOpt(RenoDXOption{
+				AddonName:   mod.Addon32,
+				GameName:    mod.GameName,
+				DownloadURL: mod.Addon32URL,
+				Status:      mod.Status,
+				Generic:     mod.Generic || isGenericAddonFilename(mod.Addon32),
+			})
+		}
+	}
+	for _, asset := range idx.RenoDXAssets {
+		addOpt(RenoDXOption{
+			AddonName:   asset.Name,
+			DownloadURL: asset.DownloadURL,
+			SHA256:      asset.SHA256,
+			Generic:     isGenericAddonFilename(asset.Name),
+		})
+	}
+
+	out := make([]RenoDXOption, 0, len(byAddon))
+	for _, opt := range byAddon {
+		if opt.Generic {
+			if friendly := genericAddonDisplayName(opt.AddonName); friendly != "" {
+				opt.GameName = friendly
+			}
+		}
+		out = append(out, opt)
+	}
+	slices.SortFunc(out, func(a, b RenoDXOption) int {
+		if a.Generic != b.Generic {
+			if a.Generic {
+				return -1
+			}
+			return 1
+		}
+		la := strings.ToLower(a.GameName)
+		if la == "" {
+			la = strings.ToLower(a.AddonName)
+		}
+		lb := strings.ToLower(b.GameName)
+		if lb == "" {
+			lb = strings.ToLower(b.AddonName)
+		}
+		if c := cmp.Compare(la, lb); c != 0 {
+			return c
+		}
+		return cmp.Compare(strings.ToLower(a.AddonName), strings.ToLower(b.AddonName))
+	})
+	return out
+}
+
+func extractPathCandidateSlugs(base string) []string {
+	var slugs []string
+	add := func(s string) {
+		if len(s) < 5 || ignoredExeDirSlugs[s] {
+			return
+		}
+		if !slices.Contains(slugs, s) {
+			slugs = append(slugs, s)
+		}
+	}
+	add(compactSlug(normalizeCanonicalTitle(base)))
+	add(compactSlug(normalizeEditionStrippedTitle(base)))
+	return slugs
+}
+
+func extractExeCandidateSlugs(stem string) []string {
+	var slugs []string
+	add := func(s string) {
+		if len(s) < 5 || ignoredExeDirSlugs[s] {
+			return
+		}
+		if !slices.Contains(slugs, s) {
+			slugs = append(slugs, s)
+		}
+	}
+	trimmed := strings.TrimSpace(reExeSuffix.ReplaceAllString(strings.TrimSpace(stem), ""))
+	if trimmed != "" {
+		add(compactSlug(normalizeCanonicalTitle(trimmed)))
+	}
+	add(compactSlug(normalizeCanonicalTitle(stem)))
+	return slugs
 }
 
 func pickModAddonForArch(
@@ -386,6 +684,49 @@ func splitGameAliases(title string) []string {
 		}
 	}
 	return out
+}
+
+func isGenericModRow(gameName, addon64, addon32 string, inGenericSection bool) bool {
+	if isGenericModName(gameName) {
+		return true
+	}
+	hasGenericAddon := (addon64 != "" && isGenericAddonFilename(addon64)) ||
+		(addon32 != "" && isGenericAddonFilename(addon32))
+	if hasGenericAddon {
+		return true
+	}
+	// Only trust section heading when the row does not already carry a bespoke game addon filename.
+	if inGenericSection && addon64 == "" && addon32 == "" {
+		return true
+	}
+	return false
+}
+
+func genericAddonDisplayName(addonName string) string {
+	switch addonStemSlug(addonName) {
+	case "ueextended", "ue4extended", "ue5extended":
+		return "Unreal Engine (Extended)"
+	case "unrealengine", "unreal", "ue", "ue4", "ue5":
+		return "Unreal Engine"
+	case "unityengine", "unity":
+		return "Unity"
+	case "cryengine":
+		return "CryEngine"
+	case "godot":
+		return "Godot"
+	case "dx9", "d3d9":
+		return "DirectX 9"
+	case "dx10":
+		return "DirectX 10"
+	case "dx11", "d3d11":
+		return "DirectX 11"
+	case "dx12", "d3d12":
+		return "DirectX 12"
+	case "generic", "universal":
+		return "Generic"
+	default:
+		return ""
+	}
 }
 
 func isGenericModName(name string) bool {

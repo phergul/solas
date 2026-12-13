@@ -268,7 +268,13 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 	}
 	if entry.RenoDX != nil {
 		matchText := entry.RenoDX.AddonName
-		if status := catalog.NormalizeRenoDXStatus(entry.RenoDX.Status); status != "" {
+		if entry.RenoDX.Generic {
+			engineLabel := entry.RenoDX.GameName
+			if engineLabel == "" {
+				engineLabel = "Engine"
+			}
+			matchText = fmt.Sprintf("%s (Generic %s fallback)", matchText, engineLabel)
+		} else if status := catalog.NormalizeRenoDXStatus(entry.RenoDX.Status); status != "" {
 			matchText = fmt.Sprintf("%s (%s)", matchText, status)
 		}
 		setRowSubtitle(p.rowRenoDXMatch, matchText)
