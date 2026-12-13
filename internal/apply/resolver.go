@@ -16,7 +16,7 @@ type ArtifactResolver interface {
 	Resolve(ctx context.Context, file planner.PlannedFile, arch inspect.Arch) (string, error)
 }
 
-// FetchResolver resolves ReShade and d3dcompiler_47.dll artifacts through internal/fetch,
+// FetchResolver resolves ReShade, RenoDX, and d3dcompiler_47.dll artifacts through internal/fetch,
 // using catalog release discovery and global version settings when no explicit spec is set.
 type FetchResolver struct {
 	Client               *fetch.Client
@@ -24,6 +24,8 @@ type FetchResolver struct {
 	ReShadeVersion       string
 	ReShadeSpec          *fetch.ArtifactSpec
 	ReShadeAddonSpec     *fetch.ArtifactSpec
+	RenoDXSpec           *fetch.ArtifactSpec
+	RenoDXMatch          *catalog.RenoDXMatch
 	D3DCompiler47X64Spec *fetch.ArtifactSpec
 	D3DCompiler47X86Spec *fetch.ArtifactSpec
 	LocalOverrides       map[string]string
@@ -80,6 +82,17 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		}
 		return res.Path, nil
 
+	case "renodx":
+		spec, err := r.resolveRenoDXSpec(ctx, file)
+		if err != nil {
+			return "", fmt.Errorf("resolve RenoDX (%s): %w", file.Filename, err)
+		}
+		res, err := r.Client.EnsureRenoDX(ctx, spec, arch)
+		if err != nil {
+			return "", fmt.Errorf("resolve RenoDX (%s): %w", file.Filename, err)
+		}
+		return res.Path, nil
+
 	default:
 		return "", fmt.Errorf("%w: %s (%s) has no configured artifact source yet", ErrArtifactUnavailable, file.Filename, file.Provider)
 	}
@@ -116,6 +129,45 @@ func (r *FetchResolver) resolveReShadeSpec(ctx context.Context, addon bool) (fet
 	}
 
 	return fetch.ReShadeSpec(ver, addon)
+}
+
+func (r *FetchResolver) resolveRenoDXSpec(ctx context.Context, file planner.PlannedFile) (fetch.ArtifactSpec, error) {
+	if strings.ContainsAny(file.Filename, "*?") {
+		return fetch.ArtifactSpec{}, fmt.Errorf("%w: no matched RenoDX addon filename configured", ErrArtifactUnavailable)
+	}
+
+	if r.RenoDXSpec != nil {
+		spec := *r.RenoDXSpec
+		if strings.TrimSpace(spec.Name) == "" {
+			spec.Name = file.Filename
+		}
+		return spec, nil
+	}
+
+	var downloadURL, sha256Hex string
+	if r.RenoDXMatch != nil && strings.EqualFold(r.RenoDXMatch.AddonName, file.Filename) {
+		downloadURL = r.RenoDXMatch.DownloadURL
+		sha256Hex = r.RenoDXMatch.SHA256
+	}
+
+	if downloadURL == "" && r.Catalog != nil {
+		if idx, err := r.Catalog.Load(); err == nil {
+			if asset, ok := idx.ResolveRenoDXAddon(file.Filename); ok {
+				downloadURL = asset.DownloadURL
+				sha256Hex = asset.SHA256
+			}
+		}
+		if downloadURL == "" {
+			if idx, err := r.Catalog.LoadOrRefreshRenoDX(ctx); err == nil {
+				if asset, ok := idx.ResolveRenoDXAddon(file.Filename); ok {
+					downloadURL = asset.DownloadURL
+					sha256Hex = asset.SHA256
+				}
+			}
+		}
+	}
+
+	return fetch.RenoDXSpec(file.Filename, downloadURL, sha256Hex)
 }
 
 func (r *FetchResolver) d3dCompilerSpec(arch inspect.Arch) fetch.ArtifactSpec {

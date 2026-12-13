@@ -74,6 +74,15 @@ func runApply(args []string) int {
 		return 1
 	}
 
+	var renodxMatch *catalog.RenoDXMatch
+	if cfg.Mods.RenoDX {
+		catIdx := loadRenoDXCatalog(context.Background())
+		renodxMatch = matchRenoDXForGame(catIdx, game, analysis)
+		if cfg.Mods.RenoDXAddon == "" && renodxMatch != nil {
+			cfg.Mods.RenoDXAddon = renodxMatch.AddonName
+		}
+	}
+
 	plan := planner.Build(cfg, analysis)
 	if !*asJSON {
 		for _, w := range plan.Warnings {
@@ -81,7 +90,7 @@ func runApply(args []string) int {
 		}
 	}
 
-	mgr, err := openApplyManager(*backupDir, *cacheDir, *shadersDir, store)
+	mgr, err := openApplyManager(*backupDir, *cacheDir, *shadersDir, store, renodxMatch)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas apply: %v\n", err)
 		return 1
@@ -191,7 +200,7 @@ func openConfigStore(configDir string) (*config.Store, error) {
 	return config.DefaultStore()
 }
 
-func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Store) (*apply.Manager, error) {
+func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Store, renodxMatch *catalog.RenoDXMatch) (*apply.Manager, error) {
 	bDir := strings.TrimSpace(backupDir)
 	if bDir == "" {
 		var err error
@@ -222,6 +231,7 @@ func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Stor
 	}
 
 	resolver := apply.NewFetchResolver(fetchClient)
+	resolver.RenoDXMatch = renodxMatch
 	if catClient, err := catalog.DefaultClient(); err == nil {
 		resolver.Catalog = catClient
 	}
@@ -310,6 +320,19 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 	mgr, err := apply.DefaultManager()
 	if err != nil {
 		return ui.ApplyOutcome{}, err
+	}
+	renodxMatch := entry.RenoDX
+	if cfg.Mods.RenoDX {
+		if renodxMatch == nil {
+			catIdx := loadRenoDXCatalog(ctx)
+			renodxMatch = matchRenoDXForGame(catIdx, entry.Game, entry.Analysis)
+		}
+		if cfg.Mods.RenoDXAddon == "" && renodxMatch != nil {
+			cfg.Mods.RenoDXAddon = renodxMatch.AddonName
+		}
+		if fr, ok := mgr.Resolver.(*apply.FetchResolver); ok {
+			fr.RenoDXMatch = renodxMatch
+		}
 	}
 	plan := planner.Build(cfg, entry.Analysis)
 	res, err := mgr.Apply(ctx, apply.Request{

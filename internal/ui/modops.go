@@ -32,10 +32,12 @@ type detailModOps struct {
 
 	btnApply     *gtk.Button
 	btnRestore   *gtk.Button
-	rowModStatus *adw.ActionRow
+	lblModStatus *gtk.Label
 
 	busy           bool
+	busyLabel      string
 	hasPlannedMods bool
+	plannedSummary string
 	currentAppID   string
 	currentStatus  ModStatus
 
@@ -73,7 +75,9 @@ func newDetailModOps(
 	if obj := builder.GetObject("btn_restore_mods"); obj != nil {
 		m.btnRestore = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
 	}
-	m.rowModStatus = getActionRow(builder, "row_mod_status")
+	if obj := builder.GetObject("lbl_mod_status"); obj != nil {
+		m.lblModStatus = gtk.LabelNewFromInternalPtr(obj.GoPointer())
+	}
 
 	m.onOpFinished = func(_ uintptr) bool {
 		m.handlePendingOp()
@@ -149,9 +153,8 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 	dlg.Present(&m.parentWindow.Widget)
 }
 
-func (m *detailModOps) loadForGame(appID string, hasPlannedMods bool) {
+func (m *detailModOps) loadForGame(appID string) {
 	m.currentAppID = appID
-	m.hasPlannedMods = hasPlannedMods
 	m.currentStatus = ModStatus{Applied: false}
 
 	if m.actions.ModStatus != nil && appID != "" {
@@ -159,20 +162,30 @@ func (m *detailModOps) loadForGame(appID string, hasPlannedMods bool) {
 			m.currentStatus = status
 		}
 	}
-
-	m.renderStatus()
-	m.syncSensitivity(hasPlannedMods)
 }
 
-func (m *detailModOps) syncSensitivity(hasPlannedMods bool) {
-	m.hasPlannedMods = hasPlannedMods
-	if !m.busy {
-		m.renderStatus()
+func (m *detailModOps) hasPendingChanges() bool {
+	if !m.currentStatus.Applied {
+		return m.hasPlannedMods
 	}
+	if !m.hasPlannedMods {
+		return true
+	}
+	return m.currentStatus.Summary != "" &&
+		m.plannedSummary != "" &&
+		m.currentStatus.Summary != m.plannedSummary
+}
+
+func (m *detailModOps) syncState(hasPlannedMods bool, plannedSummary string) {
+	m.hasPlannedMods = hasPlannedMods
+	m.plannedSummary = plannedSummary
+	m.renderStatus()
+
+	pending := m.hasPendingChanges()
 	if m.btnApply != nil {
-		canApply := !m.busy && m.actions.ApplyMods != nil && (hasPlannedMods || m.currentStatus.Applied)
+		canApply := !m.busy && m.actions.ApplyMods != nil && pending
 		m.btnApply.SetSensitive(canApply)
-		if canApply && hasPlannedMods && !m.currentStatus.Applied {
+		if canApply {
 			m.btnApply.AddCssClass("suggested-action")
 		} else {
 			m.btnApply.RemoveCssClass("suggested-action")
@@ -186,32 +199,54 @@ func (m *detailModOps) syncSensitivity(hasPlannedMods bool) {
 }
 
 func (m *detailModOps) renderStatus() {
-	if m.rowModStatus == nil {
+	if m.lblModStatus == nil {
 		return
 	}
-	if !m.currentStatus.Applied {
-		if m.hasPlannedMods {
-			setRowSubtitle(m.rowModStatus, "Pending — click Apply to deploy")
-		} else {
-			setRowSubtitle(m.rowModStatus, "Not applied")
+	m.lblModStatus.RemoveCssClass("status-pill-pending")
+	m.lblModStatus.RemoveCssClass("status-pill-applied")
+
+	if m.busy {
+		label := m.busyLabel
+		if label == "" {
+			label = "Working…"
 		}
+		m.lblModStatus.SetText(label)
+		m.lblModStatus.SetTooltipText("")
+		m.lblModStatus.SetVisible(true)
 		return
 	}
-	if len(m.currentStatus.Files) > 0 {
-		setRowSubtitle(m.rowModStatus, "Applied ("+strings.Join(m.currentStatus.Files, ", ")+")")
+
+	if m.hasPendingChanges() {
+		m.lblModStatus.SetText("Pending")
+		m.lblModStatus.AddCssClass("status-pill-pending")
+		if m.currentStatus.Applied {
+			m.lblModStatus.SetTooltipText("Selected mods differ from currently applied files")
+		} else {
+			m.lblModStatus.SetTooltipText("Selected mods have not been applied yet")
+		}
+		m.lblModStatus.SetVisible(true)
 		return
 	}
-	if m.currentStatus.Summary != "" {
-		setRowSubtitle(m.rowModStatus, "Applied: "+m.currentStatus.Summary)
+
+	if m.currentStatus.Applied {
+		m.lblModStatus.SetText("Applied")
+		m.lblModStatus.AddCssClass("status-pill-applied")
+		if len(m.currentStatus.Files) > 0 {
+			m.lblModStatus.SetTooltipText("Deployed files: " + strings.Join(m.currentStatus.Files, ", "))
+		} else {
+			m.lblModStatus.SetTooltipText("Mods applied")
+		}
+		m.lblModStatus.SetVisible(true)
 		return
 	}
-	setRowSubtitle(m.rowModStatus, "Applied")
+
+	m.lblModStatus.SetVisible(false)
 }
 
 func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) {
 	m.busy = true
-	m.syncSensitivity(cfg.Mods.AnyEnabled())
-	setRowSubtitle(m.rowModStatus, "Applying mods…")
+	m.busyLabel = "Applying…"
+	m.syncState(cfg.Mods.AnyEnabled(), m.plannedSummary)
 
 	m.opMu.Lock()
 	m.opGen++
@@ -248,8 +283,8 @@ func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowA
 
 func (m *detailModOps) startRestore(entry GameEntry) {
 	m.busy = true
-	m.syncSensitivity(false)
-	setRowSubtitle(m.rowModStatus, "Restoring original files…")
+	m.busyLabel = "Restoring…"
+	m.syncState(m.hasPlannedMods, m.plannedSummary)
 
 	m.opMu.Lock()
 	m.opGen++
@@ -296,8 +331,9 @@ func (m *detailModOps) handlePendingOp() {
 	}
 
 	m.busy = false
+	m.busyLabel = ""
 
-	hasPlanned := false
+	hasPlanned := m.hasPlannedMods
 	if m.getState != nil {
 		if entry, cfg, ok := m.getState(); ok && entry.Game.AppID == m.currentAppID {
 			hasPlanned = cfg.Mods.AnyEnabled()
@@ -310,19 +346,17 @@ func (m *detailModOps) handlePendingOp() {
 		} else {
 			m.toast("Apply failed: " + res.err.Error())
 		}
-		m.renderStatus()
-		m.syncSensitivity(hasPlanned)
+		m.syncState(hasPlanned, m.plannedSummary)
 		return
 	}
 
 	if res.appID == m.currentAppID {
 		m.currentStatus = res.outcome.Status
-		m.renderStatus()
 		if res.newAnalysis != nil && m.onAnalysis != nil {
 			m.onAnalysis(res.appID, *res.newAnalysis)
 		}
 	}
-	m.syncSensitivity(hasPlanned)
+	m.syncState(hasPlanned, m.plannedSummary)
 
 	if res.outcome.Message != "" {
 		m.toast(res.outcome.Message)

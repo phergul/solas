@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,8 +21,10 @@ const (
 	defaultUserAgent             = "Solas/0.1"
 	defaultReShadeTagsURL        = "https://api.github.com/repos/crosire/reshade/tags?per_page=30"
 	defaultOptiScalerReleasesURL = "https://api.github.com/repos/optiscaler/OptiScaler/releases?per_page=30"
+	defaultRenoDXModsURL         = "https://raw.githubusercontent.com/wiki/clshortfuse/renodx/Mods.md"
+	defaultRenoDXSnapshotURL     = "https://api.github.com/repos/clshortfuse/renodx/releases/tags/snapshot"
 	defaultFreshnessTTL          = 24 * time.Hour
-	maxCatalogResponseBytes      = 4 << 20 // 4 MiB
+	maxCatalogResponseBytes      = 8 << 20 // 8 MiB
 )
 
 // ErrNoVersionAvailable indicates no version could be resolved from remote catalog or local cache.
@@ -34,11 +38,13 @@ type Release struct {
 	AssetURL    string    `json:"asset_url,omitempty"`
 }
 
-// Index holds cached upstream release metadata in ~/.cache/solas/catalog.json.
+// Index holds cached upstream release and RenoDX mod metadata in ~/.cache/solas/catalog.json.
 type Index struct {
-	UpdatedAt  time.Time `json:"updated_at,omitzero"`
-	ReShade    []Release `json:"reshade,omitempty"`
-	OptiScaler []Release `json:"optiscaler,omitempty"`
+	UpdatedAt    time.Time     `json:"updated_at,omitzero"`
+	ReShade      []Release     `json:"reshade,omitempty"`
+	OptiScaler   []Release     `json:"optiscaler,omitempty"`
+	RenoDX       []RenoDXMod   `json:"renodx,omitempty"`
+	RenoDXAssets []RenoDXAsset `json:"renodx_assets,omitempty"`
 }
 
 // IsFresh reports whether the index was refreshed within ttl.
@@ -49,13 +55,15 @@ func (idx Index) IsFresh(now time.Time, ttl time.Duration) bool {
 	return now.Sub(idx.UpdatedAt) < ttl
 }
 
-// Client fetches and caches upstream release lists for ReShade and OptiScaler.
+// Client fetches and caches upstream release lists and RenoDX mod metadata.
 type Client struct {
 	CachePath             string
 	HTTPClient            *http.Client
 	UserAgent             string
 	ReShadeTagsURL        string
 	OptiScalerReleasesURL string
+	RenoDXModsURL         string
+	RenoDXSnapshotURL     string
 	FreshnessTTL          time.Duration
 }
 
@@ -79,6 +87,8 @@ func NewClient(cachePath string) *Client {
 		UserAgent:             defaultUserAgent,
 		ReShadeTagsURL:        defaultReShadeTagsURL,
 		OptiScalerReleasesURL: defaultOptiScalerReleasesURL,
+		RenoDXModsURL:         defaultRenoDXModsURL,
+		RenoDXSnapshotURL:     defaultRenoDXSnapshotURL,
 		FreshnessTTL:          defaultFreshnessTTL,
 	}
 }
@@ -155,29 +165,61 @@ func (c *Client) Save(idx Index) error {
 	return nil
 }
 
-// Refresh queries upstream GitHub APIs for ReShade and OptiScaler releases and updates catalog.json.
+// Refresh queries upstream GitHub APIs and the RenoDX wiki index concurrently and updates catalog.json.
 func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	prev, _ := c.Load()
 	next := Index{
-		UpdatedAt:  time.Now().UTC(),
-		ReShade:    prev.ReShade,
-		OptiScaler: prev.OptiScaler,
+		UpdatedAt:    time.Now().UTC(),
+		ReShade:      prev.ReShade,
+		OptiScaler:   prev.OptiScaler,
+		RenoDX:       prev.RenoDX,
+		RenoDXAssets: prev.RenoDXAssets,
 	}
 
+	var (
+		rs         []Release
+		rsErr      error
+		opti       []Release
+		optiErr    error
+		mods       []RenoDXMod
+		modsErr    error
+		assets     []RenoDXAsset
+		assetsErr  error
+		wg         sync.WaitGroup
+	)
+
+	wg.Go(func() { rs, rsErr = c.fetchReShadeReleases(ctx) })
+	wg.Go(func() { opti, optiErr = c.fetchOptiScalerReleases(ctx) })
+	wg.Go(func() { mods, modsErr = c.fetchRenoDXMods(ctx) })
+	wg.Go(func() { assets, assetsErr = c.fetchRenoDXSnapshotAssets(ctx) })
+	wg.Wait()
+
 	var errs []error
-	if rs, err := c.fetchReShadeReleases(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("reshade releases: %w", err))
+	if rsErr != nil {
+		errs = append(errs, fmt.Errorf("reshade releases: %w", rsErr))
 	} else if len(rs) > 0 {
 		next.ReShade = rs
 	}
 
-	if opti, err := c.fetchOptiScalerReleases(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("optiscaler releases: %w", err))
+	if optiErr != nil {
+		errs = append(errs, fmt.Errorf("optiscaler releases: %w", optiErr))
 	} else if len(opti) > 0 {
 		next.OptiScaler = opti
 	}
 
-	if len(errs) == 2 {
+	if modsErr != nil {
+		errs = append(errs, fmt.Errorf("renodx mods index: %w", modsErr))
+	} else if len(mods) > 0 {
+		next.RenoDX = mods
+	}
+
+	if assetsErr != nil {
+		errs = append(errs, fmt.Errorf("renodx snapshot assets: %w", assetsErr))
+	} else if len(assets) > 0 {
+		next.RenoDXAssets = assets
+	}
+
+	if len(errs) == 4 {
 		return prev, errors.Join(errs...)
 	}
 
@@ -185,6 +227,32 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		errs = append(errs, saveErr)
 	}
 	return next, errors.Join(errs...)
+}
+
+// LoadOrRefreshRenoDX returns a fresh cached Index containing RenoDX data, refreshes
+// from upstream when stale or missing, and falls back to the cached Index when offline.
+func (c *Client) LoadOrRefreshRenoDX(ctx context.Context) (Index, error) {
+	ttl := c.FreshnessTTL
+	if ttl <= 0 {
+		ttl = defaultFreshnessTTL
+	}
+
+	idx, loadErr := c.Load()
+	if idx.HasRenoDXData() && idx.IsFresh(time.Now().UTC(), ttl) {
+		return idx, nil
+	}
+
+	refreshed, refreshErr := c.Refresh(ctx)
+	if refreshed.HasRenoDXData() {
+		return refreshed, nil
+	}
+	if idx.HasRenoDXData() {
+		return idx, nil
+	}
+	if refreshErr != nil {
+		return idx, refreshErr
+	}
+	return idx, loadErr
 }
 
 // ResolveReShadeVersion returns preferred when set, otherwise resolves the latest ReShade version
@@ -300,16 +368,37 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 }
 
 func (c *Client) getJSON(ctx context.Context, url string, dst any) error {
+	body, err := c.doGet(ctx, url, "application/vnd.github+json")
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("decode %s: %w", url, err)
+	}
+	return nil
+}
+
+func (c *Client) getText(ctx context.Context, url string) (string, error) {
+	body, err := c.doGet(ctx, url, "text/plain, text/markdown;q=0.9, */*;q=0.8")
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
+}
+
+func (c *Client) doGet(ctx context.Context, url, accept string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("build request %s: %w", url, err)
+		return nil, fmt.Errorf("build request %s: %w", url, err)
 	}
 	ua := c.UserAgent
 	if ua == "" {
 		ua = defaultUserAgent
 	}
 	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Accept", "application/vnd.github+json")
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
 
 	hc := c.HTTPClient
 	if hc == nil {
@@ -317,19 +406,22 @@ func (c *Client) getJSON(ctx context.Context, url string, dst any) error {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
 	}
 
-	dec := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, maxCatalogResponseBytes))
-	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("decode %s: %w", url, err)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", url, err)
 	}
-	return nil
+	if int64(len(data)) > maxCatalogResponseBytes {
+		return nil, fmt.Errorf("GET %s: response exceeded %d bytes", url, maxCatalogResponseBytes)
+	}
+	return data, nil
 }
 
 // normalizeReShadeTag parses a crosire/reshade tag like "v6.4.1" into "6.4.1".

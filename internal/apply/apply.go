@@ -179,6 +179,9 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	// Collect all planned DLLs in deterministic order and validate filenames.
 	plannedDLLs := collectPlannedDLLs(req.Plan)
 	for _, pf := range plannedDLLs {
+		if strings.ContainsAny(pf.Filename, "*?") {
+			return ApplyResult{}, fmt.Errorf("%w: unresolved wildcard filename %q (%s)", ErrArtifactUnavailable, pf.Filename, pf.Provider)
+		}
 		if _, err := validateRelFilename(pf.Filename); err != nil {
 			return ApplyResult{}, err
 		}

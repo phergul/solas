@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
@@ -26,19 +27,21 @@ import (
 var version = "0.1.0-dev"
 
 type scanOutputEntry struct {
-	Game     steam.Game       `json:"game"`
-	Analysis inspect.Analysis `json:"analysis"`
+	Game     steam.Game           `json:"game"`
+	Analysis inspect.Analysis     `json:"analysis"`
+	RenoDX   *catalog.RenoDXMatch `json:"renodx,omitempty"`
 }
 
 type previewOutput struct {
-	AppID      string            `json:"app_id"`
-	Game       *steam.Game       `json:"game,omitempty"`
-	Analysis   *inspect.Analysis `json:"analysis,omitempty"`
-	Configured bool              `json:"configured"`
-	Config     config.GameConfig `json:"config"`
-	Plan       planner.Plan      `json:"plan"`
-	Command    string            `json:"command_preview"`
-	DLLChain   string            `json:"dll_chain_summary"`
+	AppID      string               `json:"app_id"`
+	Game       *steam.Game          `json:"game,omitempty"`
+	Analysis   *inspect.Analysis    `json:"analysis,omitempty"`
+	RenoDX     *catalog.RenoDXMatch `json:"renodx,omitempty"`
+	Configured bool                 `json:"configured"`
+	Config     config.GameConfig    `json:"config"`
+	Plan       planner.Plan         `json:"plan"`
+	Command    string               `json:"command_preview"`
+	DLLChain   string               `json:"dll_chain_summary"`
 }
 
 func main() {
@@ -148,8 +151,9 @@ func runPreview(args []string) int {
 	}
 
 	var (
-		foundGame *steam.Game
-		analysis  inspect.Analysis
+		foundGame   *steam.Game
+		analysis    inspect.Analysis
+		renodxMatch *catalog.RenoDXMatch
 	)
 	if games, scanErr := scanGames(*steamRoot); scanErr == nil {
 		for i := range games {
@@ -169,12 +173,21 @@ func runPreview(args []string) int {
 		return 1
 	}
 
+	if foundGame != nil {
+		catIdx := loadRenoDXCatalog(context.Background())
+		renodxMatch = matchRenoDXForGame(catIdx, *foundGame, analysis)
+		if cfg.Mods.RenoDX && cfg.Mods.RenoDXAddon == "" && renodxMatch != nil {
+			cfg.Mods.RenoDXAddon = renodxMatch.AddonName
+		}
+	}
+
 	plan := planner.Build(cfg, analysis)
 
 	if *asJSON {
 		out := previewOutput{
 			AppID:      appID,
 			Game:       foundGame,
+			RenoDX:     renodxMatch,
 			Configured: configured,
 			Config:     cfg,
 			Plan:       plan,
@@ -194,11 +207,11 @@ func runPreview(args []string) int {
 		return 0
 	}
 
-	printPreview(os.Stdout, appID, foundGame, analysis, configured, plan)
+	printPreview(os.Stdout, appID, foundGame, analysis, renodxMatch, configured, plan)
 	return 0
 }
 
-func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, configured bool, plan planner.Plan) {
+func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, renodxMatch *catalog.RenoDXMatch, configured bool, plan planner.Plan) {
 	if game != nil {
 		fmt.Fprintf(w, "Game:             %s (AppID %s)\n", game.Name, appID)
 		if analysis.TargetDir != "" {
@@ -206,6 +219,15 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 		}
 		if len(analysis.GraphicsAPIs) > 0 {
 			fmt.Fprintf(w, "Graphics APIs:    %s (%s)\n", joinGraphicsAPIs(analysis.GraphicsAPIs), analysis.Arch)
+		}
+		if renodxMatch != nil {
+			label := renodxMatch.AddonName
+			if renodxMatch.Status != "" {
+				label = fmt.Sprintf("%s (%s)", label, renodxMatch.Status)
+			}
+			fmt.Fprintf(w, "RenoDX Match:     %s\n", label)
+		} else {
+			fmt.Fprintln(w, "RenoDX Match:     None")
 		}
 		hookStatus := "Not hooked"
 		if steam.IsHooked(game.LaunchOptions) {
@@ -280,6 +302,7 @@ func runScan(args []string) int {
 			out[i] = scanOutputEntry{
 				Game:     e.Game,
 				Analysis: e.Analysis,
+				RenoDX:   e.RenoDX,
 			}
 		}
 		enc := json.NewEncoder(os.Stdout)
@@ -321,15 +344,39 @@ func scanLibrary(ctx context.Context, steamRoot string) ([]ui.GameEntry, error) 
 		dirs[i] = g.InstallDir
 	}
 	analyses := inspect.AnalyzeAll(ctx, dirs)
+	catIdx := loadRenoDXCatalog(ctx)
 
 	entries := make([]ui.GameEntry, len(games))
 	for i := range games {
 		entries[i] = ui.GameEntry{
 			Game:     games[i],
 			Analysis: analyses[i],
+			RenoDX:   matchRenoDXForGame(catIdx, games[i], analyses[i]),
 		}
 	}
 	return entries, nil
+}
+
+func loadRenoDXCatalog(ctx context.Context) catalog.Index {
+	c, err := catalog.DefaultClient()
+	if err != nil {
+		return catalog.Index{}
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	idx, _ := c.LoadOrRefreshRenoDX(refreshCtx)
+	return idx
+}
+
+func matchRenoDXForGame(idx catalog.Index, game steam.Game, analysis inspect.Analysis) *catalog.RenoDXMatch {
+	if analysis.IsNativeLinux || !idx.HasRenoDXData() {
+		return nil
+	}
+	m, ok := idx.MatchRenoDX(game.AppID, game.Name, analysis.Arch)
+	if !ok {
+		return nil
+	}
+	return &m
 }
 
 func resolveSolasBin() string {
@@ -451,7 +498,7 @@ func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
 
 func printScanTable(w io.Writer, entries []ui.GameEntry) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "APPID\tNAME\tARCH\tAPI\tENGINE\tUPSCALERS\tANTI-CHEAT\tEXECUTABLE")
+	fmt.Fprintln(tw, "APPID\tNAME\tARCH\tAPI\tENGINE\tUPSCALERS\tRENODX\tANTI-CHEAT\tEXECUTABLE")
 	for _, e := range entries {
 		arch := string(e.Analysis.Arch)
 		if e.Analysis.IsNativeLinux {
@@ -467,19 +514,24 @@ func printScanTable(w io.Writer, entries []ui.GameEntry) {
 			engine = "-"
 		}
 		upscalers := joinUpscalers(e.Analysis.Upscalers)
+		renodx := "-"
+		if e.RenoDX != nil {
+			renodx = e.RenoDX.AddonName
+		}
 		antiCheat := joinAntiCheat(e.Analysis.AntiCheat)
 		exe := e.Analysis.PrimaryRelExe
 		if exe == "" {
 			exe = "-"
 		}
 
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			e.Game.AppID,
 			e.Game.Name,
 			arch,
 			apis,
 			engine,
 			upscalers,
+			renodx,
 			antiCheat,
 			exe,
 		)

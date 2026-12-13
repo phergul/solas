@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/inspect"
@@ -529,5 +530,258 @@ func TestApplyRollsBackOnMidwayWriteFailure(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(backupsDir, "777")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("rollback left behind backup directory")
+	}
+}
+
+func TestApplyAndRestoreRenoDXAddonLifecycle(t *testing.T) {
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game", "bin", "x64")
+	prefixDir := filepath.Join(root, "compatdata", "1091500", "pfx")
+	backupsDir := filepath.Join(root, "backups")
+	shadersDir := filepath.Join(root, "shaders")
+	cacheDir := filepath.Join(root, "cache")
+	catalogPath := filepath.Join(root, "catalog.json")
+
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		t.Fatalf("mkdir gameDir: %v", err)
+	}
+	if err := os.MkdirAll(prefixDir, 0o755); err != nil {
+		t.Fatalf("mkdir prefixDir: %v", err)
+	}
+
+	origDXGI := []byte("ORIGINAL-GAME-DXGI")
+	origUserReg := "WINE REGISTRY Version 2\n\n#arch=win64\n\n[Software\\\\Wine\\\\DllOverrides] 1700000000\n\"d3d11\"=\"native,builtin\"\n"
+	if err := os.WriteFile(filepath.Join(gameDir, "dxgi.dll"), origDXGI, 0o644); err != nil {
+		t.Fatalf("write orig dxgi.dll: %v", err)
+	}
+	userRegPath := filepath.Join(prefixDir, "user.reg")
+	if err := os.WriteFile(userRegPath, []byte(origUserReg), 0o644); err != nil {
+		t.Fatalf("write user.reg: %v", err)
+	}
+
+	reshadeAddon64 := buildTestPE(true, "reshade-addon-64-v6.5.0")
+	reshadeStd64 := buildTestPE(true, "reshade-std-64-v6.5.0")
+	d3dcomp64 := buildTestPE(true, "d3dcompiler-47-x64")
+	renodxAddon64 := buildTestPE(true, "renodx-cp2077-addon64")
+
+	sfxAddon := buildTestSFXZip(t, map[string][]byte{
+		"ReShade64.dll": reshadeAddon64,
+		"ReShade32.dll": buildTestPE(false, "reshade-addon-32-v6.5.0"),
+	})
+	sfxStd := buildTestSFXZip(t, map[string][]byte{
+		"ReShade64.dll": reshadeStd64,
+		"ReShade32.dll": buildTestPE(false, "reshade-std-32-v6.5.0"),
+	})
+
+	// Seed cached catalog.json with RenoDX entry + snapshot asset SHA256.
+	catClient := catalog.NewClient(catalogPath)
+	if err := catClient.Save(catalog.Index{
+		UpdatedAt: time.Now().UTC(),
+		ReShade:   []catalog.Release{{Version: "6.5.0"}},
+		RenoDX: []catalog.RenoDXMod{
+			{
+				GameName:   "Cyberpunk 2077",
+				SteamAppID: "1091500",
+				Addon64:    "renodx-cp2077.addon64",
+				Addon64URL: "https://example.invalid/renodx-cp2077.addon64",
+			},
+		},
+		RenoDXAssets: []catalog.RenoDXAsset{
+			{
+				Name:        "renodx-cp2077.addon64",
+				DownloadURL: "https://example.invalid/renodx-cp2077.addon64",
+				SHA256:      shaHex(renodxAddon64),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("save catalog: %v", err)
+	}
+
+	fetchClient := fetch.NewClient(cacheDir)
+	fetchClient.HTTPClient = &http.Client{
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/ReShade_Setup_6.5.0_Addon.exe":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(sfxAddon)), Header: make(http.Header)}, nil
+			case "/ReShade_Setup_6.5.0.exe":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(sfxStd)), Header: make(http.Header)}, nil
+			case "/d3dcompiler_47_x64.dll":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(d3dcomp64)), Header: make(http.Header)}, nil
+			case "/renodx-cp2077.addon64":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(renodxAddon64)), Header: make(http.Header)}, nil
+			default:
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("not found")), Header: make(http.Header)}, nil
+			}
+		}),
+	}
+
+	resolver := NewFetchResolver(fetchClient)
+	resolver.Catalog = catClient
+	resolver.ReShadeAddonSpec = &fetch.ArtifactSpec{
+		Name:   "ReShade_Setup_6.5.0_Addon.exe",
+		URL:    "https://example.invalid/ReShade_Setup_6.5.0_Addon.exe",
+		SHA256: shaHex(sfxAddon),
+	}
+	resolver.ReShadeSpec = &fetch.ArtifactSpec{
+		Name:   "ReShade_Setup_6.5.0.exe",
+		URL:    "https://example.invalid/ReShade_Setup_6.5.0.exe",
+		SHA256: shaHex(sfxStd),
+	}
+	resolver.D3DCompiler47X64Spec = &fetch.ArtifactSpec{
+		Name:   "d3dcompiler_47_x64.dll",
+		URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
+		SHA256: shaHex(d3dcomp64),
+	}
+
+	mgr := NewManager(backupsDir, shadersDir, resolver)
+	mgr.Now = func() time.Time { return time.Unix(1750000000, 0) }
+
+	analysis := inspect.Analysis{
+		TargetDir:    gameDir,
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+	}
+
+	// 1. Unresolved wildcard RenoDX addon must fail safely with ErrArtifactUnavailable before modifying files.
+	wildcardCfg := config.DefaultGameConfig("1091500")
+	wildcardCfg.Mods.RenoDX = true
+	_, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefixDir,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       planner.Build(wildcardCfg, analysis),
+	})
+	if !errors.Is(err, ErrArtifactUnavailable) {
+		t.Fatalf("wildcard RenoDX Apply err = %v, want ErrArtifactUnavailable", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(backupsDir, "1091500")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("backup directory must not be created when RenoDX addon is unresolved")
+	}
+
+	// 2. Apply matched RenoDX addon (with standalone ReShade Standard preserved in config).
+	cfg := config.DefaultGameConfig("1091500")
+	cfg.Mods.ReShade = config.ReShadeStandard
+	cfg.Mods.RenoDX = true
+	cfg.Mods.RenoDXAddon = "renodx-cp2077.addon64"
+	plan := planner.Build(cfg, analysis)
+
+	res, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefixDir,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       plan,
+	})
+	if err != nil {
+		t.Fatalf("RenoDX Apply failed: %v", err)
+	}
+	if !res.Changed || !res.UserRegUpdated {
+		t.Errorf("unexpected ApplyResult: %+v", res)
+	}
+
+	gotDXGI, _ := os.ReadFile(filepath.Join(gameDir, "dxgi.dll"))
+	if !bytes.Equal(gotDXGI, reshadeAddon64) {
+		t.Errorf("expected dxgi.dll to be ReShade Addon x64")
+	}
+	gotComp, _ := os.ReadFile(filepath.Join(gameDir, "d3dcompiler_47.dll"))
+	if !bytes.Equal(gotComp, d3dcomp64) {
+		t.Errorf("expected d3dcompiler_47.dll deployed")
+	}
+	gotAddon, _ := os.ReadFile(filepath.Join(gameDir, "renodx-cp2077.addon64"))
+	if !bytes.Equal(gotAddon, renodxAddon64) {
+		t.Errorf("expected renodx-cp2077.addon64 deployed")
+	}
+	gotINI, _ := os.ReadFile(filepath.Join(gameDir, "ReShade.ini"))
+	if !strings.Contains(string(gotINI), "[ADDON]") || !strings.Contains(string(gotINI), `AddonPath=.\`) {
+		t.Errorf("ReShade.ini missing [ADDON] AddonPath=.\\:\n%s", string(gotINI))
+	}
+	gotReg, _ := os.ReadFile(userRegPath)
+	if !strings.Contains(string(gotReg), `"dxgi"="native,builtin"`) || !strings.Contains(string(gotReg), `"d3dcompiler_47"="native"`) {
+		t.Errorf("user.reg missing expected overrides:\n%s", string(gotReg))
+	}
+
+	// 3. Re-applying identical RenoDX plan is idempotent.
+	res2, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefixDir,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       plan,
+	})
+	if err != nil {
+		t.Fatalf("idempotent RenoDX re-Apply failed: %v", err)
+	}
+	if res2.Changed {
+		t.Errorf("expected idempotent re-Apply Changed=false")
+	}
+
+	// 4. Disabling RenoDX while keeping ReShade Standard cleans up .addon64 and swaps dxgi.dll to Standard.
+	cfg.Mods.RenoDX = false
+	cfg.Mods.RenoDXAddon = ""
+	res3, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefixDir,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       planner.Build(cfg, analysis),
+	})
+	if err != nil {
+		t.Fatalf("downgrade RenoDX -> ReShade Standard Apply failed: %v", err)
+	}
+	if !res3.Changed {
+		t.Errorf("expected Changed=true when removing RenoDX")
+	}
+	if _, statErr := os.Stat(filepath.Join(gameDir, "renodx-cp2077.addon64")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("expected renodx-cp2077.addon64 removed when RenoDX disabled, statErr=%v", statErr)
+	}
+	gotStdDXGI, _ := os.ReadFile(filepath.Join(gameDir, "dxgi.dll"))
+	if !bytes.Equal(gotStdDXGI, reshadeStd64) {
+		t.Errorf("expected dxgi.dll swapped to ReShade Standard")
+	}
+
+	// 5. Re-enable RenoDX and then run full Restore -> original dxgi.dll restored, all mod files & user.reg reverted.
+	cfg.Mods.RenoDX = true
+	cfg.Mods.RenoDXAddon = "renodx-cp2077.addon64"
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefixDir,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       planner.Build(cfg, analysis),
+	}); err != nil {
+		t.Fatalf("re-enable RenoDX Apply failed: %v", err)
+	}
+
+	restoreRes, err := mgr.Restore("1091500")
+	if err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+	if !restoreRes.Restored || !restoreRes.UserRegReverted {
+		t.Errorf("unexpected RestoreResult: %+v", restoreRes)
+	}
+	finalDXGI, _ := os.ReadFile(filepath.Join(gameDir, "dxgi.dll"))
+	if !bytes.Equal(finalDXGI, origDXGI) {
+		t.Errorf("Restore did not restore original vendor dxgi.dll")
+	}
+	for _, removed := range []string{"renodx-cp2077.addon64", "d3dcompiler_47.dll", "ReShade.ini"} {
+		if _, statErr := os.Stat(filepath.Join(gameDir, removed)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("expected %s removed after Restore, statErr=%v", removed, statErr)
+		}
+	}
+	finalReg, _ := os.ReadFile(userRegPath)
+	if strings.Contains(string(finalReg), `"dxgi"`) || strings.Contains(string(finalReg), `"d3dcompiler_47"`) ||
+		!strings.Contains(string(finalReg), `"d3d11"="native,builtin"`) {
+		t.Errorf("unexpected user.reg after Restore:\n%s", string(finalReg))
 	}
 }

@@ -397,6 +397,14 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		})
 	}
 
+	if cfg.Mods.RenoDX && (strings.TrimSpace(cfg.Mods.RenoDXAddon) == "" || strings.ContainsAny(cfg.Mods.RenoDXAddon, "*?")) {
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     "renodx_no_match",
+			Severity: SeverityWarning,
+			Message:  "RenoDX is enabled, but no matching .addon64/.addon32 file was resolved from the catalog.",
+		})
+	}
+
 	if cfg.FSR4Upgrade && len(analysis.GraphicsAPIs) > 0 {
 		hasDX12 := slices.Contains(analysis.GraphicsAPIs, inspect.APIDX12)
 		if !hasDX12 {

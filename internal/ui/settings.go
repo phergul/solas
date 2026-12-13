@@ -25,10 +25,11 @@ type catalogRefreshResult struct {
 
 // SettingsDialog owns the Preferences modal for mod version selection and cache management.
 type SettingsDialog struct {
-	parentWindow *adw.ApplicationWindow
-	dialog       *adw.PreferencesDialog
-	actions      Actions
-	notifyToast  func(string)
+	parentWindow     *adw.ApplicationWindow
+	dialog           *adw.PreferencesDialog
+	actions          Actions
+	notifyToast      func(string)
+	onCatalogUpdated func(catalog.Index)
 
 	rowReShadeVersion    *adw.ComboRow
 	rowOptiScalerVersion *adw.ComboRow
@@ -66,11 +67,13 @@ func newSettingsDialog(
 	parentWindow *adw.ApplicationWindow,
 	actions Actions,
 	notifyToast func(string),
+	onCatalogUpdated func(catalog.Index),
 ) *SettingsDialog {
 	s := &SettingsDialog{
-		parentWindow: parentWindow,
-		actions:      actions,
-		notifyToast:  notifyToast,
+		parentWindow:     parentWindow,
+		actions:          actions,
+		notifyToast:      notifyToast,
+		onCatalogUpdated: onCatalogUpdated,
 	}
 
 	if obj := builder.GetObject("settings_dialog"); obj != nil {
@@ -186,7 +189,7 @@ func (s *SettingsDialog) Present() {
 	s.reloadCacheAndVersions()
 	s.dialog.Present(&s.parentWindow.Widget)
 
-	if len(s.currentCatalog.ReShade) == 0 && len(s.currentCatalog.OptiScaler) == 0 {
+	if len(s.currentCatalog.ReShade) == 0 && len(s.currentCatalog.OptiScaler) == 0 && !s.currentCatalog.HasRenoDXData() {
 		s.startCatalogRefresh(false)
 	}
 }
@@ -354,9 +357,12 @@ func (s *SettingsDialog) handlePendingRefresh() {
 		return
 	}
 
-	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 {
+	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || res.idx.HasRenoDXData() {
 		s.currentCatalog = res.idx
 		s.renderVersions()
+		if s.onCatalogUpdated != nil {
+			s.onCatalogUpdated(res.idx)
+		}
 	}
 
 	if res.err != nil {

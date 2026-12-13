@@ -6,6 +6,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"codeberg.org/puregotk/puregotk/v4/pango"
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/inspect"
 )
 
@@ -119,6 +120,26 @@ func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
 	s.applyFilter()
 }
 
+func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
+	if len(s.allEntries) == 0 {
+		return
+	}
+	updateEntry := func(e *GameEntry) {
+		e.RenoDX = nil
+		if !e.Analysis.IsNativeLinux {
+			if m, ok := idx.MatchRenoDX(e.Game.AppID, e.Game.Name, e.Analysis.Arch); ok {
+				e.RenoDX = &m
+			}
+		}
+	}
+	for i := range s.allEntries {
+		updateEntry(&s.allEntries[i])
+	}
+	for i := range s.filtered {
+		updateEntry(&s.filtered[i])
+	}
+}
+
 func (s *Sidebar) applyFilter() {
 	if s.listBox == nil || s.stack == nil {
 		return
@@ -221,15 +242,6 @@ func buildSidebarRow(entry GameEntry) *gtk.ListBoxRow {
 	}
 
 	outer.Append(&textBox.Widget)
-
-	if entry.Analysis.HasAntiCheat() {
-		warn := gtk.NewImageFromIconName("dialog-warning-symbolic")
-		warn.SetPixelSize(16)
-		warn.SetValign(gtk.AlignCenterValue)
-		warn.AddCssClass("sidebar-anticheat-icon")
-		warn.SetTooltipText("Anti-cheat detected: " + joinAntiCheatNames(entry.Analysis.AntiCheat))
-		outer.Append(&warn.Widget)
-	}
 
 	row.SetChild(&outer.Widget)
 	return row

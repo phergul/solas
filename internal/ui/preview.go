@@ -6,6 +6,7 @@ import (
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 	"github.com/phergul/solas/internal/steam"
@@ -16,10 +17,10 @@ type detailPreview struct {
 	infoDialog  *adw.PreferencesDialog
 	warningsBox *gtk.Box
 
-	rowHookStatus       *adw.ActionRow
-	rowPreviewDLLChain  *adw.ActionRow
-	rowPreviewOverrides *adw.ActionRow
-	rowPreviewCommand   *adw.ActionRow
+	rowHookStatus      *adw.ActionRow
+	rowLaunchPreview   *adw.ExpanderRow
+	rowPreviewDLLChain *adw.ActionRow
+	rowPreviewCommand  *adw.ActionRow
 
 	rowExecutable   *adw.ActionRow
 	rowTargetDir    *adw.ActionRow
@@ -27,6 +28,7 @@ type detailPreview struct {
 	rowEngine       *adw.ActionRow
 	rowUpscalers    *adw.ActionRow
 	rowAntiCheat    *adw.ActionRow
+	rowRenoDXMatch  *adw.ActionRow
 	rowAppID        *adw.ActionRow
 	rowInstallDir   *adw.ActionRow
 	rowPrefix       *adw.ActionRow
@@ -61,8 +63,8 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detail
 	}
 
 	p.rowHookStatus = getActionRow(builder, "row_hook_status")
+	p.rowLaunchPreview = getExpanderRow(builder, "row_launch_preview")
 	p.rowPreviewDLLChain = getActionRow(builder, "row_preview_dll_chain")
-	p.rowPreviewOverrides = getActionRow(builder, "row_preview_overrides")
 	p.rowPreviewCommand = getActionRow(builder, "row_preview_command")
 
 	p.rowExecutable = getActionRow(builder, "row_executable")
@@ -71,6 +73,7 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detail
 	p.rowEngine = getActionRow(builder, "row_engine")
 	p.rowUpscalers = getActionRow(builder, "row_upscalers")
 	p.rowAntiCheat = getActionRow(builder, "row_anticheat")
+	p.rowRenoDXMatch = getActionRow(builder, "row_renodx_match")
 	p.rowAppID = getActionRow(builder, "row_appid")
 	p.rowInstallDir = getActionRow(builder, "row_install_dir")
 	p.rowPrefix = getActionRow(builder, "row_prefix")
@@ -115,13 +118,17 @@ func (p *detailPreview) presentInfo(parent *adw.ApplicationWindow, title string)
 }
 
 func (p *detailPreview) renderPlan(plan planner.Plan) {
-	setRowSubtitle(p.rowPreviewDLLChain, plan.DLLChainSummary())
-	if plan.WineDLLOverrides != "" {
-		setRowSubtitle(p.rowPreviewOverrides, plan.WineDLLOverrides)
-	} else {
-		setRowSubtitle(p.rowPreviewOverrides, "None")
+	if p.rowLaunchPreview != nil {
+		p.rowLaunchPreview.SetSubtitle(summarizePlan(plan))
 	}
 	setRowSubtitle(p.rowPreviewCommand, plan.CommandPreview())
+	if p.rowPreviewDLLChain != nil {
+		hasChain := plan.PrimaryProxy.Filename != ""
+		p.rowPreviewDLLChain.SetVisible(hasChain)
+		if hasChain {
+			p.rowPreviewDLLChain.SetSubtitle(plan.DLLChainSummary())
+		}
+	}
 	p.renderWarnings(plan.Warnings)
 }
 
@@ -129,12 +136,68 @@ func (p *detailPreview) renderHookStatus(launchOptions string) {
 	opts := strings.TrimSpace(launchOptions)
 	switch {
 	case steam.IsHooked(opts):
-		setRowSubtitle(p.rowHookStatus, "Configured: "+opts)
+		setRowSubtitle(p.rowHookStatus, "Linked: "+opts)
 	case opts != "":
 		setRowSubtitle(p.rowHookStatus, "Not linked (current: "+opts+")")
 	default:
-		setRowSubtitle(p.rowHookStatus, "Not configured")
+		setRowSubtitle(p.rowHookStatus, "Not linked")
 	}
+}
+
+func summarizePlan(plan planner.Plan) string {
+	var parts []string
+
+	envCount := len(plan.Env)
+	if plan.PrimaryProxy.Filename != "" && plan.WineDLLOverrides != "" {
+		if _, ok := plan.Env["WINEDLLOVERRIDES"]; ok {
+			envCount--
+		}
+	}
+	switch envCount {
+	case 0:
+	case 1:
+		parts = append(parts, "1 env var")
+	default:
+		parts = append(parts, fmt.Sprintf("%d env vars", envCount))
+	}
+
+	for _, w := range extractWrapperNames(plan.Wrappers) {
+		parts = append(parts, w)
+	}
+
+	if plan.PrimaryProxy.Filename != "" {
+		providers := []string{plan.PrimaryProxy.Provider}
+		for _, f := range plan.ChainedFiles {
+			if f.Role != "dependency" && f.Provider != "" {
+				providers = append(providers, f.Provider)
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s)", plan.PrimaryProxy.Filename, strings.Join(providers, " + ")))
+	}
+
+	switch len(plan.ExtraArgs) {
+	case 0:
+	case 1:
+		parts = append(parts, "1 game arg")
+	default:
+		parts = append(parts, fmt.Sprintf("%d game args", len(plan.ExtraArgs)))
+	}
+
+	if len(parts) == 0 {
+		return "No launch overrides configured"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func extractWrapperNames(wrappers []string) []string {
+	var names []string
+	for _, tok := range wrappers {
+		switch tok {
+		case "gamescope", "gamemoderun", "mangohud":
+			names = append(names, tok)
+		}
+	}
+	return names
 }
 
 func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
@@ -202,6 +265,15 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 		setRowSubtitle(p.rowAntiCheat, joinAntiCheatNames(analysis.AntiCheat))
 	} else {
 		setRowSubtitle(p.rowAntiCheat, "None detected")
+	}
+	if entry.RenoDX != nil {
+		matchText := entry.RenoDX.AddonName
+		if status := catalog.NormalizeRenoDXStatus(entry.RenoDX.Status); status != "" {
+			matchText = fmt.Sprintf("%s (%s)", matchText, status)
+		}
+		setRowSubtitle(p.rowRenoDXMatch, matchText)
+	} else {
+		setRowSubtitle(p.rowRenoDXMatch, "None")
 	}
 
 	setRowSubtitle(p.rowAppID, game.AppID)

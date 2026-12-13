@@ -328,3 +328,89 @@ func TestEnsureShadersLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureRenoDXVerificationAndCacheInspect(t *testing.T) {
+	addon64 := buildMinimalPE(true, "renodx-cp2077-x64")
+	addon32 := buildMinimalPE(false, "renodx-bioshock-x86")
+	var hits atomic.Int32
+
+	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/renodx-cp2077.addon64":
+			return responseBytes(http.StatusOK, addon64), nil
+		case "/renodx-bioshock.addon32":
+			return responseBytes(http.StatusOK, addon32), nil
+		case "/renodx-corrupt.addon64":
+			return responseBytes(http.StatusOK, []byte("<html>not a PE binary</html>")), nil
+		default:
+			return responseBytes(http.StatusNotFound, []byte("missing")), nil
+		}
+	})
+
+	// 1. Download, verify SHA256 + x64 PE, and cache hit on second call.
+	spec64, err := RenoDXSpec("renodx-cp2077.addon64", "https://example.invalid/renodx-cp2077.addon64", sha256Hex(addon64))
+	if err != nil {
+		t.Fatalf("RenoDXSpec(x64) failed: %v", err)
+	}
+	res1, err := client.EnsureRenoDX(t.Context(), spec64, inspect.ArchX64)
+	if err != nil {
+		t.Fatalf("EnsureRenoDX(x64) failed: %v", err)
+	}
+	if res1.FromCache || res1.SHA256 != sha256Hex(addon64) {
+		t.Errorf("unexpected first EnsureRenoDX result: %+v", res1)
+	}
+
+	res2, err := client.EnsureRenoDX(t.Context(), spec64, inspect.ArchX64)
+	if err != nil || !res2.FromCache {
+		t.Fatalf("expected second EnsureRenoDX to hit cache, got (%+v, %v)", res2, err)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("HTTP hits = %d, want 1", hits.Load())
+	}
+
+	// 2. Requesting x86 arch with .addon64 must fail with ErrArchMismatch.
+	if _, err := client.EnsureRenoDX(t.Context(), spec64, inspect.ArchX86); !errors.Is(err, ErrArchMismatch) {
+		t.Errorf("EnsureRenoDX(addon64, x86) err = %v, want ErrArchMismatch", err)
+	}
+
+	// 3. Download x86 .addon32 and verify InspectCache classifies both as RenoDX.
+	spec32, err := RenoDXSpec("renodx-bioshock.addon32", "https://example.invalid/renodx-bioshock.addon32", sha256Hex(addon32))
+	if err != nil {
+		t.Fatalf("RenoDXSpec(x86) failed: %v", err)
+	}
+	if _, err := client.EnsureRenoDX(t.Context(), spec32, inspect.ArchX86); err != nil {
+		t.Fatalf("EnsureRenoDX(x86) failed: %v", err)
+	}
+
+	summary, err := client.InspectCache()
+	if err != nil {
+		t.Fatalf("InspectCache failed: %v", err)
+	}
+	renodxCount := 0
+	for _, f := range summary.Files {
+		if f.Kind == "RenoDX" {
+			renodxCount++
+		}
+	}
+	if renodxCount != 2 {
+		t.Errorf("expected 2 cached RenoDX files in InspectCache, got %d (%+v)", renodxCount, summary.Files)
+	}
+
+	// 4. Non-PE download fails validation and must not remain in cache.
+	badSpec, err := RenoDXSpec("renodx-corrupt.addon64", "https://example.invalid/renodx-corrupt.addon64", "")
+	if err != nil {
+		t.Fatalf("RenoDXSpec(corrupt) failed: %v", err)
+	}
+	if _, err := client.EnsureRenoDX(t.Context(), badSpec, inspect.ArchX64); err == nil {
+		t.Fatalf("expected non-PE .addon64 download to fail validation")
+	}
+	if _, statErr := os.Stat(filepath.Join(client.CacheDir, "renodx-corrupt.addon64")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("invalid .addon64 download must be evicted from cache, statErr=%v", statErr)
+	}
+
+	// 5. Wildcard addon name is rejected by RenoDXSpec.
+	if _, err := RenoDXSpec("renodx-*.addon64", "https://example.invalid/x.addon64", ""); err == nil {
+		t.Errorf("expected RenoDXSpec to reject wildcard filename")
+	}
+}

@@ -29,10 +29,11 @@ var windowUI string
 //go:embed style.css
 var styleCSS string
 
-// GameEntry pairs read-only Steam discovery metadata with binary inspection results.
+// GameEntry pairs read-only Steam discovery metadata with binary inspection and catalog matches.
 type GameEntry struct {
 	Game     steam.Game
 	Analysis inspect.Analysis
+	RenoDX   *catalog.RenoDXMatch
 }
 
 // ScanFunc loads read-only Steam games and binary analyses for the UI to present.
@@ -169,7 +170,7 @@ func (a *App) activate() {
 
 	a.detail = newDetail(builder, a.window, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated)
 	a.sidebar = newSidebar(builder, a.handleGameSelected, a.startScan)
-	a.settings = newSettingsDialog(builder, a.window, detailActions, a.showToast)
+	a.settings = newSettingsDialog(builder, a.window, detailActions, a.showToast, a.handleCatalogUpdated)
 
 	a.prefsAction = gio.NewSimpleAction("preferences", nil)
 	a.onPreferences = func(_ gio.SimpleAction, _ uintptr) {
@@ -230,6 +231,25 @@ func (a *App) handleEntryUpdated(updated GameEntry) {
 			a.sidebar.filtered[i] = updated
 			break
 		}
+	}
+}
+
+func (a *App) handleCatalogUpdated(idx catalog.Index) {
+	if !idx.HasRenoDXData() {
+		return
+	}
+	if a.sidebar != nil {
+		a.sidebar.UpdateRenoDXMatches(idx)
+	}
+	if a.detail != nil && a.detail.hasCurrent {
+		cur := a.detail.current
+		var match *catalog.RenoDXMatch
+		if !cur.Analysis.IsNativeLinux {
+			if m, ok := idx.MatchRenoDX(cur.Game.AppID, cur.Game.Name, cur.Analysis.Arch); ok {
+				match = &m
+			}
+		}
+		a.detail.UpdateRenoDX(match)
 	}
 }
 
@@ -346,6 +366,13 @@ func syntheticSmokeEntry() GameEntry {
 			Engine:        inspect.EngineRED,
 			Upscalers:     []inspect.Upscaler{inspect.UpscalerDLSS, inspect.UpscalerFSR31},
 			AntiCheat:     []inspect.AntiCheat{inspect.AntiCheatEAC},
+		},
+		RenoDX: &catalog.RenoDXMatch{
+			GameName:  "Cyberpunk 2077",
+			AddonName: "renodx-cp2077.addon64",
+			Arch:      string(inspect.ArchX64),
+			Status:    "Working",
+			MatchKind: "exact",
 		},
 	}
 }

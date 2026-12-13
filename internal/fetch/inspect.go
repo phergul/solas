@@ -145,6 +145,9 @@ func classifyCachedArtifact(name string) (kind, version string) {
 		ver = strings.TrimPrefix(ver, "optiscaler_")
 		return "OptiScaler", ver
 	}
+	if strings.HasSuffix(lower, ".addon64") || strings.HasSuffix(lower, ".addon32") {
+		return "RenoDX", ""
+	}
 	if strings.Contains(lower, "d3dcompiler_47") {
 		return "d3dcompiler_47", ""
 	}

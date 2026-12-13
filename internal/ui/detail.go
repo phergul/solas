@@ -7,6 +7,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
@@ -172,7 +173,7 @@ func (d *Detail) wireActionButtons() {
 				}
 			}
 			d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
-			d.controls.populate(d.currentCfg, d.current.Analysis)
+			d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
 			d.refreshPreview()
 			d.toast("Reset settings for " + d.current.Game.Name)
 		}
@@ -285,9 +286,9 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	d.currentCfg = cfg
 
 	d.renderHero(entry)
-	d.controls.populate(cfg, analysis)
+	d.controls.populate(cfg, analysis, entry.RenoDX)
 	d.updateHookStatus()
-	d.modOps.loadForGame(game.AppID, cfg.Mods.AnyEnabled())
+	d.modOps.loadForGame(game.AppID)
 	d.refreshPreview()
 	d.preview.renderInspection(entry)
 
@@ -300,7 +301,7 @@ func (d *Detail) handleControlsChanged() {
 	if !d.hasCurrent {
 		return
 	}
-	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis)
+	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
 	d.currentCfg = cfg
 
 	if d.actions.SaveConfig != nil {
@@ -311,18 +312,33 @@ func (d *Detail) handleControlsChanged() {
 	d.refreshPreview()
 }
 
+func (d *Detail) UpdateRenoDX(match *catalog.RenoDXMatch) {
+	if !d.hasCurrent {
+		return
+	}
+	d.current.RenoDX = match
+	d.populateHeroBadges(d.current)
+	d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, match)
+	d.preview.renderInspection(d.current)
+	d.refreshPreview()
+}
+
 func (d *Detail) refreshPreview() {
 	if !d.hasCurrent {
 		return
 	}
-	plan := planner.Build(d.currentCfg, d.current.Analysis)
+	effectiveCfg := d.currentCfg
+	if effectiveCfg.Mods.RenoDX && effectiveCfg.Mods.RenoDXAddon == "" && d.current.RenoDX != nil {
+		effectiveCfg.Mods.RenoDXAddon = d.current.RenoDX.AddonName
+	}
+	plan := planner.Build(effectiveCfg, d.current.Analysis)
 	d.preview.renderPlan(plan)
 
 	if d.btnReset != nil {
 		d.btnReset.SetSensitive(!d.currentCfg.IsDefault())
 	}
 	if d.modOps != nil {
-		d.modOps.syncSensitivity(d.currentCfg.Mods.AnyEnabled())
+		d.modOps.syncState(d.currentCfg.Mods.AnyEnabled(), plan.DLLChainSummary())
 	}
 }
 
@@ -352,7 +368,8 @@ func (d *Detail) updateHookStatus() {
 	d.preview.renderHookStatus(d.current.Game.LaunchOptions)
 
 	if d.btnAutoHook != nil {
-		canAutoHook := d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != ""
+		canAutoHook := (d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != "") &&
+			!steam.IsHooked(d.current.Game.LaunchOptions)
 		d.btnAutoHook.SetSensitive(canAutoHook)
 	}
 }
@@ -423,8 +440,14 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 		addPill(string(entry.Analysis.Arch))
 	}
 
-	for _, api := range entry.Analysis.GraphicsAPIs {
-		addPill(string(api))
+	if len(entry.Analysis.GraphicsAPIs) > 0 {
+		lbl := gtk.NewLabel(string(entry.Analysis.GraphicsAPIs[0]))
+		lbl.AddCssClass("caption")
+		lbl.AddCssClass("hero-pill")
+		if len(entry.Analysis.GraphicsAPIs) > 1 {
+			lbl.SetTooltipText("Detected APIs: " + joinAPINames(entry.Analysis.GraphicsAPIs))
+		}
+		d.heroBadges.Append(&lbl.Widget)
 	}
 
 	if entry.Analysis.Engine != "" && entry.Analysis.Engine != inspect.EngineUnknown {
@@ -433,6 +456,14 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 
 	if entry.Game.ProtonVersion != "" {
 		addPill("Proton " + entry.Game.ProtonVersion)
+	}
+
+	if entry.RenoDX != nil {
+		lbl := gtk.NewLabel("RenoDX")
+		lbl.AddCssClass("caption")
+		lbl.AddCssClass("hero-pill-accent")
+		lbl.SetTooltipText("RenoDX addon available: " + entry.RenoDX.AddonName)
+		d.heroBadges.Append(&lbl.Widget)
 	}
 
 	for _, ac := range entry.Analysis.AntiCheat {

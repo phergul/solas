@@ -23,6 +23,18 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 				{"tag_name": "v0.7.6", "prerelease": false, "assets": [{"name": "OptiScaler_v0.7.6.7z", "browser_download_url": "https://example.invalid/opti76.7z"}]},
 				{"tag_name": "v0.7.8-draft", "draft": true}
 			]`))
+		case "/renodx-mods":
+			_, _ = w.Write([]byte(`| Name | Maintainer | Snapshot |
+| --- | --- | --- |
+| Cyberpunk 2077 | clshortfuse | [Snapshot](https://github.com/clshortfuse/renodx/releases/download/snapshot/renodx-cp2077.addon64) |
+`))
+		case "/renodx-snapshot":
+			_, _ = w.Write([]byte(`{
+				"tag_name": "snapshot",
+				"assets": [
+					{"name": "renodx-cp2077.addon64", "browser_download_url": "https://github.com/clshortfuse/renodx/releases/download/snapshot/renodx-cp2077.addon64", "size": 1024}
+				]
+			}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -34,6 +46,8 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	client.HTTPClient = srv.Client()
 	client.ReShadeTagsURL = srv.URL + "/reshade"
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.RenoDXModsURL = srv.URL + "/renodx-mods"
+	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
 
 	idx, err := client.Refresh(t.Context())
 	if err != nil {
@@ -62,6 +76,9 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	if len(loaded.ReShade) != 3 {
 		t.Fatalf("expected 3 loaded reshade releases, got %d", len(loaded.ReShade))
 	}
+	if len(loaded.RenoDX) != 1 || len(loaded.RenoDXAssets) != 1 {
+		t.Fatalf("expected cached renodx mods & assets, got mods=%d assets=%d", len(loaded.RenoDX), len(loaded.RenoDXAssets))
+	}
 
 	v, err := client.ResolveReShadeVersion(t.Context(), "", nil)
 	if err != nil || v != "6.10.0" {
@@ -84,6 +101,8 @@ func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
 	client.HTTPClient = srv.Client()
 	client.ReShadeTagsURL = srv.URL + "/reshade"
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.RenoDXModsURL = srv.URL + "/renodx-mods"
+	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
 
 	v, err := client.ResolveReShadeVersion(t.Context(), "", []string{"6.4.1", "6.6.0"})
 	if err != nil {

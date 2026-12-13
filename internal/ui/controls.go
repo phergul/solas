@@ -3,10 +3,12 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
@@ -34,6 +36,8 @@ type detailControls struct {
 	userGamescopeEnabled bool
 	userReShadeMode      config.ReShadeMode
 	wasGamescopeImplied  bool
+	currentRenoDX        *catalog.RenoDXMatch
+	currentRenoDXAddon   string
 
 	rowHDRMode       *adw.ComboRow
 	rowWaylandDriver *adw.SwitchRow
@@ -251,7 +255,7 @@ func (c *detailControls) emitChanged() {
 	c.onChanged()
 }
 
-func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analysis) {
+func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) {
 	c.populating = true
 	defer func() { c.populating = false }()
 
@@ -259,6 +263,8 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.userGamescopeEnabled = cfg.Gamescope.Enabled
 	c.userReShadeMode = cfg.Mods.ReShade
 	c.wasGamescopeImplied = false
+	c.currentRenoDX = renodx
+	c.currentRenoDXAddon = cfg.Mods.RenoDXAddon
 
 	if c.rowHDRMode != nil {
 		c.rowHDRMode.SetSelected(hdrModeToIndex(cfg.HDRMode))
@@ -319,8 +325,35 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	}
 
 	c.updateHDRSubtitle(cfg.HDRMode)
+	c.updateRenoDX(cfg.Mods.RenoDX, cfg.Mods.RenoDXAddon, renodx)
 	c.syncDependentSensitivity()
 	_ = analysis
+}
+
+func (c *detailControls) updateRenoDX(enabled bool, configuredAddon string, match *catalog.RenoDXMatch) {
+	c.currentRenoDX = match
+	c.currentRenoDXAddon = strings.TrimSpace(configuredAddon)
+	if c.rowModRenoDX == nil {
+		return
+	}
+	switch {
+	case match != nil:
+		sub := match.AddonName
+		if status := catalog.NormalizeRenoDXStatus(match.Status); status != "" {
+			sub = fmt.Sprintf("%s (%s)", match.AddonName, status)
+		}
+		c.rowModRenoDX.SetSubtitle(sub)
+		c.rowModRenoDX.SetSensitive(true)
+	case c.currentRenoDXAddon != "":
+		c.rowModRenoDX.SetSubtitle(c.currentRenoDXAddon)
+		c.rowModRenoDX.SetSensitive(true)
+	case enabled:
+		c.rowModRenoDX.SetSubtitle("No matching addon in catalog")
+		c.rowModRenoDX.SetSensitive(true)
+	default:
+		c.rowModRenoDX.SetSubtitle("No matching addon in catalog")
+		c.rowModRenoDX.SetSensitive(false)
+	}
 }
 
 func (c *detailControls) syncDependentSensitivity() {
@@ -390,7 +423,9 @@ func (c *detailControls) syncDependentSensitivity() {
 	}
 
 	if c.rowModReShade != nil && c.rowModRenoDX != nil {
-		if c.rowModRenoDX.GetActive() {
+		renodxActive := c.rowModRenoDX.GetActive()
+		c.updateRenoDX(renodxActive, c.currentRenoDXAddon, c.currentRenoDX)
+		if renodxActive {
 			c.rowModReShade.SetSelected(reshadeIndexAddon)
 			c.rowModReShade.SetSensitive(false)
 			c.rowModReShade.SetSubtitle("Addon Support required by RenoDX")
@@ -438,7 +473,7 @@ func (c *detailControls) selectedHDRMode() config.HDRMode {
 	}
 }
 
-func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis) config.GameConfig {
+func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) config.GameConfig {
 	cfg := config.DefaultGameConfig(appID)
 	cfg.HDRMode = c.selectedHDRMode()
 	cfg.WaylandDriver = c.userWaylandDriver
@@ -488,7 +523,15 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 	if c.rowModAltProxy != nil {
 		cfg.Mods.AltProxyFallback = c.rowModAltProxy.GetActive()
 	}
-	cfg.Mods.RenoDXAddon = prev.Mods.RenoDXAddon
+	if cfg.Mods.RenoDX {
+		cfg.Mods.RenoDXAddon = prev.Mods.RenoDXAddon
+		if cfg.Mods.RenoDXAddon == "" && renodx != nil {
+			cfg.Mods.RenoDXAddon = renodx.AddonName
+		}
+	} else if renodx == nil || !strings.EqualFold(prev.Mods.RenoDXAddon, renodx.AddonName) {
+		// Preserve any user-specified custom addon name; clear auto-matched name when RenoDX is turned off.
+		cfg.Mods.RenoDXAddon = prev.Mods.RenoDXAddon
+	}
 
 	// Preserve any explicit proxy override, or persist non-default detected proxies
 	// (e.g. d3d9.dll / opengl32.dll) so `solas run` stays <2ms without disk scanning.
