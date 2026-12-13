@@ -9,7 +9,7 @@ DESTDIR ?=
 GOARCH  ?= $(shell go env GOARCH)
 
 LDFLAGS := -s -w -X main.version=$(VERSION)
-GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
+GOBUILD := CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)"
 
 DIST_ARCHES := amd64 arm64
 
