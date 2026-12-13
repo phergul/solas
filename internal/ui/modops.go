@@ -26,6 +26,7 @@ type modOpResult struct {
 // detailModOps manages async Apply/Restore buttons, deployment status display, and anti-cheat confirmation.
 type detailModOps struct {
 	parentWindow *adw.ApplicationWindow
+	appCtx       context.Context
 	actions      Actions
 	notifyToast  func(string)
 	getState     func() (GameEntry, config.GameConfig, bool)
@@ -36,6 +37,7 @@ type detailModOps struct {
 	lblModStatus *gtk.Label
 
 	busy          bool
+	busyAppID     string
 	busyLabel     string
 	lastPlan      planner.Plan
 	currentAppID  string
@@ -56,6 +58,7 @@ type detailModOps struct {
 func newDetailModOps(
 	builder *gtk.Builder,
 	parentWindow *adw.ApplicationWindow,
+	appCtx context.Context,
 	actions Actions,
 	notifyToast func(string),
 	getState func() (GameEntry, config.GameConfig, bool),
@@ -63,6 +66,7 @@ func newDetailModOps(
 ) *detailModOps {
 	m := &detailModOps{
 		parentWindow: parentWindow,
+		appCtx:       appCtx,
 		actions:      actions,
 		notifyToast:  notifyToast,
 		getState:     getState,
@@ -145,7 +149,7 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 	m.antiCheatDialog = dlg
 	m.cbAntiCheatResponse = func(_ adw.AlertDialog, response string) {
 		m.antiCheatDialog = nil
-		if response == "apply" {
+		if response == "apply" && !m.busy {
 			m.startApply(entry, cfg, true)
 		}
 	}
@@ -215,7 +219,7 @@ func (m *detailModOps) renderStatus() {
 	m.lblModStatus.RemoveCssClass("status-pill-pending")
 	m.lblModStatus.RemoveCssClass("status-pill-applied")
 
-	if m.busy {
+	if m.busy && m.busyAppID == m.currentAppID {
 		label := m.busyLabel
 		if label == "" {
 			label = "Working…"
@@ -253,8 +257,16 @@ func (m *detailModOps) renderStatus() {
 	m.lblModStatus.SetVisible(false)
 }
 
+func (m *detailModOps) baseCtx() context.Context {
+	if m.appCtx != nil {
+		return m.appCtx
+	}
+	return context.Background()
+}
+
 func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) {
 	m.busy = true
+	m.busyAppID = entry.Game.AppID
 	m.busyLabel = "Applying…"
 	m.syncState(m.lastPlan)
 
@@ -263,13 +275,21 @@ func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowA
 	gen := m.opGen
 	m.opMu.Unlock()
 
+	ctx := m.baseCtx()
+
 	go func() {
-		outcome, err := m.actions.ApplyMods(context.Background(), entry, cfg, allowAntiCheat)
+		outcome, err := m.actions.ApplyMods(ctx, entry, cfg, allowAntiCheat)
+		if ctx.Err() != nil {
+			return
+		}
 		var refreshed *inspect.Analysis
 		if err == nil && m.actions.Reanalyze != nil && entry.Game.InstallDir != "" {
 			if a, aErr := m.actions.Reanalyze(entry.Game.InstallDir); aErr == nil {
 				refreshed = &a
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 
 		m.opMu.Lock()
@@ -293,6 +313,7 @@ func (m *detailModOps) startApply(entry GameEntry, cfg config.GameConfig, allowA
 
 func (m *detailModOps) startRestore(entry GameEntry) {
 	m.busy = true
+	m.busyAppID = entry.Game.AppID
 	m.busyLabel = "Restoring…"
 	m.syncState(m.lastPlan)
 
@@ -301,13 +322,21 @@ func (m *detailModOps) startRestore(entry GameEntry) {
 	gen := m.opGen
 	m.opMu.Unlock()
 
+	ctx := m.baseCtx()
+
 	go func() {
-		outcome, err := m.actions.RestoreMods(context.Background(), entry)
+		outcome, err := m.actions.RestoreMods(ctx, entry)
+		if ctx.Err() != nil {
+			return
+		}
 		var refreshed *inspect.Analysis
 		if err == nil && m.actions.Reanalyze != nil && entry.Game.InstallDir != "" {
 			if a, aErr := m.actions.Reanalyze(entry.Game.InstallDir); aErr == nil {
 				refreshed = &a
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 
 		m.opMu.Lock()
@@ -341,6 +370,7 @@ func (m *detailModOps) handlePendingOp() {
 	}
 
 	m.busy = false
+	m.busyAppID = ""
 	m.busyLabel = ""
 
 	if res.err != nil {
@@ -355,9 +385,9 @@ func (m *detailModOps) handlePendingOp() {
 
 	if res.appID == m.currentAppID {
 		m.currentStatus = res.outcome.Status
-		if res.newAnalysis != nil && m.onAnalysis != nil {
-			m.onAnalysis(res.appID, *res.newAnalysis)
-		}
+	}
+	if res.newAnalysis != nil && m.onAnalysis != nil {
+		m.onAnalysis(res.appID, *res.newAnalysis)
 	}
 	m.syncState(m.lastPlan)
 

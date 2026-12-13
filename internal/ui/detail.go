@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -41,10 +42,11 @@ type Detail struct {
 	preview  *detailPreview
 	modOps   *detailModOps
 
-	hostInfo       host.Info
-	actions        Actions
-	notifyToast    func(string)
-	onEntryUpdated func(GameEntry)
+	hostInfo          host.Info
+	actions           Actions
+	notifyToast       func(string)
+	onEntryUpdated    func(GameEntry)
+	onAnalysisUpdated func(appID string, analysis inspect.Analysis)
 
 	hasCurrent bool
 	current    GameEntry
@@ -62,18 +64,21 @@ type Detail struct {
 func newDetail(
 	builder *gtk.Builder,
 	parentWindow *adw.ApplicationWindow,
+	appCtx context.Context,
 	hostInfo host.Info,
 	actions Actions,
 	notifyToast func(string),
 	onEntryUpdated func(GameEntry),
+	onAnalysisUpdated func(appID string, analysis inspect.Analysis),
 ) *Detail {
 	d := &Detail{
-		parentWindow:   parentWindow,
-		logos:          make(logoCache),
-		hostInfo:       hostInfo,
-		actions:        actions,
-		notifyToast:    notifyToast,
-		onEntryUpdated: onEntryUpdated,
+		parentWindow:      parentWindow,
+		logos:             make(logoCache),
+		hostInfo:          hostInfo,
+		actions:           actions,
+		notifyToast:       notifyToast,
+		onEntryUpdated:    onEntryUpdated,
+		onAnalysisUpdated: onAnalysisUpdated,
 	}
 
 	if obj := builder.GetObject("detail_title_button"); obj != nil {
@@ -127,6 +132,7 @@ func newDetail(
 	d.modOps = newDetailModOps(
 		builder,
 		parentWindow,
+		appCtx,
 		actions,
 		notifyToast,
 		d.currentState,
@@ -361,13 +367,13 @@ func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
 }
 
 func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis) {
+	if d.onAnalysisUpdated != nil {
+		d.onAnalysisUpdated(appID, analysis)
+	}
 	if !d.hasCurrent || d.current.Game.AppID != appID {
 		return
 	}
 	d.current.Analysis = analysis
-	if d.onEntryUpdated != nil {
-		d.onEntryUpdated(d.current)
-	}
 	d.preview.renderInspection(d.current)
 	d.refreshPreview()
 }

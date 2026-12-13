@@ -408,13 +408,19 @@ func resolveSolasBin() string {
 
 func launchSteamGame(appID string) error {
 	uri := "steam://rungameid/" + strings.TrimSpace(appID)
+	var cmd *exec.Cmd
 	if path, err := exec.LookPath("xdg-open"); err == nil {
-		return exec.Command(path, uri).Start()
+		cmd = exec.Command(path, uri)
+	} else if path, err := exec.LookPath("steam"); err == nil {
+		cmd = exec.Command(path, uri)
+	} else {
+		return errors.New("neither xdg-open nor steam found in PATH")
 	}
-	if path, err := exec.LookPath("steam"); err == nil {
-		return exec.Command(path, uri).Start()
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	return errors.New("neither xdg-open nor steam found in PATH")
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func openPath(target string) error {

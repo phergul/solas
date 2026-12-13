@@ -7,6 +7,7 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -565,5 +566,82 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(client.CacheDir, "OptiScaler_v0.0.0-bad.7z")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("corrupt OptiScaler download must be evicted from cache, statErr=%v", statErr)
+	}
+}
+
+func TestLoadCachedOptiScalerBundleRejectsTraversalFilenames(t *testing.T) {
+	root := t.TempDir()
+	bundleDir := filepath.Join(root, "bundle")
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatalf("mkdir bundleDir: %v", err)
+	}
+
+	peBytes := buildMinimalPE(true, "optiscaler-main")
+	iniBytes := []byte("[OptiScaler]\n")
+	outsideDLL := filepath.Join(root, "outside.dll")
+	outsideINI := filepath.Join(root, "outside.ini")
+	if err := os.WriteFile(outsideDLL, peBytes, 0o644); err != nil {
+		t.Fatalf("write outside.dll: %v", err)
+	}
+	if err := os.WriteFile(outsideINI, iniBytes, 0o644); err != nil {
+		t.Fatalf("write outside.ini: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "OptiScaler.dll"), peBytes, 0o644); err != nil {
+		t.Fatalf("write OptiScaler.dll: %v", err)
+	}
+
+	peSHA := sha256Hex(peBytes)
+	iniSHA := sha256Hex(iniBytes)
+
+	cases := []struct {
+		name string
+		meta cachedOptiScalerBundle
+	}{
+		{
+			name: "MainDLL traversal",
+			meta: cachedOptiScalerBundle{MainDLL: "../outside.dll", MainSHA256: peSHA},
+		},
+		{
+			name: "DefaultINI traversal",
+			meta: cachedOptiScalerBundle{
+				MainDLL:       "OptiScaler.dll",
+				MainSHA256:    peSHA,
+				DefaultINI:    "../outside.ini",
+				DefaultINISHA: iniSHA,
+			},
+		},
+		{
+			name: "FakeNVAPIDLL traversal",
+			meta: cachedOptiScalerBundle{
+				MainDLL:      "OptiScaler.dll",
+				MainSHA256:   peSHA,
+				FakeNVAPIDLL: "../outside.dll",
+				FakeNVAPISHA: peSHA,
+			},
+		},
+		{
+			name: "FakeNVAPIINI traversal",
+			meta: cachedOptiScalerBundle{
+				MainDLL:       "OptiScaler.dll",
+				MainSHA256:    peSHA,
+				FakeNVAPIINI:  "../outside.ini",
+				FakeNVAPIISHA: iniSHA,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.meta)
+			if err != nil {
+				t.Fatalf("marshal meta: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(bundleDir, ".bundle.json"), raw, 0o644); err != nil {
+				t.Fatalf("write .bundle.json: %v", err)
+			}
+			if _, ok := loadCachedOptiScalerBundle(bundleDir, inspect.ArchX64, true); ok {
+				t.Fatalf("expected loadCachedOptiScalerBundle to reject %s", tc.name)
+			}
+		})
 	}
 }

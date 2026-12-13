@@ -785,3 +785,103 @@ func TestApplyAndRestoreRenoDXAddonLifecycle(t *testing.T) {
 		t.Errorf("unexpected user.reg after Restore:\n%s", string(finalReg))
 	}
 }
+
+func TestApplyDefersObsoleteBackupDeletionUntilManifestCommit(t *testing.T) {
+	root := t.TempDir()
+	gameDir := filepath.Join(root, "game")
+	backupsDir := filepath.Join(root, "backups")
+	shadersDir := filepath.Join(root, "shaders")
+	srcDir := filepath.Join(root, "src")
+
+	for _, dir := range []string{gameDir, srcDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	origDXGI := []byte("ORIGINAL-DXGI")
+	origD3D11 := []byte("ORIGINAL-D3D11")
+	if err := os.WriteFile(filepath.Join(gameDir, "dxgi.dll"), origDXGI, 0o644); err != nil {
+		t.Fatalf("write orig dxgi.dll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gameDir, "d3d11.dll"), origD3D11, 0o644); err != nil {
+		t.Fatalf("write orig d3d11.dll: %v", err)
+	}
+
+	modDLL := filepath.Join(srcDir, "mod.dll")
+	if err := os.WriteFile(modDLL, []byte("MOD-DLL"), 0o644); err != nil {
+		t.Fatalf("write mod.dll: %v", err)
+	}
+
+	resolver := &FetchResolver{
+		LocalOverrides: map[string]string{
+			"dxgi.dll":  modDLL,
+			"d3d11.dll": modDLL,
+			"d3d12.dll": modDLL,
+		},
+	}
+	mgr := NewManager(backupsDir, shadersDir, resolver)
+
+	// First apply replaces both pre-existing dxgi.dll and d3d11.dll, creating backups for both.
+	plan1 := planner.Plan{
+		PrimaryProxy: planner.PlannedFile{Filename: "dxgi.dll", Provider: "ReShade", Role: "primary-proxy"},
+		ChainedFiles: []planner.PlannedFile{
+			{Filename: "d3d11.dll", Provider: "ReShade", Role: "chained"},
+		},
+	}
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:     "2000",
+		GameName:  "Obsolete Backup Safety",
+		TargetDir: gameDir,
+		Arch:      inspect.ArchX64,
+		Plan:      plan1,
+	}); err != nil {
+		t.Fatalf("initial Apply failed: %v", err)
+	}
+
+	// Turn d3d11.dll into a directory so restoring the second obsolete file fails mid-cleanup.
+	d3d11Path := filepath.Join(gameDir, "d3d11.dll")
+	if err := os.Remove(d3d11Path); err != nil {
+		t.Fatalf("remove d3d11.dll: %v", err)
+	}
+	if err := os.Mkdir(d3d11Path, 0o755); err != nil {
+		t.Fatalf("mkdir blocker d3d11.dll: %v", err)
+	}
+
+	// Second apply switches to d3d12.dll, making dxgi.dll and d3d11.dll obsolete.
+	plan2 := planner.Plan{
+		PrimaryProxy: planner.PlannedFile{Filename: "d3d12.dll", Provider: "ReShade", Role: "primary-proxy"},
+	}
+	_, err := mgr.Apply(t.Context(), Request{
+		AppID:     "2000",
+		GameName:  "Obsolete Backup Safety",
+		TargetDir: gameDir,
+		Arch:      inspect.ArchX64,
+		Plan:      plan2,
+	})
+	if err == nil {
+		t.Fatalf("expected second Apply to fail when restoring blocked obsolete d3d11.dll")
+	}
+
+	// dxgi.dll's backup must still exist because finalManifest was never committed.
+	backupDir, err := BackupDir(backupsDir, "2000")
+	if err != nil {
+		t.Fatalf("BackupDir: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(backupDir, "files", "dxgi.dll")); statErr != nil {
+		t.Fatalf("expected dxgi.dll backup to be preserved until finalManifest commits: %v", statErr)
+	}
+
+	// Remove the obstacle and verify full Restore succeeds and restores both originals.
+	if err := os.Remove(d3d11Path); err != nil {
+		t.Fatalf("remove blocker dir: %v", err)
+	}
+	if _, err := mgr.Restore("2000"); err != nil {
+		t.Fatalf("Restore after aborted obsolete cleanup failed: %v", err)
+	}
+	gotDXGI, _ := os.ReadFile(filepath.Join(gameDir, "dxgi.dll"))
+	gotD3D11, _ := os.ReadFile(filepath.Join(gameDir, "d3d11.dll"))
+	if !bytes.Equal(gotDXGI, origDXGI) || !bytes.Equal(gotD3D11, origD3D11) {
+		t.Fatalf("expected originals restored, got dxgi=%q d3d11=%q", gotDXGI, gotD3D11)
+	}
+}

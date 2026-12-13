@@ -428,6 +428,9 @@ func loadCachedOptiScalerBundle(bundleDir string, arch inspect.Arch, fromCache b
 	if err := json.Unmarshal(raw, &meta); err != nil || meta.MainDLL == "" || meta.MainSHA256 == "" {
 		return OptiScalerBundle{}, false
 	}
+	if _, err := validateCacheFilename(meta.MainDLL); err != nil {
+		return OptiScalerBundle{}, false
+	}
 
 	mainPath := filepath.Join(bundleDir, meta.MainDLL)
 	if _, err := VerifySHA256(mainPath, meta.MainSHA256); err != nil {
@@ -460,6 +463,9 @@ func loadCachedOptiScalerBundle(bundleDir string, arch inspect.Arch, fromCache b
 	}
 
 	if meta.DefaultINI != "" {
+		if _, err := validateCacheFilename(meta.DefaultINI); err != nil {
+			return OptiScalerBundle{}, false
+		}
 		p := filepath.Join(bundleDir, meta.DefaultINI)
 		if _, err := VerifySHA256(p, meta.DefaultINISHA); err != nil {
 			return OptiScalerBundle{}, false
@@ -467,6 +473,9 @@ func loadCachedOptiScalerBundle(bundleDir string, arch inspect.Arch, fromCache b
 		bundle.DefaultINI = p
 	}
 	if meta.FakeNVAPIDLL != "" {
+		if _, err := validateCacheFilename(meta.FakeNVAPIDLL); err != nil {
+			return OptiScalerBundle{}, false
+		}
 		p := filepath.Join(bundleDir, meta.FakeNVAPIDLL)
 		if _, err := VerifySHA256(p, meta.FakeNVAPISHA); err != nil {
 			return OptiScalerBundle{}, false
@@ -474,6 +483,9 @@ func loadCachedOptiScalerBundle(bundleDir string, arch inspect.Arch, fromCache b
 		bundle.FakeNVAPIDLL = p
 	}
 	if meta.FakeNVAPIINI != "" {
+		if _, err := validateCacheFilename(meta.FakeNVAPIINI); err != nil {
+			return OptiScalerBundle{}, false
+		}
 		p := filepath.Join(bundleDir, meta.FakeNVAPIINI)
 		if _, err := VerifySHA256(p, meta.FakeNVAPIISHA); err != nil {
 			return OptiScalerBundle{}, false

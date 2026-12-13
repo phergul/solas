@@ -27,6 +27,7 @@ type catalogRefreshResult struct {
 type SettingsDialog struct {
 	parentWindow     *adw.ApplicationWindow
 	dialog           *adw.PreferencesDialog
+	appCtx           context.Context
 	actions          Actions
 	notifyToast      func(string)
 	onCatalogUpdated func(catalog.Index)
@@ -65,12 +66,14 @@ type SettingsDialog struct {
 func newSettingsDialog(
 	builder *gtk.Builder,
 	parentWindow *adw.ApplicationWindow,
+	appCtx context.Context,
 	actions Actions,
 	notifyToast func(string),
 	onCatalogUpdated func(catalog.Index),
 ) *SettingsDialog {
 	s := &SettingsDialog{
 		parentWindow:     parentWindow,
+		appCtx:           appCtx,
 		actions:          actions,
 		notifyToast:      notifyToast,
 		onCatalogUpdated: onCatalogUpdated,
@@ -320,8 +323,16 @@ func (s *SettingsDialog) startCatalogRefresh(notify bool) {
 		s.btnRefreshCatalog.SetLabel("Checking…")
 	}
 
+	ctx := s.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	go func() {
-		idx, err := s.actions.RefreshCatalog(context.Background())
+		idx, err := s.actions.RefreshCatalog(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 
 		s.refreshMu.Lock()
 		if gen != s.refreshGen {

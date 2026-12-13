@@ -463,13 +463,14 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// 3. Clean up obsolete files from prior deployment (restore originals or remove created files).
+	var obsoleteBackupsToRemove []string
 	for _, obs := range obsoleteFiles {
 		obsTarget := filepath.Join(targetDir, obs.RelPath)
 		if err := restoreOneFile(obsTarget, backupFilesDir, obs); err != nil {
 			return ApplyResult{}, fmt.Errorf("clean up obsolete file %s: %w", obs.RelPath, err)
 		}
 		if obs.BackupFile != "" {
-			_ = os.Remove(filepath.Join(backupFilesDir, obs.BackupFile))
+			obsoleteBackupsToRemove = append(obsoleteBackupsToRemove, filepath.Join(backupFilesDir, obs.BackupFile))
 		}
 		res.RemovedFiles = append(res.RemovedFiles, obs.RelPath)
 		res.Changed = true
@@ -501,6 +502,11 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 	if err := SaveManifest(m.BackupsDir, finalManifest); err != nil {
 		return ApplyResult{}, fmt.Errorf("finalize backup manifest: %w", err)
+	}
+
+	// Delete obsolete backups only after finalManifest no longer references them.
+	for _, backupPath := range obsoleteBackupsToRemove {
+		_ = os.Remove(backupPath)
 	}
 
 	return res, nil

@@ -102,10 +102,14 @@ type App struct {
 	scanCancel  context.CancelFunc
 	pendingScan *scanResultMsg
 
+	appCtx    context.Context
+	appCancel context.CancelFunc
+
 	// Retain GTK/GLib callback closures and GActions on the struct so Go's GC cannot collect active handlers.
 	prefsAction   *gio.SimpleAction
 	onPreferences func(gio.SimpleAction, uintptr)
 	onActivate    func(gio.Application)
+	onShutdown    func(gio.Application)
 	onSmokeExit   glib.SourceFunc
 	onScanApplied glib.SourceFunc
 }
@@ -119,11 +123,16 @@ func Run(info host.Info, actions Actions) int {
 		flags = gio.GApplicationNonUniqueValue
 	}
 
+	appCtx, appCancel := context.WithCancel(context.Background())
+	defer appCancel()
+
 	app := &App{
 		adwApp:    adw.NewApplication(AppID, flags),
 		hostInfo:  info,
 		actions:   actions,
 		smokeExit: smokeExit,
+		appCtx:    appCtx,
+		appCancel: appCancel,
 	}
 
 	app.onActivate = func(_ gio.Application) {
@@ -131,7 +140,27 @@ func Run(info host.Info, actions Actions) int {
 	}
 	app.adwApp.ConnectActivate(&app.onActivate)
 
+	app.onShutdown = func(_ gio.Application) {
+		app.shutdown()
+	}
+	app.adwApp.ConnectShutdown(&app.onShutdown)
+
 	return int(app.adwApp.Run(0, nil))
+}
+
+func (a *App) shutdown() {
+	a.scanMu.Lock()
+	if a.scanCancel != nil {
+		a.scanCancel()
+		a.scanCancel = nil
+	}
+	a.scanGen++
+	a.pendingScan = nil
+	a.scanMu.Unlock()
+
+	if a.appCancel != nil {
+		a.appCancel()
+	}
 }
 
 func (a *App) activate() {
@@ -170,9 +199,9 @@ func (a *App) activate() {
 		detailActions = smokeActions()
 	}
 
-	a.detail = newDetail(builder, a.window, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated)
+	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.handleEntryUpdated, a.handleAnalysisUpdated)
 	a.sidebar = newSidebar(builder, a.handleGameSelected, a.startScan)
-	a.settings = newSettingsDialog(builder, a.window, detailActions, a.showToast, a.handleCatalogUpdated)
+	a.settings = newSettingsDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.handleCatalogUpdated)
 
 	if detailActions.LoadCatalog != nil {
 		if idx, err := detailActions.LoadCatalog(); err == nil {
@@ -245,6 +274,24 @@ func (a *App) handleEntryUpdated(updated GameEntry) {
 	}
 }
 
+func (a *App) handleAnalysisUpdated(appID string, analysis inspect.Analysis) {
+	if a.sidebar == nil {
+		return
+	}
+	for i := range a.sidebar.allEntries {
+		if a.sidebar.allEntries[i].Game.AppID == appID {
+			a.sidebar.allEntries[i].Analysis = analysis
+			break
+		}
+	}
+	for i := range a.sidebar.filtered {
+		if a.sidebar.filtered[i].Game.AppID == appID {
+			a.sidebar.filtered[i].Analysis = analysis
+			break
+		}
+	}
+}
+
 func (a *App) handleCatalogUpdated(idx catalog.Index) {
 	if !idx.HasRenoDXData() {
 		return
@@ -310,7 +357,11 @@ func (a *App) startScan() {
 	}
 	a.scanGen++
 	gen := a.scanGen
-	ctx, cancel := context.WithCancel(context.Background())
+	baseCtx := a.appCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(baseCtx)
 	a.scanCancel = cancel
 	a.scanMu.Unlock()
 

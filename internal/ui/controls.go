@@ -38,6 +38,7 @@ type detailControls struct {
 	userReShadeMode      config.ReShadeMode
 	wasGamescopeImplied  bool
 	catalogIdx           catalog.Index
+	currentAppID         string
 	currentArch          inspect.Arch
 	currentDLSSOnly      bool
 	currentRenoDX        *catalog.RenoDXMatch
@@ -239,7 +240,11 @@ func (c *detailControls) wireSignals() {
 			if c.picker == nil {
 				return
 			}
+			expectedAppID := c.currentAppID
 			c.picker.Present(c.renodxOptions, c.currentRenoDX, c.userRenoDXOverride, func(chosen string) {
+				if expectedAppID == "" || c.currentAppID != expectedAppID {
+					return
+				}
 				c.userRenoDXOverride = strings.TrimSpace(chosen)
 				c.updateRenoDXAddonRow()
 				c.syncDependentSensitivity()
@@ -322,6 +327,7 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.userGamescopeEnabled = cfg.Gamescope.Enabled
 	c.userReShadeMode = cfg.Mods.ReShade
 	c.wasGamescopeImplied = false
+	c.currentAppID = cfg.AppID
 	c.currentArch = analysis.Arch
 	c.currentDLSSOnly = isDLSSOnlyGame(analysis.Upscalers)
 	c.currentRenoDX = renodx
