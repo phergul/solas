@@ -38,6 +38,11 @@ type shaderDisplayItem struct {
 	search    string
 }
 
+type shaderRowAction struct {
+	remove bool
+	pack   catalog.ShaderPack
+}
+
 func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 	p.rowShadersLocation = getActionRow(builder, "row_shaders_location")
 	p.btnOpenShadersDir = getButton(builder, "btn_open_shaders_dir")
@@ -56,6 +61,7 @@ func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 		p.shadersEmpty = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
 	}
 
+	p.shaderRowActions = make(map[uintptr]shaderRowAction)
 	p.shaderOpSlot.init(p.handleShaderOpResult)
 }
 
@@ -91,6 +97,18 @@ func (p *PreferencesDialog) wireShaderSignals() {
 			p.applyShaderFilter()
 		}
 		p.shadersSearch.ConnectSearchChanged(&p.cbShadersSearchChanged)
+	}
+
+	p.cbShaderRowClicked = func(btn gtk.Button) {
+		act, ok := p.shaderRowActions[btn.GoPointer()]
+		if !ok {
+			return
+		}
+		if act.remove {
+			p.startShaderRemove(act.pack.ID, act.pack.Name)
+		} else {
+			p.startShaderInstall(act.pack)
+		}
 	}
 }
 
@@ -138,9 +156,12 @@ func (p *PreferencesDialog) rebuildShaderRows() {
 	}
 	p.shadersList.RemoveAll()
 	clear(p.shaderRows)
-	clear(p.shaderRowCallbacks)
+	if p.shaderRowActions == nil {
+		p.shaderRowActions = make(map[uintptr]shaderRowAction, len(p.shaderItems))
+	} else {
+		clear(p.shaderRowActions)
+	}
 	p.shaderRows = make([]*adw.ActionRow, len(p.shaderItems))
-	p.shaderRowCallbacks = p.shaderRowCallbacks[:0]
 
 	for i, item := range p.shaderItems {
 		row := adw.NewActionRow()
@@ -165,25 +186,16 @@ func (p *PreferencesDialog) rebuildShaderRows() {
 			btn.SetValign(gtk.AlignCenterValue)
 			btn.SetSensitive(!p.shaderBusy && p.actions.RemoveShaderPack != nil)
 			btn.SetTooltipText("Remove installed files for " + item.pack.Name)
-			packID := item.pack.ID
-			packName := item.pack.Name
-			cb := func(_ gtk.Button) {
-				p.startShaderRemove(packID, packName)
-			}
-			p.shaderRowCallbacks = append(p.shaderRowCallbacks, &cb)
-			btn.ConnectClicked(&cb)
+			p.shaderRowActions[btn.GoPointer()] = shaderRowAction{remove: true, pack: item.pack}
+			btn.ConnectClicked(&p.cbShaderRowClicked)
 			row.AddSuffix(&btn.Widget)
 		} else {
 			btn := gtk.NewButtonWithLabel("Install")
 			btn.SetValign(gtk.AlignCenterValue)
 			btn.SetSensitive(!p.shaderBusy && p.actions.InstallShaderPack != nil && item.pack.DownloadURL != "")
 			btn.SetTooltipText("Download and install " + item.pack.Name)
-			pack := item.pack
-			cb := func(_ gtk.Button) {
-				p.startShaderInstall(pack)
-			}
-			p.shaderRowCallbacks = append(p.shaderRowCallbacks, &cb)
-			btn.ConnectClicked(&cb)
+			p.shaderRowActions[btn.GoPointer()] = shaderRowAction{remove: false, pack: item.pack}
+			btn.ConnectClicked(&p.cbShaderRowClicked)
 			row.AddSuffix(&btn.Widget)
 		}
 

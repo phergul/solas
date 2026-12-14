@@ -28,7 +28,11 @@ type stagedINI struct {
 func deployStagedDLLs(targetDir string, staged []stagedDLL, res *ApplyResult) error {
 	for i := range staged {
 		s := &staged[i]
-		dstPath := filepath.Join(targetDir, s.file.Filename)
+		relName, err := validateRelFilename(s.file.Filename)
+		if err != nil {
+			return fmt.Errorf("deploy %s: %w", s.file.Filename, err)
+		}
+		dstPath := filepath.Join(targetDir, relName)
 
 		// Skip pre-hashing when destination is missing or its size differs from source.
 		if dstInfo, dstErr := os.Stat(dstPath); dstErr == nil && !dstInfo.IsDir() {
@@ -59,7 +63,11 @@ func deployStagedDLLs(targetDir string, staged []stagedDLL, res *ApplyResult) er
 func patchStagedINIs(targetDir string, staged []stagedINI, res *ApplyResult) error {
 	for i := range staged {
 		s := &staged[i]
-		dstPath := filepath.Join(targetDir, s.plan.filename)
+		relName, err := validateRelFilename(s.plan.filename)
+		if err != nil {
+			return fmt.Errorf("patch %s: %w", s.plan.filename, err)
+		}
+		dstPath := filepath.Join(targetDir, relName)
 		var existing string
 		perm := os.FileMode(0o644)
 		fileExisted := false

@@ -107,7 +107,56 @@ func LoadManifest(baseDir, appID string) (*Manifest, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("parse backup manifest %s: %w", path, err)
 	}
+	if err := validateManifest(&m, appID); err != nil {
+		return nil, fmt.Errorf("invalid backup manifest %s: %w", path, err)
+	}
 	return &m, nil
+}
+
+func validateManifest(m *Manifest, expectedAppID string) error {
+	if m.Version < 1 || m.Version > ManifestVersion {
+		return fmt.Errorf("unsupported version %d", m.Version)
+	}
+	expectedID, err := validateAppID(expectedAppID)
+	if err != nil {
+		return err
+	}
+	if m.AppID != "" {
+		manifestID, err := validateAppID(m.AppID)
+		if err != nil {
+			return err
+		}
+		if manifestID != expectedID {
+			return fmt.Errorf("app ID mismatch: manifest has %q, expected %q", manifestID, expectedID)
+		}
+	}
+	if strings.TrimSpace(m.TargetDir) == "" || strings.TrimSpace(m.TargetDir) == "." {
+		return errors.New("empty target directory")
+	}
+	for _, f := range m.Files {
+		if _, err := validateRelFilename(f.RelPath); err != nil {
+			return err
+		}
+		if f.BackupFile != "" {
+			if _, err := validateRelFilename(f.BackupFile); err != nil {
+				return fmt.Errorf("invalid backup filename %q: %w", f.BackupFile, err)
+			}
+		}
+		if (f.Action == ActionReplaced || f.Action == ActionPatched) && f.BackupFile == "" {
+			return fmt.Errorf("missing backup filename for %s", f.RelPath)
+		}
+	}
+	if m.UserReg != nil {
+		if m.UserReg.Path != "" && !strings.EqualFold(filepath.Base(m.UserReg.Path), "user.reg") {
+			return fmt.Errorf("invalid user.reg path %q", m.UserReg.Path)
+		}
+		if m.UserReg.BackupFile != "" {
+			if _, err := validateRelFilename(m.UserReg.BackupFile); err != nil {
+				return fmt.Errorf("invalid user.reg backup filename %q: %w", m.UserReg.BackupFile, err)
+			}
+		}
+	}
+	return nil
 }
 
 // SaveManifest atomically writes m to <baseDir>/<appID>/manifest.json.
@@ -144,11 +193,8 @@ func validateAppID(appID string) (string, error) {
 
 func validateRelFilename(name string) (string, error) {
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || trimmed == "." || trimmed == ".." {
+	if !config.IsValidFilename(trimmed) {
 		return "", fmt.Errorf("invalid target filename %q", name)
-	}
-	if strings.ContainsAny(trimmed, `/\`) {
-		return "", fmt.Errorf("target filename %q must not contain path separators", name)
 	}
 	return trimmed, nil
 }

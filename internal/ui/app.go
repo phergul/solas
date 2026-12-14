@@ -234,7 +234,7 @@ func (a *App) activate() {
 
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
 	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.openShadersPreferences)
-	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.startScan)
+	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.startScan)
 	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated, a.handleShadersChanged)
 
 	if detailActions.LoadPreferences != nil {
@@ -413,6 +413,9 @@ func (a *App) handleGameSelected(entry GameEntry) {
 	if a.detail != nil {
 		a.detail.ShowGame(entry)
 	}
+}
+
+func (a *App) handleGameActivated(_ GameEntry) {
 	if a.splitView != nil {
 		a.splitView.SetShowContent(true)
 	}

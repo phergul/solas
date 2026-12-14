@@ -149,8 +149,8 @@ func ScanRoots(roots []Root) ([]Game, error) {
 					continue
 				}
 
-				installPath := filepath.Join(steamappsDir, "common", manifest.InstallDir)
-				if !isDir(installPath) {
+				installPath, ok := resolveSafeInstallPath(steamappsDir, manifest.InstallDir)
+				if !ok || !isDir(installPath) {
 					continue
 				}
 
@@ -272,6 +272,21 @@ func canonicalPath(path string) string {
 		return resolved
 	}
 	return cleaned
+}
+
+func resolveSafeInstallPath(steamappsDir, installDir string) (string, bool) {
+	trimmed := strings.TrimSpace(installDir)
+	if trimmed == "" || filepath.IsAbs(trimmed) || strings.ContainsAny(trimmed, "\\\x00") {
+		return "", false
+	}
+	commonDir := filepath.Clean(filepath.Join(steamappsDir, "common"))
+	installPath := filepath.Clean(filepath.Join(commonDir, trimmed))
+	rel, err := filepath.Rel(commonDir, installPath)
+	if err != nil || rel == "" || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return installPath, true
 }
 
 func isDir(path string) bool {

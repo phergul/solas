@@ -80,7 +80,8 @@ type PreferencesDialog struct {
 	cbUpdateShadersClicked  func(gtk.Button)
 	cbRefreshShadersClicked func(gtk.Button)
 	cbShadersSearchChanged  func(gtk.SearchEntry)
-	shaderRowCallbacks      []*func(gtk.Button)
+	shaderRowActions        map[uintptr]shaderRowAction
+	cbShaderRowClicked      func(gtk.Button)
 }
 
 func newPreferencesDialog(

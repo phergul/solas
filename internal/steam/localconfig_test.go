@@ -240,3 +240,74 @@ func TestHookLaunchOptionsCases(t *testing.T) {
 		}
 	}
 }
+
+func TestPatchLocalConfigSingleLineBlockConditionalsAndMalformedEOF(t *testing.T) {
+	// Single-line non-empty app block must preserve existing keys.
+	singleLine := `"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"1245620" { "LastPlayed" "1734000000" }
+				}
+			}
+		}
+	}
+}
+`
+	patched, changed, _, _, err := PatchLocalConfigContent(singleLine, "1245620", "solas")
+	if err != nil {
+		t.Fatalf("PatchLocalConfigContent(single-line) failed: %v", err)
+	}
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	if !strings.Contains(patched, `"LastPlayed" "1734000000"`) {
+		t.Fatalf("single-line patch dropped LastPlayed:\n%s", patched)
+	}
+	got, found, err := ReadLaunchOptionsContent(patched, "1245620")
+	if err != nil || !found || got != "solas run -- %command%" {
+		t.Fatalf("read back single-line = (%q, %v, %v)", got, found, err)
+	}
+
+	// Valve conditional tags like [$WIN32] must not desynchronize key/value pairs.
+	withCond := `"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps" [$LINUX]
+				{
+					"1091500"
+					{
+						"LastPlayed"		"1735000000" [$WIN32]
+						"LaunchOptions"		"MANGOHUD=1 %command%"
+					}
+				}
+			}
+		}
+	}
+}
+`
+	condOpts, condFound, err := ReadLaunchOptionsContent(withCond, "1091500")
+	if err != nil || !condFound || condOpts != "MANGOHUD=1 %command%" {
+		t.Fatalf("conditional read = (%q, %v, %v)", condOpts, condFound, err)
+	}
+
+	// Truncated VDF with unclosed braces must return an error.
+	truncated := `"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "1091500" { "LaunchOptions" "foo" }`
+	if _, _, _, _, err := PatchLocalConfigContent(truncated, "1091500", "solas"); err == nil {
+		t.Fatalf("expected error for truncated localconfig.vdf")
+	}
+	if _, err := readAllLaunchOptionsContent(truncated); err == nil {
+		t.Fatalf("expected error from readAllLaunchOptionsContent for truncated VDF")
+	}
+}

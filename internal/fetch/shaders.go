@@ -631,6 +631,9 @@ func ownedByOtherPacks(packs []InstalledShaderPack, excludeID string) map[string
 func detectCommonZipRoot(files []*zip.File) string {
 	var root string
 	for _, f := range files {
+		if f.FileInfo().IsDir() {
+			continue
+		}
 		clean, ok := sanitizeZipEntryPath(f.Name)
 		if !ok || clean == "" {
 			continue

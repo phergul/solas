@@ -93,7 +93,7 @@ func Build(cfg config.GameConfig, analysis inspect.Analysis) Plan {
 // DX12 / DX11 / DX10 -> dxgi.dll before DX9 -> d3d9.dll before OpenGL -> opengl32.dll.
 // Defaults to dxgi.dll when unknown.
 func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) string {
-	if p := strings.ToLower(strings.TrimSpace(cfg.Mods.ProxyDLL)); p != "" {
+	if p := strings.ToLower(strings.TrimSpace(cfg.Mods.ProxyDLL)); p != "" && config.IsValidFilename(p) {
 		if !strings.HasSuffix(p, ".dll") {
 			p += ".dll"
 		}
@@ -156,7 +156,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	}
 
 	renodxAddon := strings.TrimSpace(mods.RenoDXAddon)
-	if renodxAddon == "" {
+	if !config.IsValidFilename(renodxAddon) {
 		renodxAddon = renodxFallback
 	}
 

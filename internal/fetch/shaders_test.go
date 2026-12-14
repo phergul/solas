@@ -229,6 +229,47 @@ func TestShaderStoreRejectsZipSlip(t *testing.T) {
 	}
 }
 
+func TestShaderStoreGitHubArchiveWithDirectoryEntries(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if _, err := zw.Create("flat-pack-main/"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := zw.Create("flat-pack-main/MyEffect.fx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("// flat effect")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer srv.Close()
+
+	root := filepath.Join(t.TempDir(), "shaders")
+	store := NewShaderStore(root)
+	store.HTTPClient = srv.Client()
+
+	res, err := store.Install(t.Context(), catalog.ShaderPack{
+		ID:          "flat-pack",
+		Name:        "Flat Pack",
+		DownloadURL: srv.URL + "/flat.zip",
+	})
+	if err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	if !res.Changed || len(res.Pack.Files) != 1 {
+		t.Fatalf("unexpected install result: %+v", res)
+	}
+	assertExists(t, filepath.Join(root, "Shaders", "MyEffect.fx"))
+	assertMissing(t, filepath.Join(root, "Shaders", "flat-pack-main", "MyEffect.fx"))
+}
+
 func assertExists(t *testing.T, p string) {
 	t.Helper()
 	if _, err := os.Stat(p); err != nil {

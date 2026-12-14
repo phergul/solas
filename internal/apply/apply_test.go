@@ -885,3 +885,45 @@ func TestApplyDefersObsoleteBackupDeletionUntilManifestCommit(t *testing.T) {
 		t.Fatalf("expected originals restored, got dxgi=%q d3d11=%q", gotDXGI, gotD3D11)
 	}
 }
+
+func TestLoadManifestAndRestoreRejectPathTraversal(t *testing.T) {
+	backupsDir := t.TempDir()
+	gameDir := t.TempDir()
+	appBackupDir := filepath.Join(backupsDir, "3000")
+	if err := os.MkdirAll(appBackupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "rel_path traversal",
+			raw:  `{"version":1,"app_id":"3000","target_dir":"` + gameDir + `","files":[{"rel_path":"../outside.dll","action":"created"}]}`,
+		},
+		{
+			name: "backup_file traversal",
+			raw:  `{"version":1,"app_id":"3000","target_dir":"` + gameDir + `","files":[{"rel_path":"dxgi.dll","action":"replaced","backup_file":"../secret.bin"}]}`,
+		},
+		{
+			name: "unsupported version",
+			raw:  `{"version":99,"app_id":"3000","target_dir":"` + gameDir + `"}`,
+		},
+	}
+
+	mgr := NewManager(backupsDir, "", nil)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(appBackupDir, "manifest.json"), []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadManifest(backupsDir, "3000"); err == nil {
+				t.Fatalf("LoadManifest accepted tampered manifest %s", tc.name)
+			}
+			if _, err := mgr.Restore("3000"); err == nil {
+				t.Fatalf("Restore accepted tampered manifest %s", tc.name)
+			}
+		})
+	}
+}

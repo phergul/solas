@@ -231,6 +231,35 @@ func TestDiscoverRootsAndScanLibraries(t *testing.T) {
 	}
 }
 
+func TestScanRootsRejectsTraversalInstallDir(t *testing.T) {
+	root := t.TempDir()
+	commonDir := filepath.Join(root, "steamapps", "common")
+	outsideDir := filepath.Join(root, "escaped-dir")
+	mustMkdirAll(t, commonDir)
+	mustMkdirAll(t, outsideDir)
+
+	writeTestFile(t, filepath.Join(root, "steamapps", "appmanifest_9001.acf"), `"AppState"
+{
+	"appid" "9001"
+	"name" "Traversal Game"
+	"installdir" "../../escaped-dir"
+}`)
+	writeTestFile(t, filepath.Join(root, "steamapps", "appmanifest_9002.acf"), `"AppState"
+{
+	"appid" "9002"
+	"name" "Absolute Game"
+	"installdir" "`+outsideDir+`"
+}`)
+
+	games, err := ScanRoots([]Root{{Path: root, Type: InstallNative}})
+	if err != nil {
+		t.Fatalf("ScanRoots failed: %v", err)
+	}
+	if len(games) != 0 {
+		t.Fatalf("expected traversal installdirs to be skipped, got %+v", games)
+	}
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {

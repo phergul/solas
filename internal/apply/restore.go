@@ -56,14 +56,18 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 	}
 
 	for _, f := range manifest.Files {
-		targetPath := filepath.Join(manifest.TargetDir, f.RelPath)
+		relName, err := validateRelFilename(f.RelPath)
+		if err != nil {
+			return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
+		}
+		targetPath := filepath.Join(manifest.TargetDir, relName)
 		if err := restoreOneFile(targetPath, backupFilesDir, f); err != nil {
 			return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
 		}
 		if f.Action == ActionCreated {
-			res.RemovedFiles = append(res.RemovedFiles, f.RelPath)
+			res.RemovedFiles = append(res.RemovedFiles, relName)
 		} else {
-			res.RestoredFiles = append(res.RestoredFiles, f.RelPath)
+			res.RestoredFiles = append(res.RestoredFiles, relName)
 		}
 	}
 
@@ -106,12 +110,16 @@ func restoreOneFile(targetPath, backupFilesDir string, f ManifestFile) error {
 		}
 		return nil
 	case ActionReplaced, ActionPatched:
-		backupSrc := filepath.Join(backupFilesDir, f.BackupFile)
+		backupFile, err := validateRelFilename(f.BackupFile)
+		if err != nil {
+			return fmt.Errorf("invalid backup filename for %s: %w", f.RelPath, err)
+		}
+		backupSrc := filepath.Join(backupFilesDir, backupFile)
 		perm := f.OriginalMode
 		if perm == 0 {
 			perm = 0o644
 		}
-		_, err := copyFileAtomic(backupSrc, targetPath, perm)
+		_, err = copyFileAtomic(backupSrc, targetPath, perm)
 		return err
 	default:
 		return fmt.Errorf("unknown manifest action %q for %s", f.Action, f.RelPath)

@@ -108,6 +108,9 @@ func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
 		}
 
 		switch tok.kind {
+		case tokLBrace:
+			return launchOptLocation{}, errors.New("unexpected opening brace in localconfig.vdf")
+
 		case tokRBrace:
 			if len(stack) == 0 {
 				return launchOptLocation{}, errors.New("unexpected closing brace in localconfig.vdf")
@@ -157,7 +160,13 @@ func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
 				}
 				continue
 			}
+
+			return launchOptLocation{}, errors.New("unexpected token after key in localconfig.vdf")
 		}
+	}
+
+	if len(stack) != 0 {
+		return launchOptLocation{}, errors.New("unclosed block in localconfig.vdf")
 	}
 
 	return loc, nil
@@ -183,6 +192,9 @@ func readAllLaunchOptionsContent(src string) (map[string]string, error) {
 		}
 
 		switch tok.kind {
+		case tokLBrace:
+			return nil, errors.New("unexpected opening brace in localconfig.vdf")
+
 		case tokRBrace:
 			if len(stack) == 0 {
 				return nil, errors.New("unexpected closing brace in localconfig.vdf")
@@ -209,7 +221,13 @@ func readAllLaunchOptionsContent(src string) (map[string]string, error) {
 				}
 				continue
 			}
+
+			return nil, errors.New("unexpected token after key in localconfig.vdf")
 		}
+	}
+
+	if len(stack) != 0 {
+		return nil, errors.New("unclosed block in localconfig.vdf")
 	}
 
 	return out, nil
@@ -291,6 +309,17 @@ func (l *vdfLexer) scanNext() (vdfToken, bool, error) {
 				i++
 			}
 			continue
+		}
+		// Skip Valve VDF conditional tags such as [$WIN32] or [!$LINUX].
+		if c == '[' {
+			end := i + 1
+			for end < n && src[end] != ']' && src[end] != '\n' && src[end] != '\r' {
+				end++
+			}
+			if end < n && src[end] == ']' {
+				i = end + 1
+				continue
+			}
 		}
 		if c == '{' {
 			l.pos = i + 1
@@ -434,9 +463,14 @@ func insertIntoBlock(src string, block vdfBlock, lineBody, nl string) string {
 
 func insertRawBeforeBlockClose(src string, block vdfBlock, insertion, nl string) string {
 	closeLine := lineStartOf(src, block.rbraceOff)
-	// Handle inline empty or single-line block like `"1091500" {}`.
+	// Handle inline empty or single-line block like `"1091500" {}` or `"1091500" { "LastPlayed" "1" }`.
 	if closeLine <= block.lbraceOff {
 		openIndent := leadingIndent(src, lineStartOf(src, block.lbraceOff))
+		inner := strings.TrimSpace(src[block.lbraceOff+1 : block.rbraceOff])
+		if inner != "" {
+			childIndent := openIndent + "\t"
+			return src[:block.lbraceOff+1] + nl + childIndent + inner + nl + insertion + openIndent + src[block.rbraceOff:]
+		}
 		return src[:block.lbraceOff+1] + nl + insertion + openIndent + src[block.rbraceOff:]
 	}
 	return src[:closeLine] + insertion + src[closeLine:]

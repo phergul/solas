@@ -248,3 +248,26 @@ func TestPreferencesRoundTrip(t *testing.T) {
 		t.Fatalf("LoadPreferences = %+v, want %+v", got, want)
 	}
 }
+
+func TestNormalizeStripsTraversalModFilenames(t *testing.T) {
+	for _, bad := range []string{"../evil.dll", "../../dxgi.dll", "sub/dxgi.dll", `sub\dxgi.dll`, "..", ".", "bad\x00.dll"} {
+		cfg := DefaultGameConfig("1091500")
+		cfg.Mods.ProxyDLL = bad
+		cfg.Mods.RenoDXAddon = bad
+		cfg.Normalize()
+		if cfg.Mods.ProxyDLL != "" {
+			t.Errorf("Normalize kept unsafe ProxyDLL %q -> %q", bad, cfg.Mods.ProxyDLL)
+		}
+		if cfg.Mods.RenoDXAddon != "" {
+			t.Errorf("Normalize kept unsafe RenoDXAddon %q -> %q", bad, cfg.Mods.RenoDXAddon)
+		}
+	}
+
+	good := DefaultGameConfig("1091500")
+	good.Mods.ProxyDLL = " D3D9.DLL "
+	good.Mods.RenoDXAddon = " renodx-cyberpunk2077.addon64 "
+	good.Normalize()
+	if good.Mods.ProxyDLL != "d3d9.dll" || good.Mods.RenoDXAddon != "renodx-cyberpunk2077.addon64" {
+		t.Fatalf("Normalize mangled valid filenames: %+v", good.Mods)
+	}
+}

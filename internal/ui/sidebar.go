@@ -51,22 +51,25 @@ type Sidebar struct {
 	thumbPending []capsuleDecodeResult
 	thumbIdle    bool
 
-	onSelect func(GameEntry)
-	onRescan func()
+	onSelect   func(GameEntry)
+	onActivate func(GameEntry)
+	onRescan   func()
 
 	// Retained GTK/GLib signal closures.
 	cbRowSelected   func(gtk.ListBox, uintptr)
+	cbRowActivated  func(gtk.ListBox, uintptr)
 	cbSearchChanged func(gtk.SearchEntry)
 	cbRescanClicked func(gtk.Button)
 	onThumbReady    glib.SourceFunc
 }
 
-func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(GameEntry), onRescan func()) *Sidebar {
+func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(GameEntry), onActivate func(GameEntry), onRescan func()) *Sidebar {
 	s := &Sidebar{
-		appCtx:   appCtx,
-		capsules: newTextureCache(maxCachedCapsules),
-		onSelect: onSelect,
-		onRescan: onRescan,
+		appCtx:     appCtx,
+		capsules:   newTextureCache(maxCachedCapsules),
+		onSelect:   onSelect,
+		onActivate: onActivate,
+		onRescan:   onRescan,
 	}
 
 	if obj := builder.GetObject("rescan_button"); obj != nil {
@@ -111,6 +114,28 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 			}
 		}
 		s.listBox.ConnectRowSelected(&s.cbRowSelected)
+
+		s.cbRowActivated = func(_ gtk.ListBox, rowPtr uintptr) {
+			if rowPtr == 0 {
+				return
+			}
+			row := gtk.ListBoxRowNewFromInternalPtr(rowPtr)
+			idx := int(row.GetIndex())
+			if idx < 0 || idx >= len(s.allEntries) {
+				return
+			}
+			entry := s.allEntries[idx]
+			if s.selectedID != entry.Game.AppID {
+				s.selectedID = entry.Game.AppID
+				if s.onSelect != nil {
+					s.onSelect(entry)
+				}
+			}
+			if s.onActivate != nil {
+				s.onActivate(entry)
+			}
+		}
+		s.listBox.ConnectRowActivated(&s.cbRowActivated)
 	}
 
 	if s.searchEntry != nil {

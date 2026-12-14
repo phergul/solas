@@ -101,7 +101,13 @@ func (c *GameConfig) Normalize() {
 	}
 
 	c.Mods.ProxyDLL = strings.ToLower(strings.TrimSpace(c.Mods.ProxyDLL))
+	if c.Mods.ProxyDLL != "" && !IsValidFilename(c.Mods.ProxyDLL) {
+		c.Mods.ProxyDLL = ""
+	}
 	c.Mods.RenoDXAddon = strings.TrimSpace(c.Mods.RenoDXAddon)
+	if c.Mods.RenoDXAddon != "" && !IsValidFilename(c.Mods.RenoDXAddon) {
+		c.Mods.RenoDXAddon = ""
+	}
 
 	if len(c.ExtraEnv) > 0 {
 		needsClean := false
@@ -157,10 +163,26 @@ func (c GameConfig) UsesGamescope() bool {
 // WithRenoDXFallback returns a copy of c with Mods.RenoDXAddon populated from fallbackAddon
 // when RenoDX is enabled and no explicit addon override is configured.
 func (c GameConfig) WithRenoDXFallback(fallbackAddon string) GameConfig {
-	if c.Mods.RenoDX && strings.TrimSpace(c.Mods.RenoDXAddon) == "" && fallbackAddon != "" {
+	fallbackAddon = strings.TrimSpace(fallbackAddon)
+	if c.Mods.RenoDX && strings.TrimSpace(c.Mods.RenoDXAddon) == "" && IsValidFilename(fallbackAddon) {
 		c.Mods.RenoDXAddon = fallbackAddon
 	}
 	return c
+}
+
+// IsValidFilename reports whether name is a safe single base filename with no path
+// separators, traversal segments, or control characters.
+func IsValidFilename(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // IsDefault reports whether no options, mods, env vars, or args are active.
