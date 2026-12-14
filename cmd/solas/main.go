@@ -64,6 +64,8 @@ func run(args []string) int {
 		return runRestore(args[1:])
 	case "scan":
 		return runScan(args[1:])
+	case "shaders":
+		return runShaders(args[1:])
 	case "-h", "--help", "help":
 		printUsageTo(os.Stdout)
 		return 0
@@ -144,6 +146,7 @@ Usage:
   solas apply [flags] <appid>        Deploy planned mod DLLs, INIs, and Wine overrides
   solas restore [flags] <appid>      Remove deployed mods and restore backups
   solas scan [flags]                 Scan Steam libraries and inspect game binaries
+  solas shaders <subcommand>         Manage shared ReShade shader packs (list, install, remove, update)
   solas help                         Show this help message
   solas version                      Print version information
 

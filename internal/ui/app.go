@@ -80,12 +80,17 @@ type Actions struct {
 	RestoreMods    func(ctx context.Context, entry GameEntry) (ApplyOutcome, error)
 	LoadPreferences func() (config.Preferences, error)
 	SavePreferences func(config.Preferences) error
-	LoadCatalog    func() (catalog.Index, error)
-	RefreshCatalog func(ctx context.Context) (catalog.Index, error)
-	InspectCache   func() (fetch.CacheSummary, error)
-	ClearCache     func() (int, error)
-	OpenPath       func(path string) error
-	LogPath        string
+	LoadCatalog          func() (catalog.Index, error)
+	RefreshCatalog       func(ctx context.Context) (catalog.Index, error)
+	InspectCache         func() (fetch.CacheSummary, error)
+	ClearCache           func() (int, error)
+	ShadersDir           func() string
+	ListInstalledShaders func() ([]fetch.InstalledShaderPack, error)
+	InstallShaderPack    func(ctx context.Context, pack catalog.ShaderPack, allPacks []catalog.ShaderPack) ([]fetch.ShaderInstallResult, error)
+	RemoveShaderPack     func(packID string) (int, error)
+	UpdateShaderPacks    func(ctx context.Context, allPacks []catalog.ShaderPack) (fetch.ShaderUpdateSummary, error)
+	OpenPath             func(path string) error
+	LogPath              string
 }
 
 type scanResultMsg struct {
@@ -228,13 +233,19 @@ func (a *App) activate() {
 	}
 
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
-	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated)
+	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.openShadersPreferences)
 	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.startScan)
-	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated)
+	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated, a.handleShadersChanged)
 
 	if detailActions.LoadPreferences != nil {
 		if cfg, err := detailActions.LoadPreferences(); err == nil {
 			a.applyPreferences(cfg)
+		}
+	}
+
+	if detailActions.ListInstalledShaders != nil {
+		if installed, err := detailActions.ListInstalledShaders(); err == nil && a.detail != nil {
+			a.detail.SetInstalledShaders(installed)
 		}
 	}
 
@@ -383,6 +394,18 @@ func (a *App) handleCatalogUpdated(idx catalog.Index) {
 	}
 	if a.detail != nil {
 		a.detail.RefreshCatalogMatch(idx)
+	}
+}
+
+func (a *App) handleShadersChanged(installed []fetch.InstalledShaderPack) {
+	if a.detail != nil {
+		a.detail.SetInstalledShaders(installed)
+	}
+}
+
+func (a *App) openShadersPreferences() {
+	if a.preferences != nil {
+		a.preferences.PresentPage("shaders")
 	}
 }
 

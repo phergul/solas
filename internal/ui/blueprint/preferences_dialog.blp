@@ -6,7 +6,9 @@ Adw.PreferencesDialog preferences_dialog {
   search-enabled: false;
 
   Adw.PreferencesPage {
+    name: "general";
     title: "General";
+    icon-name: "preferences-system-symbolic";
 
     Adw.PreferencesGroup {
       title: "Appearance";
@@ -89,6 +91,95 @@ Adw.PreferencesDialog preferences_dialog {
         title: "Cached Files";
         subtitle: "No cached downloads";
         use-markup: false;
+      }
+    }
+  }
+
+  Adw.PreferencesPage {
+    name: "shaders";
+    title: "Shaders";
+    icon-name: "applications-graphics-symbolic";
+
+    Adw.PreferencesGroup {
+      title: "Shared Shaders";
+
+      header-suffix: Button btn_update_shaders {
+        label: "_Update Installed";
+        use-underline: true;
+        valign: center;
+        tooltip-text: "Re-download installed ReShade shader packs from upstream";
+        sensitive: false;
+      };
+
+      Adw.ActionRow row_shaders_location {
+        title: "Shaders Location";
+        subtitle: "-";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+
+        [suffix]
+        Button btn_open_shaders_dir {
+          icon-name: "folder-open-symbolic";
+          valign: center;
+          tooltip-text: "Open shared shaders folder in file manager";
+          sensitive: false;
+          styles ["flat"]
+
+          accessibility {
+            label: "Open shared shaders folder in file manager";
+          }
+        }
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: "Shader Packs";
+
+      header-suffix: Button btn_refresh_shaders {
+        icon-name: "view-refresh-symbolic";
+        valign: center;
+        tooltip-text: "Refresh shader pack list from upstream";
+        styles ["flat"]
+
+        accessibility {
+          label: "Refresh shader pack list";
+        }
+      };
+
+      Box {
+        orientation: vertical;
+        spacing: 12;
+
+        SearchEntry shaders_search {
+          placeholder-text: "Filter shader packs...";
+          hexpand: true;
+
+          accessibility {
+            label: "Filter shader packs";
+          }
+        }
+
+        Stack shaders_stack {
+          StackPage {
+            name: "list";
+            child: ListBox shaders_list {
+              selection-mode: none;
+              valign: start;
+              styles ["boxed-list"]
+            };
+          }
+
+          StackPage {
+            name: "empty";
+            child: Adw.StatusPage shaders_empty {
+              icon-name: "applications-graphics-symbolic";
+              title: "No Shader Packs";
+              description: "Click Refresh to fetch shader packs from ReShade EffectPackages.ini.";
+              styles ["compact"]
+            };
+          }
+        }
       }
     }
   }

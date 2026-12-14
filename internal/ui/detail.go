@@ -12,6 +12,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
@@ -82,6 +83,7 @@ func newDetail(
 	showError errorDialogPresenter,
 	onEntryUpdated func(GameEntry),
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis),
+	onOpenShaders func(),
 ) *Detail {
 	d := &Detail{
 		parentWindow:      parentWindow,
@@ -139,7 +141,7 @@ func newDetail(
 		d.heroBadges = adw.WrapBoxNewFromInternalPtr(obj.GoPointer())
 	}
 
-	d.controls = newDetailControls(builder, parentWindow, hostInfo, d.handleControlsChanged)
+	d.controls = newDetailControls(builder, parentWindow, hostInfo, d.handleControlsChanged, onOpenShaders)
 	d.preview = newDetailPreview(builder, actions.OpenPath)
 	d.modOps = newDetailModOps(
 		builder,
@@ -349,6 +351,12 @@ func (d *Detail) SetCatalog(idx catalog.Index) {
 		if d.hasCurrent {
 			d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, d.current.RenoDX)
 		}
+	}
+}
+
+func (d *Detail) SetInstalledShaders(packs []fetch.InstalledShaderPack) {
+	if d.controls != nil {
+		d.controls.setInstalledShaders(packs)
 	}
 }
 

@@ -388,6 +388,7 @@ func TestLoadOrRefreshRenoDXOfflineFallback(t *testing.T) {
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
 	client.RenoDXModsURL = srv.URL + "/renodx-mods"
 	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.ShaderPacksURL = srv.URL + "/shaders"
 
 	// 1. Initial load fetches and caches RenoDX data.
 	idx1, err := client.LoadOrRefreshRenoDX(t.Context())

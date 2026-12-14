@@ -30,6 +30,7 @@ type PreferencesDialog struct {
 	showErrorOn          func(parent *gtk.Widget, heading, summary, details string)
 	onPreferencesChanged func(config.Preferences)
 	onCatalogUpdated     func(catalog.Index)
+	onShadersChanged     func([]fetch.InstalledShaderPack)
 
 	rowWindowControls    *adw.SwitchRow
 	rowReShadeVersion    *adw.ComboRow
@@ -40,25 +41,46 @@ type PreferencesDialog struct {
 	rowCacheSummary      *adw.ActionRow
 	rowCacheFiles        *adw.ExpanderRow
 
-	populating     bool
-	current        config.Preferences
-	currentCatalog catalog.Index
-	currentCache   fetch.CacheSummary
-	cacheDir       string
-	reshadeValues  []string
-	optiValues     []string
-	cacheRows      []*adw.ActionRow
+	rowShadersLocation *adw.ActionRow
+	btnOpenShadersDir  *gtk.Button
+	btnUpdateShaders   *gtk.Button
+	btnRefreshShaders  *gtk.Button
+	shadersSearch      *gtk.SearchEntry
+	shadersStack       *gtk.Stack
+	shadersList        *gtk.ListBox
+	shadersEmpty       *adw.StatusPage
 
-	refreshing  bool
-	refreshSlot asyncSlot[catalogRefreshResult]
+	populating       bool
+	current          config.Preferences
+	currentCatalog   catalog.Index
+	currentCache     fetch.CacheSummary
+	cacheDir         string
+	shadersDir       string
+	installedShaders []fetch.InstalledShaderPack
+	shaderItems      []shaderDisplayItem
+	shaderRows       []*adw.ActionRow
+	reshadeValues    []string
+	optiValues       []string
+	cacheRows        []*adw.ActionRow
+
+	refreshing       bool
+	refreshSlot      asyncSlot[catalogRefreshResult]
+	shaderBusy       bool
+	shaderBusyPackID string
+	shaderOpSlot     asyncSlot[shaderOpResult]
 
 	// Retained GTK/GObject callbacks.
-	cbRefreshClicked       func(gtk.Button)
-	cbClearClicked         func(gtk.Button)
-	cbOpenCacheClicked     func(gtk.Button)
-	cbWindowControlsNotify func(gobject.Object, uintptr)
-	cbReShadeNotify        func(gobject.Object, uintptr)
-	cbOptiNotify           func(gobject.Object, uintptr)
+	cbRefreshClicked        func(gtk.Button)
+	cbClearClicked          func(gtk.Button)
+	cbOpenCacheClicked      func(gtk.Button)
+	cbWindowControlsNotify  func(gobject.Object, uintptr)
+	cbReShadeNotify         func(gobject.Object, uintptr)
+	cbOptiNotify            func(gobject.Object, uintptr)
+	cbOpenShadersClicked    func(gtk.Button)
+	cbUpdateShadersClicked  func(gtk.Button)
+	cbRefreshShadersClicked func(gtk.Button)
+	cbShadersSearchChanged  func(gtk.SearchEntry)
+	shaderRowCallbacks      []*func(gtk.Button)
 }
 
 func newPreferencesDialog(
@@ -70,6 +92,7 @@ func newPreferencesDialog(
 	showErrorOn func(parent *gtk.Widget, heading, summary, details string),
 	onPreferencesChanged func(config.Preferences),
 	onCatalogUpdated func(catalog.Index),
+	onShadersChanged func([]fetch.InstalledShaderPack),
 ) *PreferencesDialog {
 	p := &PreferencesDialog{
 		parentWindow:         parentWindow,
@@ -79,6 +102,7 @@ func newPreferencesDialog(
 		showErrorOn:          showErrorOn,
 		onPreferencesChanged: onPreferencesChanged,
 		onCatalogUpdated:     onCatalogUpdated,
+		onShadersChanged:     onShadersChanged,
 	}
 
 	if obj := builder.GetObject("preferences_dialog"); obj != nil {
@@ -94,8 +118,10 @@ func newPreferencesDialog(
 	p.rowCacheFiles = getExpanderRow(builder, "row_cache_files")
 
 	p.refreshSlot.init(p.handlePendingRefresh)
+	p.initShadersTab(builder)
 
 	p.wireSignals()
+	p.wireShaderSignals()
 	return p
 }
 
@@ -185,6 +211,10 @@ func (p *PreferencesDialog) wireSignals() {
 }
 
 func (p *PreferencesDialog) Present() {
+	p.PresentPage("general")
+}
+
+func (p *PreferencesDialog) PresentPage(pageName string) {
 	if p.dialog == nil || p.parentWindow == nil {
 		return
 	}
@@ -200,9 +230,17 @@ func (p *PreferencesDialog) Present() {
 		}
 	}
 	p.reloadCacheAndVersions()
+	p.reloadShaders()
+	if pageName != "" {
+		p.dialog.SetVisiblePageName(pageName)
+	}
 	p.dialog.Present(&p.parentWindow.Widget)
 
-	if len(p.currentCatalog.ReShade) == 0 && len(p.currentCatalog.OptiScaler) == 0 && !p.currentCatalog.HasRenoDXData() {
+	needRefresh := len(p.currentCatalog.ReShade) == 0 && len(p.currentCatalog.OptiScaler) == 0 && !p.currentCatalog.HasRenoDXData()
+	if pageName == "shaders" && !p.currentCatalog.HasShaderPacksData() {
+		needRefresh = true
+	}
+	if needRefresh {
 		p.startCatalogRefresh(false)
 	}
 }
@@ -336,7 +374,10 @@ func (p *PreferencesDialog) startCatalogRefresh(notify bool) {
 
 	if p.btnRefreshCatalog != nil {
 		p.btnRefreshCatalog.SetSensitive(false)
-		p.btnRefreshCatalog.SetLabel("Checking…")
+		p.btnRefreshCatalog.SetLabel("Checking...")
+	}
+	if p.btnRefreshShaders != nil {
+		p.btnRefreshShaders.SetSensitive(false)
 	}
 
 	ctx := p.appCtx
@@ -365,10 +406,14 @@ func (p *PreferencesDialog) handlePendingRefresh(res catalogRefreshResult) {
 		p.btnRefreshCatalog.SetSensitive(true)
 		p.btnRefreshCatalog.SetLabel("Check for Updates")
 	}
+	if p.btnRefreshShaders != nil {
+		p.btnRefreshShaders.SetSensitive(true)
+	}
 
-	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || res.idx.HasRenoDXData() {
+	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || res.idx.HasRenoDXData() || res.idx.HasShaderPacksData() {
 		p.currentCatalog = res.idx
 		p.renderControls()
+		p.renderShaders()
 		if p.onCatalogUpdated != nil {
 			p.onCatalogUpdated(res.idx)
 		}

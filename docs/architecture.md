@@ -5,14 +5,14 @@
 One `CGO_ENABLED=0` Go binary serves three entrypoints:
 - `solas` — GTK4 / Libadwaita GUI
 - `solas run -- %command%` — Steam launch wrapper (`syscall.Exec`, `<2ms`)
-- `solas scan` / `solas preview <appid>` / `solas apply <appid>` / `solas restore <appid>` — CLI
+- `solas scan` / `solas preview <appid>` / `solas apply <appid>` / `solas restore <appid>` / `solas shaders <subcommand>` - CLI
 
 ## Domains
 
 | Domain | Scope | Mutates |
 | :--- | :--- | :--- |
 | **Discovery & Inspection** | Steam libraries, artwork, `compatdata`, PE binary analysis, Linux host probe | Nothing (read-only) |
-| **Catalog & Artifacts** | Remote manifests, RenoDX/Luma/ReShade/OptiScaler/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
+| **Catalog & Artifacts** | Remote manifests (`EffectPackages.ini`, RenoDX index, GitHub releases), ReShade/OptiScaler/shader pack/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
 | **Game Files & DLL Injection** | Proxy chaining, `OptiScaler.ini` / `ReShade.ini` patching, atomic backup & restore | Game install dir, `~/.local/share/solas/backups/` |
 | **Wine / Proton Prefix** | `user.reg` `[Software\\Wine\\DllOverrides]`, prefix AppData configs (e.g. UE `Engine.ini`) | `compatdata/<appid>/pfx/` |
 | **Launch Environment & Wrappers** | HDR/Proton env vars, `gamescope`/`gamemoderun`/`mangohud`, extra game args | Nothing (runtime `execve`) |
@@ -47,7 +47,7 @@ internal/
 ~/.config/solas/config.json           # Global preferences
 ~/.config/solas/games/<appid>.json    # Per-game desired state
 ~/.local/share/solas/backups/<appid>/ # Backed-up originals + applied file manifest
-~/.local/share/solas/shaders/         # Shared ReShade shaders/textures
+~/.local/share/solas/shaders/         # Shared ReShade shaders/textures + installed.json manifest
 ~/.local/state/solas/solas.log        # Structured application log (rotates to solas.log.1)
 ~/.cache/solas/downloads/             # Verified downloaded archives & DLLs
 ~/.cache/solas/catalog.json           # Cached remote manifest & RenoDX index

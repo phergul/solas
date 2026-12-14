@@ -22,6 +22,7 @@ const (
 	defaultOptiScalerReleasesURL = "https://api.github.com/repos/optiscaler/OptiScaler/releases?per_page=30"
 	defaultRenoDXModsURL         = "https://raw.githubusercontent.com/wiki/clshortfuse/renodx/Mods.md"
 	defaultRenoDXSnapshotURL     = "https://api.github.com/repos/clshortfuse/renodx/releases/tags/snapshot"
+	defaultShaderPacksURL        = "https://raw.githubusercontent.com/crosire/reshade-shaders/list/EffectPackages.ini"
 	defaultFreshnessTTL          = 24 * time.Hour
 	maxCatalogResponseBytes      = 8 << 20 // 8 MiB
 )
@@ -37,13 +38,14 @@ type Release struct {
 	AssetURL    string    `json:"asset_url,omitempty"`
 }
 
-// Index holds cached upstream release and RenoDX mod metadata in ~/.cache/solas/catalog.json.
+// Index holds cached upstream release, RenoDX mod, and ReShade shader pack metadata in ~/.cache/solas/catalog.json.
 type Index struct {
 	UpdatedAt    time.Time     `json:"updated_at,omitzero"`
 	ReShade      []Release     `json:"reshade,omitempty"`
 	OptiScaler   []Release     `json:"optiscaler,omitempty"`
 	RenoDX       []RenoDXMod   `json:"renodx,omitempty"`
 	RenoDXAssets []RenoDXAsset `json:"renodx_assets,omitempty"`
+	ShaderPacks  []ShaderPack  `json:"shader_packs,omitempty"`
 }
 
 // IsFresh reports whether the index was refreshed within ttl.
@@ -54,7 +56,7 @@ func (idx Index) IsFresh(now time.Time, ttl time.Duration) bool {
 	return now.Sub(idx.UpdatedAt) < ttl
 }
 
-// Client fetches and caches upstream release lists and RenoDX mod metadata.
+// Client fetches and caches upstream release lists, RenoDX mod metadata, and ReShade shader packs.
 type Client struct {
 	CachePath             string
 	HTTPClient            *http.Client
@@ -63,6 +65,7 @@ type Client struct {
 	OptiScalerReleasesURL string
 	RenoDXModsURL         string
 	RenoDXSnapshotURL     string
+	ShaderPacksURL        string
 	FreshnessTTL          time.Duration
 }
 
@@ -88,6 +91,7 @@ func NewClient(cachePath string) *Client {
 		OptiScalerReleasesURL: defaultOptiScalerReleasesURL,
 		RenoDXModsURL:         defaultRenoDXModsURL,
 		RenoDXSnapshotURL:     defaultRenoDXSnapshotURL,
+		ShaderPacksURL:        defaultShaderPacksURL,
 		FreshnessTTL:          defaultFreshnessTTL,
 	}
 }
@@ -131,7 +135,8 @@ func (c *Client) Save(idx Index) error {
 	return nil
 }
 
-// Refresh queries upstream GitHub APIs and the RenoDX wiki index concurrently and updates catalog.json.
+// Refresh queries upstream GitHub APIs, the RenoDX wiki index, and EffectPackages.ini
+// concurrently and updates catalog.json.
 func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	prev, _ := c.Load()
 	next := Index{
@@ -140,6 +145,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		OptiScaler:   prev.OptiScaler,
 		RenoDX:       prev.RenoDX,
 		RenoDXAssets: prev.RenoDXAssets,
+		ShaderPacks:  prev.ShaderPacks,
 	}
 
 	var (
@@ -151,6 +157,8 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		modsErr    error
 		assets     []RenoDXAsset
 		assetsErr  error
+		shaders    []ShaderPack
+		shadersErr error
 		wg         sync.WaitGroup
 	)
 
@@ -158,6 +166,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	wg.Go(func() { opti, optiErr = c.fetchOptiScalerReleases(ctx) })
 	wg.Go(func() { mods, modsErr = c.fetchRenoDXMods(ctx) })
 	wg.Go(func() { assets, assetsErr = c.fetchRenoDXSnapshotAssets(ctx) })
+	wg.Go(func() { shaders, shadersErr = c.fetchShaderPacks(ctx) })
 	wg.Wait()
 
 	var errs []error
@@ -185,7 +194,13 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		next.RenoDXAssets = assets
 	}
 
-	if len(errs) == 4 {
+	if shadersErr != nil {
+		errs = append(errs, fmt.Errorf("reshade shader packs: %w", shadersErr))
+	} else if len(shaders) > 0 {
+		next.ShaderPacks = shaders
+	}
+
+	if len(errs) == 5 {
 		return prev, errors.Join(errs...)
 	}
 

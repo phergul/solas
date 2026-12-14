@@ -76,10 +76,27 @@ func smokeActions() Actions {
 					{GameName: "Unreal Engine", Addon64: "renodx-unrealengine.addon64", Generic: true},
 					{GameName: "Unity Engine", Addon64: "renodx-unityengine.addon64", Generic: true},
 				},
+				ShaderPacks: []catalog.ShaderPack{
+					{ID: "standard-effects", Name: "Standard effects", Description: "Core ReShade shaders and headers", Required: true, EnabledByDefault: true},
+					{ID: "sweetfx", Name: "SweetFX", Description: "Classic post-processing shaders", EnabledByDefault: true},
+				},
 			}, nil
 		},
 		InspectCache: func() (fetch.CacheSummary, error) { return fetch.CacheSummary{}, nil },
 		ClearCache:   func() (int, error) { return 0, nil },
-		OpenPath:     func(string) error { return nil },
+		ShadersDir:   func() string { return "/tmp/solas-smoke/shaders" },
+		ListInstalledShaders: func() ([]fetch.InstalledShaderPack, error) {
+			return []fetch.InstalledShaderPack{
+				{ID: "standard-effects", Name: "Standard effects", Files: []string{"Shaders/ReShade.fxh"}},
+			}, nil
+		},
+		InstallShaderPack: func(context.Context, catalog.ShaderPack, []catalog.ShaderPack) ([]fetch.ShaderInstallResult, error) {
+			return nil, nil
+		},
+		RemoveShaderPack: func(string) (int, error) { return 0, nil },
+		UpdateShaderPacks: func(context.Context, []catalog.ShaderPack) (fetch.ShaderUpdateSummary, error) {
+			return fetch.ShaderUpdateSummary{}, nil
+		},
+		OpenPath: func(string) error { return nil },
 	}
 }

@@ -3,7 +3,7 @@ using Adw 1;
 
 Adw.Dialog renodx_picker_dialog {
   title: "Select RenoDX Addon";
-  content-width: 540;
+  content-width: 640;
   content-height: 560;
 
   child: Adw.ToolbarView {
@@ -11,20 +11,25 @@ Adw.Dialog renodx_picker_dialog {
     Adw.HeaderBar {}
 
     [top]
-    Box {
-      margin-start: 12;
-      margin-end: 12;
-      margin-top: 6;
-      margin-bottom: 10;
+    Adw.Clamp {
+      maximum-size: 600;
+      tightening-threshold: 400;
 
-      SearchEntry renodx_picker_search {
-        placeholder-text: "Search game or .addon filename…";
-        hexpand: true;
+      child: Box {
+        margin-start: 12;
+        margin-end: 12;
+        margin-top: 6;
+        margin-bottom: 12;
 
-        accessibility {
-          label: "Search RenoDX addons";
+        SearchEntry renodx_picker_search {
+          placeholder-text: "Search game or .addon filename…";
+          hexpand: true;
+
+          accessibility {
+            label: "Search RenoDX addons";
+          }
         }
-      }
+      };
     }
 
     content: Stack renodx_picker_stack {
@@ -37,15 +42,16 @@ Adw.Dialog renodx_picker_dialog {
           vexpand: true;
 
           child: Adw.Clamp {
-            maximum-size: 540;
-            margin-start: 12;
-            margin-end: 12;
-            margin-top: 4;
-            margin-bottom: 16;
+            maximum-size: 600;
+            tightening-threshold: 400;
 
             child: ListBox renodx_picker_list {
               selection-mode: none;
               valign: start;
+              margin-start: 12;
+              margin-end: 12;
+              margin-top: 0;
+              margin-bottom: 16;
               styles ["boxed-list"]
             };
           };

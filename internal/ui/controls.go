@@ -9,6 +9,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
@@ -26,9 +27,10 @@ const (
 
 // detailControls binds Display/HDR, Runtime, and Mod preference widgets and retains their signal closures.
 type detailControls struct {
-	hostInfo   host.Info
-	onChanged  func()
-	populating bool
+	hostInfo      host.Info
+	onChanged     func()
+	onOpenShaders func()
+	populating    bool
 
 	// User-explicit values preserved while implied by another setting (e.g. HDR Mode or RenoDX).
 	userWaylandDriver    bool
@@ -36,6 +38,7 @@ type detailControls struct {
 	userReShadeMode      config.ReShadeMode
 	wasGamescopeImplied  bool
 	catalogIdx           catalog.Index
+	installedShaders     []fetch.InstalledShaderPack
 	currentAppID         string
 	currentArch          inspect.Arch
 	currentDLSSOnly      bool
@@ -62,6 +65,7 @@ type detailControls struct {
 	rowExtraArgs *adw.EntryRow
 
 	rowModReShade         *adw.ComboRow
+	rowModReShadeShaders  *adw.ActionRow
 	rowModRenoDX          *adw.ExpanderRow
 	rowModRenoDXAddon     *adw.ActionRow
 	btnRenoDXAddonReset   *gtk.Button
@@ -72,15 +76,17 @@ type detailControls struct {
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
 	notifyCallbacks   []*func(gobject.Object, uintptr)
 	entryCallbacks    []*func(adw.EntryRow)
+	cbOpenShaders     func(adw.ActionRow)
 	cbRenoDXPick      func(adw.ActionRow)
 	cbRenoDXResetPick func(gtk.Button)
 }
 
-func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow, hostInfo host.Info, onChanged func()) *detailControls {
+func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow, hostInfo host.Info, onChanged func(), onOpenShaders func()) *detailControls {
 	c := &detailControls{
-		hostInfo:  hostInfo,
-		onChanged: onChanged,
-		picker:    newRenoDXPickerDialog(builder, parentWindow),
+		hostInfo:      hostInfo,
+		onChanged:     onChanged,
+		onOpenShaders: onOpenShaders,
+		picker:        newRenoDXPickerDialog(builder, parentWindow),
 	}
 
 	c.rowHDRMode = getComboRow(builder, "row_hdr_mode")
@@ -100,6 +106,7 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 	c.rowExtraArgs = getEntryRow(builder, "row_extra_args")
 
 	c.rowModReShade = getComboRow(builder, "row_mod_reshade")
+	c.rowModReShadeShaders = getActionRow(builder, "row_mod_reshade_shaders")
 	c.rowModRenoDX = getExpanderRow(builder, "row_mod_renodx")
 	c.rowModRenoDXAddon = getActionRow(builder, "row_mod_renodx_addon")
 	c.btnRenoDXAddonReset = getButton(builder, "btn_renodx_addon_reset")
@@ -128,6 +135,14 @@ func (c *detailControls) wireSignals() {
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
+	}
+	if c.rowModReShadeShaders != nil {
+		c.cbOpenShaders = func(_ adw.ActionRow) {
+			if c.onOpenShaders != nil {
+				c.onOpenShaders()
+			}
+		}
+		c.rowModReShadeShaders.ConnectActivated(&c.cbOpenShaders)
 	}
 
 	if c.rowWaylandDriver != nil {
@@ -257,6 +272,11 @@ func (c *detailControls) emitChanged() {
 
 func (c *detailControls) setCatalog(idx catalog.Index) {
 	c.catalogIdx = idx
+}
+
+func (c *detailControls) setInstalledShaders(packs []fetch.InstalledShaderPack) {
+	c.installedShaders = packs
+	c.updateReShadeShadersRow()
 }
 
 func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) {

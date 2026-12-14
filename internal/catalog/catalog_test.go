@@ -35,6 +35,8 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 					{"name": "renodx-cp2077.addon64", "browser_download_url": "https://github.com/clshortfuse/renodx/releases/download/snapshot/renodx-cp2077.addon64", "size": 1024}
 				]
 			}`))
+		case "/shaders":
+			_, _ = w.Write([]byte(sampleEffectPackagesINI))
 		default:
 			http.NotFound(w, r)
 		}
@@ -48,6 +50,7 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
 	client.RenoDXModsURL = srv.URL + "/renodx-mods"
 	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.ShaderPacksURL = srv.URL + "/shaders"
 
 	idx, err := client.Refresh(t.Context())
 	if err != nil {
@@ -78,6 +81,9 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	}
 	if len(loaded.RenoDX) != 1 || len(loaded.RenoDXAssets) != 1 {
 		t.Fatalf("expected cached renodx mods & assets, got mods=%d assets=%d", len(loaded.RenoDX), len(loaded.RenoDXAssets))
+	}
+	if len(loaded.ShaderPacks) != 4 {
+		t.Fatalf("expected 4 cached shader packs, got %d", len(loaded.ShaderPacks))
 	}
 
 	v, err := client.ResolveReShadeVersion(t.Context(), "", nil)
@@ -113,6 +119,7 @@ func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
 	client.RenoDXModsURL = srv.URL + "/renodx-mods"
 	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.ShaderPacksURL = srv.URL + "/shaders"
 
 	v, err := client.ResolveReShadeVersion(t.Context(), "", []string{"6.4.1", "6.6.0"})
 	if err != nil {

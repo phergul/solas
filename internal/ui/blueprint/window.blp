@@ -439,7 +439,7 @@ Adw.ApplicationWindow main_window {
 
                           Box {
                             orientation: vertical;
-                            spacing: 12;
+                            spacing: 6;
 
                             Box {
                               orientation: horizontal;
@@ -503,6 +503,21 @@ Adw.ApplicationWindow main_window {
                                     "Addon Support"
                                   ]
                                 };
+                              }
+
+                              Adw.ActionRow row_mod_reshade_shaders {
+                                title: "Shader Packs";
+                                subtitle: "No shader packs installed";
+                                activatable: true;
+                                visible: false;
+                                use-markup: false;
+
+                                [suffix]
+                                Image {
+                                  icon-name: "go-next-symbolic";
+                                  valign: center;
+                                  styles ["dimmed"]
+                                }
                               }
 
                               Adw.ExpanderRow row_mod_renodx {

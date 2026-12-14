@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/phergul/solas/internal/apply"
@@ -31,14 +32,19 @@ func buildUIActions(logPath string) ui.Actions {
 		ModStatus:      queryModStatus,
 		ApplyMods:      applyGameMods,
 		RestoreMods:    restoreGameMods,
-		LoadPreferences: config.LoadPreferences,
-		SavePreferences: config.SavePreferences,
-		LoadCatalog:    loadCatalogIndex,
-		RefreshCatalog: refreshCatalogIndex,
-		InspectCache:   inspectDownloadCache,
-		ClearCache:     clearDownloadCache,
-		OpenPath:       openPath,
-		LogPath:        logPath,
+		LoadPreferences:      config.LoadPreferences,
+		SavePreferences:      config.SavePreferences,
+		LoadCatalog:          loadCatalogIndex,
+		RefreshCatalog:       refreshCatalogIndex,
+		InspectCache:         inspectDownloadCache,
+		ClearCache:           clearDownloadCache,
+		ShadersDir:           resolveShadersDirForUI,
+		ListInstalledShaders: listInstalledShadersForUI,
+		InstallShaderPack:    installShaderPackForUI,
+		RemoveShaderPack:     removeShaderPackForUI,
+		UpdateShaderPacks:    updateShaderPacksForUI,
+		OpenPath:             openPath,
+		LogPath:              logPath,
 	}
 }
 
@@ -93,6 +99,9 @@ func openPath(target string) error {
 	if target == "" {
 		return errors.New("no path available")
 	}
+	if dir, err := fetch.DefaultShadersDir(); err == nil && filepath.Clean(target) == filepath.Clean(dir) {
+		_, _ = fetch.EnsureShadersLayout(dir)
+	}
 	if _, err := os.Stat(target); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("path does not exist: %s", target)
@@ -134,7 +143,7 @@ func refreshCatalogIndex(ctx context.Context) (catalog.Index, error) {
 		slog.Error("refresh release catalog failed", "err", err)
 		return idx, err
 	}
-	slog.Info("refreshed release catalog", "reshade", len(idx.ReShade), "optiscaler", len(idx.OptiScaler), "renodx", len(idx.RenoDX))
+	slog.Info("refreshed release catalog", "reshade", len(idx.ReShade), "optiscaler", len(idx.OptiScaler), "renodx", len(idx.RenoDX), "shader_packs", len(idx.ShaderPacks))
 	return idx, nil
 }
 
@@ -152,6 +161,46 @@ func clearDownloadCache() (int, error) {
 		return 0, err
 	}
 	return c.ClearCache()
+}
+
+func resolveShadersDirForUI() string {
+	dir, err := fetch.DefaultShadersDir()
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+func listInstalledShadersForUI() ([]fetch.InstalledShaderPack, error) {
+	store, err := fetch.DefaultShaderStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.ListInstalled()
+}
+
+func installShaderPackForUI(ctx context.Context, pack catalog.ShaderPack, allPacks []catalog.ShaderPack) ([]fetch.ShaderInstallResult, error) {
+	store, err := fetch.DefaultShaderStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.InstallWithRequired(ctx, pack, allPacks)
+}
+
+func removeShaderPackForUI(packID string) (int, error) {
+	store, err := fetch.DefaultShaderStore()
+	if err != nil {
+		return 0, err
+	}
+	return store.Remove(packID)
+}
+
+func updateShaderPacksForUI(ctx context.Context, allPacks []catalog.ShaderPack) (fetch.ShaderUpdateSummary, error) {
+	store, err := fetch.DefaultShaderStore()
+	if err != nil {
+		return fetch.ShaderUpdateSummary{}, err
+	}
+	return store.UpdateAll(ctx, allPacks)
 }
 
 func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
