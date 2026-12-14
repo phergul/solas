@@ -38,6 +38,21 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 		return RestoreResult{}, err
 	}
 
+	unlock, err := m.lockApp(id)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	defer unlock()
+
+	return m.restoreLocked(id)
+}
+
+func (m *Manager) lockApp(appID string) (func(), error) {
+	lockPath := filepath.Join(filepath.Clean(m.BackupsDir), ".locks", appID+".lock")
+	return config.AcquireFileLock(lockPath)
+}
+
+func (m *Manager) restoreLocked(id string) (RestoreResult, error) {
 	manifest, err := LoadManifest(m.BackupsDir, id)
 	if err != nil {
 		return RestoreResult{}, err
@@ -55,37 +70,42 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 		Restored:  true,
 	}
 
-	for _, f := range manifest.Files {
-		relName, err := validateRelFilename(f.RelPath)
-		if err != nil {
-			return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
-		}
-		targetPath := filepath.Join(manifest.TargetDir, relName)
-		if err := restoreOneFile(targetPath, backupFilesDir, f); err != nil {
-			return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
-		}
-		if f.Action == ActionCreated {
-			res.RemovedFiles = append(res.RemovedFiles, relName)
-		} else {
-			res.RestoredFiles = append(res.RestoredFiles, relName)
+	// Skip game-directory file restoration when the target directory was deleted or moved away,
+	// avoiding recreating removed directories while still reverting user.reg and cleaning backups.
+	targetMissing := false
+	if _, statErr := os.Stat(manifest.TargetDir); errors.Is(statErr, os.ErrNotExist) {
+		targetMissing = true
+		slog.Warn("target directory missing during restore; skipping file restore",
+			"app_id", id,
+			"target_dir", manifest.TargetDir,
+		)
+	}
+
+	if !targetMissing {
+		for _, f := range manifest.Files {
+			relName, err := validateRelFilename(f.RelPath)
+			if err != nil {
+				return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
+			}
+			targetPath := filepath.Join(manifest.TargetDir, relName)
+			if err := restoreOneFile(targetPath, backupFilesDir, f); err != nil {
+				return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
+			}
+			if f.Action == ActionCreated {
+				res.RemovedFiles = append(res.RemovedFiles, relName)
+			} else {
+				res.RestoredFiles = append(res.RestoredFiles, relName)
+			}
 		}
 	}
 
 	if manifest.UserReg != nil && manifest.UserReg.Path != "" {
 		res.UserRegPath = manifest.UserReg.Path
-		if fi, statErr := os.Stat(manifest.UserReg.Path); statErr == nil && !fi.IsDir() {
-			raw, readErr := os.ReadFile(manifest.UserReg.Path)
-			if readErr != nil {
-				return RestoreResult{}, fmt.Errorf("read user.reg for restore: %w", readErr)
-			}
-			reverted, changed := RevertUserRegContent(string(raw), manifest.UserReg.Entries)
-			if changed {
-				if err := config.WriteFileAtomic(manifest.UserReg.Path, []byte(reverted), fi.Mode().Perm()); err != nil {
-					return RestoreResult{}, fmt.Errorf("revert user.reg: %w", err)
-				}
-				res.UserRegReverted = true
-			}
+		reverted, err := revertUserRegFile(manifest.UserReg.Path, manifest.UserReg.Entries)
+		if err != nil {
+			return RestoreResult{}, err
 		}
+		res.UserRegReverted = reverted
 	}
 
 	if err := os.RemoveAll(backupDir); err != nil {
@@ -100,6 +120,28 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 		"user_reg_reverted", res.UserRegReverted,
 	)
 	return res, nil
+}
+
+func revertUserRegFile(regPath string, entries []UserRegEntryBackup) (bool, error) {
+	if regPath == "" || len(entries) == 0 {
+		return false, nil
+	}
+	fi, statErr := os.Stat(regPath)
+	if statErr != nil || fi.IsDir() {
+		return false, nil
+	}
+	raw, readErr := os.ReadFile(regPath)
+	if readErr != nil {
+		return false, fmt.Errorf("read user.reg for restore: %w", readErr)
+	}
+	reverted, changed := RevertUserRegContent(string(raw), entries)
+	if !changed {
+		return false, nil
+	}
+	if err := config.WriteFileAtomic(regPath, []byte(reverted), fi.Mode().Perm()); err != nil {
+		return false, fmt.Errorf("revert user.reg: %w", err)
+	}
+	return true, nil
 }
 
 func restoreOneFile(targetPath, backupFilesDir string, f ManifestFile) error {

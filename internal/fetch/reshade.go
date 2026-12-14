@@ -3,6 +3,7 @@ package fetch
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -81,14 +82,26 @@ func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch insp
 	// Allow callers to pass an already-extracted ReShade DLL directly via LocalPath.
 	if strings.HasSuffix(strings.ToLower(archiveRes.Path), ".dll") {
 		if err := verifyPEArchFile(archiveRes.Path, arch); err != nil {
+			if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
+				_ = os.Remove(archiveRes.Path)
+				_ = os.Remove(sidecarPath(archiveRes.Path))
+			}
 			return Result{}, err
 		}
 		return archiveRes, nil
 	}
 
-	return c.ensureExtractedDLL(archiveRes, ReShadeDLLName(arch), arch, func(destPath string) (string, error) {
+	res, err := c.ensureExtractedDLL(archiveRes, ReShadeDLLName(arch), arch, func(destPath string) (string, error) {
 		return ExtractReShadeDLL(archiveRes.Path, arch, destPath)
 	})
+	if err != nil {
+		if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
+			_ = os.Remove(archiveRes.Path)
+			_ = os.Remove(sidecarPath(archiveRes.Path))
+		}
+		return Result{}, err
+	}
+	return res, nil
 }
 
 // ExtractReShadeDLL extracts ReShade64.dll or ReShade32.dll from a ReShade SFX .exe or .zip

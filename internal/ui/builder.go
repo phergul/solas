@@ -141,6 +141,10 @@ func getEntryRow(builder *gtk.Builder, id string) *adw.EntryRow {
 	return nil
 }
 
+func isDialogPresented(w *gtk.Widget) bool {
+	return w != nil && (w.GetMapped() || w.GetParent() != nil)
+}
+
 func clearBoxChildren(box *gtk.Box) {
 	for {
 		child := box.GetFirstChild()

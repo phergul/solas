@@ -120,6 +120,9 @@ func (p *detailPreview) presentInfo(parent *adw.ApplicationWindow, title string)
 		return
 	}
 	p.infoDialog.SetTitle(title)
+	if isDialogPresented(&p.infoDialog.Widget) {
+		return
+	}
 	p.infoDialog.Present(&parent.Widget)
 }
 

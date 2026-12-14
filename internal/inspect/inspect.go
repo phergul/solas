@@ -212,7 +212,13 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			detectAntiCheatDir(lowerName, signals.antiCheat)
 			detectEngineDir(strings.ToLower(slashRel), lowerName, &signals)
 
-			if depth > maxWalkDepth || skippedDirs[lowerName] {
+			if depth > maxWalkDepth {
+				return filepath.SkipDir
+			}
+			if skippedDirs[lowerName] {
+				if lowerName == "support" || lowerName == "redist" {
+					scanDirForAntiCheat(path, maxWalkDepth-depth, signals.antiCheat)
+				}
 				return filepath.SkipDir
 			}
 			return nil

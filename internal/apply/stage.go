@@ -1,11 +1,13 @@
 package apply
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -204,6 +206,8 @@ type preparedUserReg struct {
 	writeNeeded        bool
 	transitionManifest *UserRegManifest
 	finalManifest      *UserRegManifest
+	oldRegPath         string
+	oldRegEntries      []UserRegEntryBackup
 }
 
 func prepareUserReg(
@@ -224,9 +228,14 @@ func prepareUserReg(
 			regInfo = fi
 		}
 	}
-	if regPath == "" && prevManifest != nil && prevManifest.UserReg != nil {
-		if fi, err := os.Stat(prevManifest.UserReg.Path); err == nil && !fi.IsDir() {
-			regPath = prevManifest.UserReg.Path
+
+	var prevUserReg *UserRegManifest
+	if prevManifest != nil && prevManifest.UserReg != nil {
+		prevUserReg = prevManifest.UserReg
+	}
+	if regPath == "" && prevUserReg != nil {
+		if fi, err := os.Stat(prevUserReg.Path); err == nil && !fi.IsDir() {
+			regPath = prevUserReg.Path
 			regInfo = fi
 		}
 	}
@@ -234,9 +243,26 @@ func prepareUserReg(
 		return preparedUserReg{}, nil
 	}
 
-	hasPrevEntries := prevManifest != nil && prevManifest.UserReg != nil && len(prevManifest.UserReg.Entries) > 0
+	// Detect when the game's Proton prefix moved to a different path: treat the new
+	// user.reg as a fresh baseline and schedule the old user.reg for revert.
+	var (
+		oldRegPath    string
+		oldRegEntries []UserRegEntryBackup
+		samePrefix    = prevUserReg != nil && filepath.Clean(prevUserReg.Path) == filepath.Clean(regPath)
+	)
+	if prevUserReg != nil && !samePrefix {
+		oldRegPath = prevUserReg.Path
+		oldRegEntries = prevUserReg.Entries
+		prevUserReg = nil
+	}
+
+	hasPrevEntries := prevUserReg != nil && len(prevUserReg.Entries) > 0
 	if len(overrides) == 0 && !hasPrevEntries {
-		return preparedUserReg{path: regPath}, nil
+		return preparedUserReg{
+			path:          regPath,
+			oldRegPath:    oldRegPath,
+			oldRegEntries: oldRegEntries,
+		}, nil
 	}
 
 	raw, err := os.ReadFile(regPath)
@@ -245,18 +271,18 @@ func prepareUserReg(
 	}
 
 	backupFile := "user.reg.bak"
-	if prevManifest != nil && prevManifest.UserReg != nil && prevManifest.UserReg.BackupFile != "" {
-		backupFile = prevManifest.UserReg.BackupFile
+	if prevUserReg != nil && prevUserReg.BackupFile != "" {
+		backupFile = prevUserReg.BackupFile
 	} else {
 		if _, err := copyFileAtomic(regPath, filepath.Join(backupDir, backupFile), regInfo.Mode().Perm()); err != nil {
 			return preparedUserReg{}, fmt.Errorf("backup user.reg: %w", err)
 		}
 	}
 
-	// Preserve original pre-Solas key states from any prior apply.
+	// Preserve original pre-Solas key states from any prior apply on the same prefix.
 	prevEntriesByNorm := make(map[string]UserRegEntryBackup)
-	if prevManifest != nil && prevManifest.UserReg != nil {
-		for _, e := range prevManifest.UserReg.Entries {
+	if prevUserReg != nil {
+		for _, e := range prevUserReg.Entries {
 			prevEntriesByNorm[normalizeRegDLLKey(e.Key)] = e
 		}
 	}
@@ -275,6 +301,9 @@ func prepareUserReg(
 			toRevert = append(toRevert, entry)
 		}
 	}
+	slices.SortFunc(toRevert, func(a, b UserRegEntryBackup) int {
+		return cmp.Compare(normalizeRegDLLKey(a.Key), normalizeRegDLLKey(b.Key))
+	})
 
 	working := string(raw)
 	revertedChanged := false
@@ -323,5 +352,7 @@ func prepareUserReg(
 		writeNeeded:        revertedChanged || patchChanged,
 		transitionManifest: transitionM,
 		finalManifest:      finalM,
+		oldRegPath:         oldRegPath,
+		oldRegEntries:      oldRegEntries,
 	}, nil
 }

@@ -176,6 +176,7 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 		Assets      []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
 	if err := c.getJSON(ctx, url, &releases); err != nil {
@@ -187,28 +188,33 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 		if r.Draft || strings.TrimSpace(r.TagName) == "" {
 			continue
 		}
-		var assetURL, zipFallback string
+		var assetURL, assetSHA, zipFallback, zipFallbackSHA string
 		for _, a := range r.Assets {
 			lower := strings.ToLower(a.Name)
+			sha := parseGitHubSHA256Digest(a.Digest)
 			switch {
 			case strings.HasSuffix(lower, ".7z"):
 				if assetURL == "" || strings.Contains(lower, "optiscaler") {
 					assetURL = a.BrowserDownloadURL
+					assetSHA = sha
 				}
 			case strings.HasSuffix(lower, ".zip"):
 				if zipFallback == "" || strings.Contains(lower, "optiscaler") {
 					zipFallback = a.BrowserDownloadURL
+					zipFallbackSHA = sha
 				}
 			}
 		}
 		if assetURL == "" {
 			assetURL = zipFallback
+			assetSHA = zipFallbackSHA
 		}
 		out = append(out, Release{
 			Version:     strings.TrimSpace(r.TagName),
 			PublishedAt: r.PublishedAt,
 			Prerelease:  r.Prerelease,
 			AssetURL:    assetURL,
+			SHA256:      assetSHA,
 		})
 	}
 	return out, nil

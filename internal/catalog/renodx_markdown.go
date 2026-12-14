@@ -237,7 +237,7 @@ func extractRowLinksAndAddons(text string, mod *RenoDXMod) {
 		}
 
 		addonName := extractAddonNameFromURL(cleanURL)
-		if addonName == "" {
+		if addonName == "" || validateCatalogURL(cleanURL) != nil {
 			return
 		}
 		lower := strings.ToLower(addonName)

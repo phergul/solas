@@ -100,6 +100,9 @@ func (a *AboutDialog) Present() {
 	if a.navigation != nil {
 		a.navigation.PopToTag("main")
 	}
+	if isDialogPresented(&a.dialog.Widget) {
+		return
+	}
 	a.dialog.Present(&a.window.Widget)
 }
 

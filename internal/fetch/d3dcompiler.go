@@ -69,13 +69,25 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 	// If the cached/downloaded artifact is a ZIP (or SFX ZIP), extract the matching arch DLL without double-opening.
 	if zr, zipErr := zip.OpenReader(res.Path); zipErr == nil {
 		defer zr.Close()
-		return c.ensureExtractedDLL(res, D3DCompiler47CacheName(arch), arch, func(destPath string) (string, error) {
+		out, err := c.ensureExtractedDLL(res, D3DCompiler47CacheName(arch), arch, func(destPath string) (string, error) {
 			return extractD3DCompiler47FromZipReader(zr, res.Path, arch, destPath)
 		})
+		if err != nil {
+			if !res.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
+				_ = os.Remove(res.Path)
+				_ = os.Remove(sidecarPath(res.Path))
+			}
+			return Result{}, err
+		}
+		return out, nil
 	}
 
 	// Direct PE DLL: verify architecture matches requested arch.
 	if err := verifyPEArchFile(res.Path, arch); err != nil {
+		if !res.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
+			_ = os.Remove(res.Path)
+			_ = os.Remove(sidecarPath(res.Path))
+		}
 		return Result{}, fmt.Errorf("validate d3dcompiler_47.dll (%s): %w", res.Path, err)
 	}
 

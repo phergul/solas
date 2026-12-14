@@ -1,9 +1,12 @@
 package host
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -51,7 +54,7 @@ func Detect() Info {
 		GPUVendor: detectGPUVendor(),
 		Tools: Tools{
 			Gamescope: hasBinary("gamescope"),
-			MangoHud:  hasBinary("mangohud") || hasVulkanLayerIn(layers, "mangohud"),
+			MangoHud:  hasBinary("mangohud"),
 			GameMode:  hasBinary("gamemoderun"),
 			LSFGVK:    detectLSFGVK(layers, home),
 		},
@@ -76,22 +79,37 @@ func detectSession() SessionType {
 }
 
 func detectGPUVendor() GPUVendor {
-	entries, err := os.ReadDir("/sys/class/drm")
+	return detectGPUVendorFromDRM("/sys/class/drm")
+}
+
+func detectGPUVendorFromDRM(drmDir string) GPUVendor {
+	entries, err := os.ReadDir(drmDir)
 	if err != nil || len(entries) == 0 {
 		return GPUUnknown
 	}
+
+	type cardEntry struct {
+		num  int
+		name string
+	}
+	var cards []cardEntry
+	for _, entry := range entries {
+		name := entry.Name()
+		if n, ok := parseDRMCardNum(name); ok {
+			cards = append(cards, cardEntry{num: n, name: name})
+		}
+	}
+	slices.SortFunc(cards, func(a, b cardEntry) int {
+		return cmp.Compare(a.num, b.num)
+	})
 
 	var (
 		bestVendor   = GPUUnknown
 		bestPriority = 0
 	)
 
-	for _, entry := range entries {
-		name := entry.Name()
-		if !isDRMCardName(name) {
-			continue
-		}
-		deviceDir := filepath.Join("/sys/class/drm", name, "device")
+	for _, card := range cards {
+		deviceDir := filepath.Join(drmDir, card.name, "device")
 		raw, err := os.ReadFile(filepath.Join(deviceDir, "vendor"))
 		if err != nil {
 			continue
@@ -101,16 +119,7 @@ func detectGPUVendor() GPUVendor {
 			continue
 		}
 
-		// Prefer discrete vendors (AMD/NVIDIA) over integrated Intel,
-		// and prefer boot_vga=1 when vendors have equal priority.
-		priority := 1
-		if vendor == GPUAMD || vendor == GPUNVIDIA {
-			priority = 3
-		}
-		if bootRaw, err := os.ReadFile(filepath.Join(deviceDir, "boot_vga")); err == nil && strings.TrimSpace(string(bootRaw)) == "1" {
-			priority++
-		}
-
+		priority := scoreGPUDevice(vendor, deviceDir)
 		if priority > bestPriority {
 			bestPriority = priority
 			bestVendor = vendor
@@ -120,17 +129,88 @@ func detectGPUVendor() GPUVendor {
 	return bestVendor
 }
 
-func isDRMCardName(name string) bool {
+func scoreGPUDevice(vendor GPUVendor, deviceDir string) int {
+	pciClass := strings.ToLower(readTrimmedFile(filepath.Join(deviceDir, "class")))
+	bootVGA := readTrimmedFile(filepath.Join(deviceDir, "boot_vga")) == "1"
+
+	discrete := false
+	switch vendor {
+	case GPUNVIDIA:
+		discrete = true
+	case GPUIntel:
+		// Discrete Intel Arc GPUs expose local device memory (lmem) or non-VGA display/3D class.
+		if parseUintFile(filepath.Join(deviceDir, "lmem_total_bytes")) > 0 ||
+			pciClass == "0x030200" || pciClass == "0x038000" {
+			discrete = true
+		}
+	case GPUAMD:
+		discrete = isDiscreteAMD(deviceDir, pciClass)
+	}
+	if pciClass == "0x030200" {
+		discrete = true
+	}
+
+	priority := 2
+	if discrete {
+		priority = 10
+	}
+	if bootVGA {
+		priority++
+	}
+	return priority
+}
+
+func isDiscreteAMD(deviceDir, pciClass string) bool {
+	if pciClass == "0x030200" {
+		return true
+	}
+	vram := parseUintFile(filepath.Join(deviceDir, "mem_info_vram_total"))
+	gtt := parseUintFile(filepath.Join(deviceDir, "mem_info_gtt_total"))
+	if vram >= 4<<30 {
+		return true
+	}
+	if vram > 0 && vram <= 2<<30 && gtt >= vram*4 {
+		return false
+	}
+	// When VRAM sysfs attributes are unavailable, prefer non-integrated assumption only if VRAM > 2 GiB.
+	return vram > 2<<30
+}
+
+func readTrimmedFile(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func parseUintFile(path string) uint64 {
+	s := readTrimmedFile(path)
+	if s == "" {
+		return 0
+	}
+	v, err := strconv.ParseUint(s, 0, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func parseDRMCardNum(name string) (int, bool) {
 	rest, ok := strings.CutPrefix(name, "card")
 	if !ok || rest == "" {
-		return false
+		return 0, false
 	}
 	for i := range len(rest) {
 		if rest[i] < '0' || rest[i] > '9' {
-			return false
+			return 0, false
 		}
 	}
-	return true
+	n, err := strconv.Atoi(rest)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 func parsePCIVendor(hexID string) GPUVendor {
@@ -152,7 +232,7 @@ func hasBinary(name string) bool {
 }
 
 func detectLSFGVK(layers []string, home string) bool {
-	if hasVulkanLayerIn(layers, "lsfg") {
+	if hasVulkanLayerIn(layers, "lsfg") || hasVulkanLayerIn(layers, "ls_frame_generation") {
 		return true
 	}
 	if hasBinary("lsfg-vk") || hasBinary("lsfg-vk-ui") {
@@ -211,25 +291,39 @@ func vulkanLayerDirs(home string) []string {
 		}
 	}
 
+	addVulkanRoot := func(base string) {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			return
+		}
+		dirs = append(dirs,
+			filepath.Join(base, "vulkan", "implicit_layer.d"),
+			filepath.Join(base, "vulkan", "explicit_layer.d"),
+		)
+	}
+
 	dataHome := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
 	if dataHome == "" && home != "" {
 		dataHome = filepath.Join(home, ".local", "share")
 	}
-	if dataHome != "" {
-		dirs = append(dirs,
-			filepath.Join(dataHome, "vulkan", "implicit_layer.d"),
-			filepath.Join(dataHome, "vulkan", "explicit_layer.d"),
-		)
+	addVulkanRoot(dataHome)
+
+	configHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
+	if configHome == "" && home != "" {
+		configHome = filepath.Join(home, ".config")
+	}
+	addVulkanRoot(configHome)
+
+	for _, envVar := range []string{"XDG_DATA_DIRS", "XDG_CONFIG_DIRS"} {
+		for _, dir := range filepath.SplitList(os.Getenv(envVar)) {
+			addVulkanRoot(dir)
+		}
 	}
 
-	dirs = append(dirs,
-		"/usr/local/share/vulkan/implicit_layer.d",
-		"/usr/local/share/vulkan/explicit_layer.d",
-		"/usr/share/vulkan/implicit_layer.d",
-		"/usr/share/vulkan/explicit_layer.d",
-		"/etc/vulkan/implicit_layer.d",
-		"/etc/vulkan/explicit_layer.d",
-	)
+	addVulkanRoot("/usr/local/share")
+	addVulkanRoot("/usr/share")
+	addVulkanRoot("/etc/xdg")
+	addVulkanRoot("/etc")
 
 	return dirs
 }
@@ -238,8 +332,12 @@ func hasLibrary(filename, home string) bool {
 	libDirs := []string{
 		"/usr/lib",
 		"/usr/lib64",
+		"/usr/lib/x86_64-linux-gnu",
+		"/usr/lib/aarch64-linux-gnu",
 		"/usr/local/lib",
 		"/usr/local/lib64",
+		"/usr/local/lib/x86_64-linux-gnu",
+		"/usr/local/lib/aarch64-linux-gnu",
 	}
 	if home != "" {
 		libDirs = append(libDirs, filepath.Join(home, ".local", "lib"))

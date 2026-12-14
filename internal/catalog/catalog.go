@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,7 @@ type Release struct {
 	PublishedAt time.Time `json:"published_at,omitzero"`
 	Prerelease  bool      `json:"prerelease,omitempty"`
 	AssetURL    string    `json:"asset_url,omitempty"`
+	SHA256      string    `json:"sha256,omitempty"`
 }
 
 // Index holds cached upstream release, RenoDX mod, and ReShade shader pack metadata in ~/.cache/solas/catalog.json.
@@ -67,6 +69,8 @@ type Client struct {
 	RenoDXSnapshotURL     string
 	ShaderPacksURL        string
 	FreshnessTTL          time.Duration
+
+	mu sync.Mutex
 }
 
 // DefaultCachePath returns ~/.cache/solas/catalog.json (respecting XDG_CACHE_HOME).
@@ -138,6 +142,14 @@ func (c *Client) Save(idx Index) error {
 // Refresh queries upstream GitHub APIs, the RenoDX wiki index, and EffectPackages.ini
 // concurrently and updates catalog.json.
 func (c *Client) Refresh(ctx context.Context) (Index, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	unlock, lockErr := config.AcquireFileLock(c.CachePath + ".lock")
+	if lockErr == nil {
+		defer unlock()
+	}
+
 	prev, _ := c.Load()
 	next := Index{
 		UpdatedAt:    time.Now().UTC(),
@@ -238,10 +250,13 @@ func (c *Client) getText(ctx context.Context, url string) (string, error) {
 
 var defaultCatalogHTTPClient = &http.Client{Timeout: 20 * time.Second}
 
-func (c *Client) doGet(ctx context.Context, url, accept string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (c *Client) doGet(ctx context.Context, rawURL, accept string) ([]byte, error) {
+	if err := validateCatalogURL(rawURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build request %s: %w", url, err)
+		return nil, fmt.Errorf("build request %s: %w", rawURL, err)
 	}
 	ua := c.UserAgent
 	if ua == "" {
@@ -256,22 +271,59 @@ func (c *Client) doGet(ctx context.Context, url, accept string) ([]byte, error) 
 	if hc == nil {
 		hc = defaultCatalogHTTPClient
 	}
+	hc = noDowngradeHTTPClient(hc)
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("GET %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("GET %s: HTTP %d", rawURL, resp.StatusCode)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", url, err)
+		return nil, fmt.Errorf("read %s: %w", rawURL, err)
 	}
 	if int64(len(data)) > maxCatalogResponseBytes {
-		return nil, fmt.Errorf("GET %s: response exceeded %d bytes", url, maxCatalogResponseBytes)
+		return nil, fmt.Errorf("GET %s: response exceeded %d bytes", rawURL, maxCatalogResponseBytes)
 	}
 	return data, nil
+}
+
+func validateCatalogURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid URL %q", rawURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("insecure HTTP URL rejected: %s", rawURL)
+	default:
+		return fmt.Errorf("unsupported URL scheme %q in %s", u.Scheme, rawURL)
+	}
+}
+
+func noDowngradeHTTPClient(hc *http.Client) *http.Client {
+	if hc.CheckRedirect != nil {
+		return hc
+	}
+	clone := *hc
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing HTTPS downgrade redirect to %s", req.URL)
+		}
+		return validateCatalogURL(req.URL.String())
+	}
+	return &clone
 }

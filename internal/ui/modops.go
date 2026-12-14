@@ -49,6 +49,8 @@ type detailModOps struct {
 	cbRestoreClicked    func(gtk.Button)
 	cbAntiCheatResponse func(adw.AlertDialog, string)
 	antiCheatDialog     *adw.AlertDialog
+	pendingACEntry      GameEntry
+	pendingACCfg        config.GameConfig
 }
 
 func newDetailModOps(
@@ -79,6 +81,16 @@ func newDetailModOps(
 	}
 
 	m.opSlot.init(m.handlePendingOp)
+	m.cbAntiCheatResponse = func(_ adw.AlertDialog, response string) {
+		entry := m.pendingACEntry
+		cfg := m.pendingACCfg
+		m.antiCheatDialog = nil
+		m.pendingACEntry = GameEntry{}
+		m.pendingACCfg = config.GameConfig{}
+		if response == "apply" && !m.busy {
+			m.startApply(entry, cfg, true)
+		}
+	}
 
 	m.wireButtons()
 	return m
@@ -119,6 +131,9 @@ func (m *detailModOps) wireButtons() {
 }
 
 func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameConfig) {
+	if m.antiCheatDialog != nil {
+		return
+	}
 	if m.parentWindow == nil {
 		m.toast("Anti-cheat detected; confirm from CLI with --force")
 		return
@@ -139,12 +154,8 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 	dlg.SetCloseResponse("cancel")
 
 	m.antiCheatDialog = dlg
-	m.cbAntiCheatResponse = func(_ adw.AlertDialog, response string) {
-		m.antiCheatDialog = nil
-		if response == "apply" && !m.busy {
-			m.startApply(entry, cfg, true)
-		}
-	}
+	m.pendingACEntry = entry
+	m.pendingACCfg = cfg
 	dlg.ConnectResponse(&m.cbAntiCheatResponse)
 	dlg.Present(&m.parentWindow.Widget)
 }
@@ -154,9 +165,12 @@ func (m *detailModOps) loadForGame(appID string) {
 	m.currentStatus = ModStatus{Applied: false}
 
 	if m.actions.ModStatus != nil && appID != "" {
-		if status, err := m.actions.ModStatus(appID); err == nil {
-			m.currentStatus = status
+		status, err := m.actions.ModStatus(appID)
+		if err != nil {
+			m.toast("Failed to read mod status: " + err.Error())
+			return
 		}
+		m.currentStatus = status
 	}
 }
 

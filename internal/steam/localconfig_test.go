@@ -311,3 +311,56 @@ func TestPatchLocalConfigSingleLineBlockConditionalsAndMalformedEOF(t *testing.T
 		t.Fatalf("expected error from readAllLaunchOptionsContent for truncated VDF")
 	}
 }
+
+func TestHookLocalConfigBackupPermissionsCollisionAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real_localconfig.vdf")
+	linkPath := filepath.Join(dir, "localconfig.vdf")
+	if err := os.WriteFile(realPath, []byte(sampleLocalConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	fixedTime := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	res1, err := HookLocalConfigWithOptions(linkPath, "1245620", "solas", HookOptions{
+		SteamRunningCheck: func() bool { return false },
+		Now:               func() time.Time { return fixedTime },
+	})
+	if err != nil {
+		t.Fatalf("first HookLocalConfigWithOptions failed: %v", err)
+	}
+	fi, err := os.Stat(res1.BackupPath)
+	if err != nil {
+		t.Fatalf("stat backup1: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("backup permissions = %04o, want 0600", fi.Mode().Perm())
+	}
+
+	// Symlink must still be a symlink pointing to realPath.
+	lfi, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatalf("lstat symlink: %v", err)
+	}
+	if lfi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("expected %s to remain a symlink after hook", linkPath)
+	}
+
+	// Second hook on another app at the EXACT same timestamp must not overwrite backup1.
+	res2, err := HookLocalConfigWithOptions(linkPath, "1091500", "solas", HookOptions{
+		SteamRunningCheck: func() bool { return false },
+		Now:               func() time.Time { return fixedTime },
+	})
+	if err != nil {
+		t.Fatalf("second HookLocalConfigWithOptions failed: %v", err)
+	}
+	if res2.BackupPath == res1.BackupPath {
+		t.Fatalf("same-second backup collided and overwrote %s", res1.BackupPath)
+	}
+	origBackup, err := os.ReadFile(res1.BackupPath)
+	if err != nil || string(origBackup) != sampleLocalConfig {
+		t.Fatalf("first backup was corrupted or overwritten")
+	}
+}

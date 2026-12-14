@@ -422,7 +422,8 @@ func (idx Index) ListRenoDXAddons(arch inspect.Arch) []RenoDXOption {
 			if existing.DownloadURL == "" && opt.DownloadURL != "" {
 				existing.DownloadURL = opt.DownloadURL
 			}
-			if existing.SHA256 == "" && opt.SHA256 != "" {
+			if existing.SHA256 == "" && opt.SHA256 != "" &&
+				(existing.DownloadURL == "" || strings.EqualFold(existing.DownloadURL, opt.DownloadURL)) {
 				existing.SHA256 = opt.SHA256
 			}
 			if existing.Status == "" && opt.Status != "" {

@@ -179,6 +179,22 @@ func Run(version string, info host.Info, actions Actions) int {
 }
 
 func (a *App) shutdown() {
+	if a.detail != nil {
+		a.detail.FlushPendingSave()
+		a.detail.hookSlot.invalidate()
+		if a.detail.modOps != nil {
+			a.detail.modOps.opSlot.invalidate()
+		}
+	}
+	if a.sidebar != nil {
+		a.sidebar.cancelCapsuleLoads()
+	}
+	if a.preferences != nil {
+		a.preferences.refreshSlot.invalidate()
+		a.preferences.cacheSlot.invalidate()
+		a.preferences.shaderOpSlot.invalidate()
+	}
+
 	a.scanCancelMu.Lock()
 	if a.scanCancel != nil {
 		a.scanCancel()

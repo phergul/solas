@@ -127,6 +127,12 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return ApplyResult{}, err
 	}
 
+	unlock, err := m.lockApp(appID)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	defer unlock()
+
 	targetDir := filepath.Clean(strings.TrimSpace(req.TargetDir))
 	if targetDir == "" || targetDir == "." {
 		return ApplyResult{}, fmt.Errorf("%w: target directory is empty", ErrInvalidTargetDir)
@@ -144,7 +150,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	// If no file mods are enabled in the plan: restore previous deployment if present, else no-op.
 	if req.Plan.PrimaryProxy.Filename == "" {
 		if prevManifest != nil {
-			res, restoreErr := m.Restore(appID)
+			res, restoreErr := m.restoreLocked(appID)
 			if restoreErr != nil {
 				return ApplyResult{}, restoreErr
 			}
@@ -272,7 +278,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	if prevManifest != nil {
 		if filepath.Clean(prevManifest.TargetDir) != targetDir {
 			// TargetDir moved: cleanly restore old TargetDir before deploying to new TargetDir.
-			if _, restoreErr := m.Restore(appID); restoreErr != nil {
+			if _, restoreErr := m.restoreLocked(appID); restoreErr != nil {
 				return ApplyResult{}, fmt.Errorf("restore previous target directory before moving: %w", restoreErr)
 			}
 			prevManifest = nil
@@ -406,7 +412,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	rollbackIfFresh := func(applyErr error) (ApplyResult, error) {
 		if prevManifest == nil {
 			slog.Warn("rolling back fresh mod apply after error", "app_id", appID, "err", applyErr)
-			if _, rbErr := m.Restore(appID); rbErr != nil {
+			if _, rbErr := m.restoreLocked(appID); rbErr != nil {
 				slog.Error("rollback after apply failure failed", "app_id", appID, "err", rbErr)
 			}
 		}
@@ -437,7 +443,14 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		res.Changed = true
 	}
 
-	// 4. Write surgical user.reg patch atomically when changed.
+	// 4. Write surgical user.reg patch atomically when changed, and revert previous prefix if moved.
+	if userRegPlan.oldRegPath != "" && len(userRegPlan.oldRegEntries) > 0 {
+		if reverted, revErr := revertUserRegFile(userRegPlan.oldRegPath, userRegPlan.oldRegEntries); revErr != nil {
+			slog.Warn("failed to revert previous prefix user.reg after prefix move", "app_id", appID, "path", userRegPlan.oldRegPath, "err", revErr)
+		} else if reverted {
+			res.Changed = true
+		}
+	}
 	if userRegPlan.writeNeeded {
 		if err := config.WriteFileAtomic(userRegPlan.path, []byte(userRegPlan.patchedContent), userRegPlan.perm); err != nil {
 			return rollbackIfFresh(fmt.Errorf("write %s: %w", userRegPlan.path, err))

@@ -10,6 +10,13 @@ import (
 
 type errorDialogPresenter func(heading, summary, details string)
 
+type queuedError struct {
+	parent  *gtk.Widget
+	heading string
+	summary string
+	details string
+}
+
 // errorDialog presents full, untruncated error details with Copy and Open Log actions.
 type errorDialog struct {
 	defaultParent *adw.ApplicationWindow
@@ -17,9 +24,13 @@ type errorDialog struct {
 	openPath      func(string) error
 	notifyToast   func(string)
 
-	// Retained active dialog and response closure so Go GC cannot collect them.
-	activeDialog *adw.AlertDialog
-	cbResponse   func(adw.AlertDialog, string)
+	// Retained active dialog, response closure, and overflow queue so overlapping errors
+	// never clobber the active dialog's handler or leak purego callback slots.
+	activeDialog     *adw.AlertDialog
+	activeDetails    string
+	activeCanOpenLog bool
+	queue            []queuedError
+	cbResponse       func(adw.AlertDialog, string)
 }
 
 func newErrorDialog(
@@ -28,12 +39,44 @@ func newErrorDialog(
 	openPath func(string) error,
 	notifyToast func(string),
 ) *errorDialog {
-	return &errorDialog{
+	e := &errorDialog{
 		defaultParent: parent,
 		logPath:       strings.TrimSpace(logPath),
 		openPath:      openPath,
 		notifyToast:   notifyToast,
 	}
+	e.cbResponse = func(_ adw.AlertDialog, response string) {
+		details := e.activeDetails
+		canOpenLog := e.activeCanOpenLog
+		e.activeDialog = nil
+		e.activeDetails = ""
+		e.activeCanOpenLog = false
+
+		switch response {
+		case "copy":
+			if display := gdk.DisplayGetDefault(); display != nil {
+				if clip := display.GetClipboard(); clip != nil {
+					clip.SetText(details)
+					if e.notifyToast != nil {
+						e.notifyToast("Error details copied to clipboard")
+					}
+				}
+			}
+		case "open-log":
+			if canOpenLog {
+				if err := e.openPath(e.logPath); err != nil && e.notifyToast != nil {
+					e.notifyToast("Failed to open log file: " + err.Error())
+				}
+			}
+		}
+
+		if len(e.queue) > 0 {
+			next := e.queue[0]
+			e.queue = e.queue[1:]
+			e.showNow(next)
+		}
+	}
+	return e
 }
 
 func (e *errorDialog) present(heading, summary, details string) {
@@ -58,10 +101,24 @@ func (e *errorDialog) presentOn(parent *gtk.Widget, heading, summary, details st
 		}
 	}
 
-	dlg := adw.NewAlertDialog(heading, summary)
+	item := queuedError{
+		parent:  parent,
+		heading: heading,
+		summary: summary,
+		details: strings.TrimSpace(details),
+	}
+	if e.activeDialog != nil {
+		e.queue = append(e.queue, item)
+		return
+	}
+	e.showNow(item)
+}
+
+func (e *errorDialog) showNow(item queuedError) {
+	dlg := adw.NewAlertDialog(item.heading, item.summary)
 	dlg.SetPreferWideLayout(true)
 
-	details = strings.TrimSpace(details)
+	details := item.details
 	if details != "" {
 		tv := gtk.NewTextView()
 		tv.SetEditable(false)
@@ -98,26 +155,8 @@ func (e *errorDialog) presentOn(parent *gtk.Widget, heading, summary, details st
 	dlg.SetCloseResponse("close")
 
 	e.activeDialog = dlg
-	e.cbResponse = func(_ adw.AlertDialog, response string) {
-		e.activeDialog = nil
-		switch response {
-		case "copy":
-			if display := gdk.DisplayGetDefault(); display != nil {
-				if clip := display.GetClipboard(); clip != nil {
-					clip.SetText(details)
-					if e.notifyToast != nil {
-						e.notifyToast("Error details copied to clipboard")
-					}
-				}
-			}
-		case "open-log":
-			if canOpenLog {
-				if err := e.openPath(e.logPath); err != nil && e.notifyToast != nil {
-					e.notifyToast("Failed to open log file: " + err.Error())
-				}
-			}
-		}
-	}
+	e.activeDetails = details
+	e.activeCanOpenLog = canOpenLog
 	dlg.ConnectResponse(&e.cbResponse)
-	dlg.Present(parent)
+	dlg.Present(item.parent)
 }

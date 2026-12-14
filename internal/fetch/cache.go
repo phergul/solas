@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,7 +150,10 @@ func (c *Client) ArtifactPath(name string) (string, error) {
 
 // Ensure guarantees that spec is present on disk and SHA256-verified.
 func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) {
-	expected := normalizeSHA256(spec.SHA256)
+	expected, err := parseExpectedSHA256(spec.SHA256)
+	if err != nil {
+		return Result{}, err
+	}
 
 	if localPath := strings.TrimSpace(spec.LocalPath); localPath != "" {
 		actual, err := verifyFileOptional(localPath, expected)
@@ -162,6 +166,11 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 	cachedPath, err := c.ArtifactPath(spec.Name)
 	if err != nil {
 		return Result{}, err
+	}
+
+	lockPath := filepath.Join(c.CacheDir, ".locks", filepath.Base(cachedPath)+".lock")
+	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+		defer unlock()
 	}
 
 	if fi, statErr := os.Stat(cachedPath); statErr == nil && !fi.IsDir() && fi.Size() > 0 {
@@ -185,22 +194,28 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 				}
 				_ = os.Remove(cachedPath)
 				_ = os.Remove(sidecarPath(cachedPath))
+			} else if !ok && strings.TrimSpace(spec.URL) != "" {
+				// Missing/corrupt sidecar when a download URL is available: re-fetch to re-establish integrity.
+				_ = os.Remove(cachedPath)
+				_ = os.Remove(sidecarPath(cachedPath))
 			} else {
 				return Result{Path: cachedPath, SHA256: actual, FromCache: true}, nil
 			}
 		}
 	}
 
-	url := strings.TrimSpace(spec.URL)
-	if url == "" {
+	rawURL := strings.TrimSpace(spec.URL)
+	if rawURL == "" {
 		return Result{}, fmt.Errorf("%w: %s (expected at %s)", ErrMissingSource, spec.Name, cachedPath)
 	}
 
-	actual, err := c.downloadAtomic(ctx, url, cachedPath, expected)
+	actual, err := c.downloadAtomic(ctx, rawURL, cachedPath, expected)
 	if err != nil {
 		return Result{}, err
 	}
-	_ = writeSidecarSHA256(cachedPath, actual)
+	if sidecarErr := writeSidecarSHA256(cachedPath, actual); sidecarErr != nil {
+		slog.Warn("failed to write sha256 sidecar", "path", cachedPath, "err", sidecarErr)
+	}
 
 	return Result{
 		Path:      cachedPath,
@@ -211,14 +226,17 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 
 var defaultFetchHTTPClient = &http.Client{Timeout: 2 * time.Minute}
 
-func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA string) (string, error) {
+func (c *Client) downloadAtomic(ctx context.Context, rawURL, destPath, expectedSHA string) (string, error) {
+	if err := validateDownloadURL(rawURL); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return "", fmt.Errorf("create cache directory: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("build request for %s: %w", url, err)
+		return "", fmt.Errorf("build request for %s: %w", rawURL, err)
 	}
 	ua := c.UserAgent
 	if ua == "" {
@@ -230,16 +248,17 @@ func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA 
 	if httpClient == nil {
 		httpClient = defaultFetchHTTPClient
 	}
-	slog.Info("downloading artifact", "url", url, "dest", destPath)
+	httpClient = noDowngradeHTTPClient(httpClient)
+	slog.Info("downloading artifact", "url", rawURL, "dest", destPath)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("download %s: %w", url, err)
+		return "", fmt.Errorf("download %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: unexpected HTTP status %d", url, resp.StatusCode)
+		return "", fmt.Errorf("download %s: unexpected HTTP status %d", rawURL, resp.StatusCode)
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".solas-dl-*.tmp")
@@ -263,32 +282,33 @@ func (c *Client) downloadAtomic(ctx context.Context, url, destPath, expectedSHA 
 	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, limit+1))
 	if copyErr != nil {
 		_ = tmp.Close()
-		return "", fmt.Errorf("stream download %s: %w", url, copyErr)
+		return "", fmt.Errorf("stream download %s: %w", rawURL, copyErr)
 	}
 	if n > limit {
 		_ = tmp.Close()
-		return "", fmt.Errorf("download %s exceeded size limit of %d bytes", url, limit)
+		return "", fmt.Errorf("download %s exceeded size limit of %d bytes", rawURL, limit)
 	}
 	if n == 0 {
 		_ = tmp.Close()
-		return "", fmt.Errorf("download %s returned empty body", url)
+		return "", fmt.Errorf("download %s returned empty body", rawURL)
 	}
 
 	actual := hex.EncodeToString(hasher.Sum(nil))
 	if expectedSHA != "" && actual != expectedSHA {
 		_ = tmp.Close()
-		return "", fmt.Errorf("%w: %s got %s want %s", ErrChecksumMismatch, url, actual, expectedSHA)
+		return "", fmt.Errorf("%w: %s got %s want %s", ErrChecksumMismatch, rawURL, actual, expectedSHA)
 	}
 
+	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
+		_ = tmp.Close()
+		return "", fmt.Errorf("chmod temp download: %w", err)
+	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return "", fmt.Errorf("sync temp download: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("close temp download: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return "", fmt.Errorf("chmod temp download: %w", err)
 	}
 	if err := os.Rename(tmpName, destPath); err != nil {
 		return "", fmt.Errorf("commit cached file %s: %w", destPath, err)
@@ -348,7 +368,63 @@ func verifyFileOptional(path, expectedSHA string) (string, error) {
 }
 
 func normalizeSHA256(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "sha256:")
+	return strings.TrimSpace(s)
+}
+
+func parseExpectedSHA256(s string) (string, error) {
+	norm := normalizeSHA256(s)
+	if norm == "" {
+		return "", nil
+	}
+	if len(norm) != 64 {
+		return "", fmt.Errorf("%w: invalid sha256 length (%d)", ErrChecksumMismatch, len(norm))
+	}
+	for i := range len(norm) {
+		c := norm[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+		if !isHex {
+			return "", fmt.Errorf("%w: invalid sha256 character %q", ErrChecksumMismatch, c)
+		}
+	}
+	return norm, nil
+}
+
+func validateDownloadURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid download URL %q", rawURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("insecure HTTP download URL rejected: %s", rawURL)
+	default:
+		return fmt.Errorf("unsupported download URL scheme %q in %s", u.Scheme, rawURL)
+	}
+}
+
+func noDowngradeHTTPClient(hc *http.Client) *http.Client {
+	if hc.CheckRedirect != nil {
+		return hc
+	}
+	clone := *hc
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing HTTPS downgrade redirect to %s", req.URL)
+		}
+		return validateDownloadURL(req.URL.String())
+	}
+	return &clone
 }
 
 func validateCacheFilename(name string) (string, error) {

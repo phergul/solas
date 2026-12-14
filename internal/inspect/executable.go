@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -18,8 +19,11 @@ type exeCandidate struct {
 var (
 	exePenaltyTokens = []string{
 		"launcher", "prelauncher", "updater", "config", "settings",
-		"benchmark", "server", "dedicated", "editor", "tool",
-		"protected_game", "anticheat", "battleye", "eac", "_be",
+		"benchmark", "dedicated", "editor",
+		"protected_game", "anticheat", "battleye",
+	}
+	exeWordPenaltyTokens = []string{
+		"server", "tool", "eac", "be",
 	}
 	ignoredHelperExes = map[string]bool{
 		"unitycrashhandler64.exe":     true,
@@ -115,8 +119,54 @@ func scoreExeCandidate(c exeCandidate, cleanRoot string, hasUnitySibling bool) i
 			score -= 80
 		}
 	}
+	words := splitExeWords(strings.TrimSuffix(filepath.Base(c.path), filepath.Ext(c.path)))
+	for _, token := range exeWordPenaltyTokens {
+		if token == "be" {
+			if strings.HasSuffix(exeStem, "_be") || strings.HasSuffix(exeStem, "-be") {
+				score -= 80
+			}
+			continue
+		}
+		if slices.Contains(words, token) {
+			score -= 80
+		}
+	}
 
 	return score
+}
+
+func splitExeWords(stem string) []string {
+	var words []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			words = append(words, strings.ToLower(cur.String()))
+			cur.Reset()
+		}
+	}
+	for i := range len(stem) {
+		ch := stem[i]
+		isUpper := ch >= 'A' && ch <= 'Z'
+		isLower := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isUpper && !isLower && !isDigit {
+			flush()
+			continue
+		}
+		if i > 0 && cur.Len() > 0 && isUpper {
+			prev := stem[i-1]
+			prevLower := prev >= 'a' && prev <= 'z'
+			prevDigit := prev >= '0' && prev <= '9'
+			nextLower := i+1 < len(stem) && stem[i+1] >= 'a' && stem[i+1] <= 'z'
+			prevUpper := prev >= 'A' && prev <= 'Z'
+			if prevLower || prevDigit || (prevUpper && nextLower) {
+				flush()
+			}
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return words
 }
 
 func isIgnoredHelperExe(lowerName string) bool {

@@ -20,6 +20,14 @@ type catalogRefreshResult struct {
 	notify bool
 }
 
+type cacheOpResult struct {
+	wasClear bool
+	removed  int
+	summary  fetch.CacheSummary
+	hasSum   bool
+	err      error
+}
+
 // PreferencesDialog owns the Preferences modal for appearance, mod versions, and cache management.
 type PreferencesDialog struct {
 	parentWindow         *adw.ApplicationWindow
@@ -65,6 +73,8 @@ type PreferencesDialog struct {
 
 	refreshing       bool
 	refreshSlot      asyncSlot[catalogRefreshResult]
+	cacheBusy        bool
+	cacheSlot        asyncSlot[cacheOpResult]
 	shaderBusy       bool
 	shaderBusyPackID string
 	shaderOpSlot     asyncSlot[shaderOpResult]
@@ -119,6 +129,7 @@ func newPreferencesDialog(
 	p.rowCacheFiles = getExpanderRow(builder, "row_cache_files")
 
 	p.refreshSlot.init(p.handlePendingRefresh)
+	p.cacheSlot.init(p.handlePendingCacheOp)
 	p.initShadersTab(builder)
 
 	p.wireSignals()
@@ -136,22 +147,7 @@ func (p *PreferencesDialog) wireSignals() {
 
 	if p.btnClearCache != nil {
 		p.cbClearClicked = func(_ gtk.Button) {
-			if p.actions.ClearCache == nil {
-				return
-			}
-			removed, err := p.actions.ClearCache()
-			if err != nil {
-				p.toast("Failed to clear cache: " + err.Error())
-				return
-			}
-			p.reloadCacheAndVersions()
-			if removed == 0 {
-				p.toast("Download cache is already empty")
-			} else if removed == 1 {
-				p.toast("Cleared 1 cached download")
-			} else {
-				p.toast(fmt.Sprintf("Cleared %d cached downloads", removed))
-			}
+			p.startClearCache()
 		}
 		p.btnClearCache.ConnectClicked(&p.cbClearClicked)
 	}
@@ -235,7 +231,9 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 	if pageName != "" {
 		p.dialog.SetVisiblePageName(pageName)
 	}
-	p.dialog.Present(&p.parentWindow.Widget)
+	if !isDialogPresented(&p.dialog.Widget) {
+		p.dialog.Present(&p.parentWindow.Widget)
+	}
 
 	needRefresh := len(p.currentCatalog.ReShade) == 0 && len(p.currentCatalog.OptiScaler) == 0 && !p.currentCatalog.HasRenoDXData()
 	if pageName == "shaders" && !p.currentCatalog.HasShaderPacksData() {
@@ -247,13 +245,97 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 }
 
 func (p *PreferencesDialog) reloadCacheAndVersions() {
-	if p.actions.InspectCache != nil {
-		if summary, err := p.actions.InspectCache(); err == nil {
-			p.currentCache = summary
-		}
-	}
 	p.renderControls()
 	p.renderCache()
+	p.startInspectCache()
+}
+
+func (p *PreferencesDialog) startInspectCache() {
+	if p.cacheBusy || p.actions.InspectCache == nil {
+		return
+	}
+	gen := p.cacheSlot.nextGen()
+	ctx := p.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		summary, err := p.actions.InspectCache()
+		if ctx.Err() != nil {
+			return
+		}
+		p.cacheSlot.deliver(gen, cacheOpResult{
+			wasClear: false,
+			summary:  summary,
+			hasSum:   err == nil,
+			err:      err,
+		})
+	}()
+}
+
+func (p *PreferencesDialog) startClearCache() {
+	if p.cacheBusy || p.actions.ClearCache == nil {
+		return
+	}
+	p.cacheBusy = true
+	if p.btnClearCache != nil {
+		p.btnClearCache.SetSensitive(false)
+	}
+	gen := p.cacheSlot.nextGen()
+	ctx := p.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		removed, err := p.actions.ClearCache()
+		if ctx.Err() != nil {
+			return
+		}
+		var (
+			summary fetch.CacheSummary
+			hasSum  bool
+		)
+		if err == nil && p.actions.InspectCache != nil {
+			if s, iErr := p.actions.InspectCache(); iErr == nil {
+				summary = s
+				hasSum = true
+			}
+		}
+		p.cacheSlot.deliver(gen, cacheOpResult{
+			wasClear: true,
+			removed:  removed,
+			summary:  summary,
+			hasSum:   hasSum,
+			err:      err,
+		})
+	}()
+}
+
+func (p *PreferencesDialog) handlePendingCacheOp(res cacheOpResult) {
+	if res.wasClear {
+		p.cacheBusy = false
+	}
+	if res.err != nil {
+		if res.wasClear {
+			p.toast("Failed to clear cache: " + res.err.Error())
+		}
+		p.renderCache()
+		return
+	}
+	if res.hasSum {
+		p.currentCache = res.summary
+		p.renderControls()
+		p.renderCache()
+	}
+	if res.wasClear {
+		if res.removed == 0 {
+			p.toast("Download cache is already empty")
+		} else if res.removed == 1 {
+			p.toast("Cleared 1 cached download")
+		} else {
+			p.toast(fmt.Sprintf("Cleared %d cached downloads", res.removed))
+		}
+	}
 }
 
 func (p *PreferencesDialog) renderControls() {
@@ -283,7 +365,7 @@ func (p *PreferencesDialog) renderCache() {
 	summary := p.currentCache
 
 	if p.btnClearCache != nil {
-		p.btnClearCache.SetSensitive(len(summary.Files) > 0 && p.actions.ClearCache != nil)
+		p.btnClearCache.SetSensitive(!p.cacheBusy && len(summary.Files) > 0 && p.actions.ClearCache != nil)
 	}
 
 	p.cacheDir = strings.TrimSpace(summary.Dir)

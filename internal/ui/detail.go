@@ -19,6 +19,14 @@ import (
 	"github.com/phergul/solas/internal/steam"
 )
 
+type autoHookResult struct {
+	entry GameEntry
+	res   steam.HookResult
+	err   error
+}
+
+const saveDebounceMs uint32 = 150
+
 // Detail owns the hero banner, action buttons, and coordinates per-game controls and live preview.
 type Detail struct {
 	parentWindow  *adw.ApplicationWindow
@@ -64,6 +72,12 @@ type Detail struct {
 	currentCfg config.GameConfig
 	catalogIdx catalog.Index
 
+	hookBusy       bool
+	hookSlot       asyncSlot[autoHookResult]
+	saveTimer      uint32
+	hasPendingSave bool
+	pendingSaveCfg config.GameConfig
+
 	// Retained GTK/GLib signal closures.
 	cbInfoClicked     func(gtk.Button)
 	cbPlayClicked     func(gtk.Button)
@@ -71,6 +85,7 @@ type Detail struct {
 	cbCopyHookClicked func(gtk.Button)
 	cbAutoHookClicked func(gtk.Button)
 	onHeroArtReady    glib.SourceFunc
+	onSaveTimer       glib.SourceFunc
 }
 
 func newDetail(
@@ -101,6 +116,12 @@ func newDetail(
 		d.applyPendingHeroArt()
 		return glib.SOURCE_REMOVE
 	}
+	d.onSaveTimer = func(_ uintptr) bool {
+		d.saveTimer = 0
+		d.FlushPendingSave()
+		return glib.SOURCE_REMOVE
+	}
+	d.hookSlot.init(d.handlePendingAutoHook)
 
 	d.titleButton = getButton(builder, "detail_title_button")
 	if obj := builder.GetObject("detail_title_label"); obj != nil {
@@ -188,6 +209,7 @@ func (d *Detail) wireActionButtons() {
 			if !d.hasCurrent {
 				return
 			}
+			d.cancelPendingSave()
 			if d.actions.ResetConfig != nil {
 				if err := d.actions.ResetConfig(d.current.Game.AppID); err != nil {
 					d.toast("Reset failed: " + err.Error())
@@ -225,35 +247,64 @@ func (d *Detail) wireActionButtons() {
 
 	if d.btnAutoHook != nil {
 		d.cbAutoHookClicked = func(_ gtk.Button) {
-			if !d.hasCurrent || d.actions.AutoHook == nil {
+			if !d.hasCurrent || d.hookBusy || d.actions.AutoHook == nil {
 				return
 			}
-			res, err := d.actions.AutoHook(d.current)
-			if err != nil {
-				if errors.Is(err, steam.ErrSteamRunning) {
-					d.toast("Close Steam before updating Steam launch options")
-				} else if d.showError != nil {
-					d.showError("Steam Update Failed", "Could not update Steam launch options for "+d.current.Game.Name+".", err.Error())
-				} else {
-					d.toast("Failed to update Steam launch options: " + err.Error())
+			entry := d.current
+			d.hookBusy = true
+			d.btnAutoHook.SetSensitive(false)
+			gen := d.hookSlot.nextGen()
+			ctx := d.appCtx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			go func() {
+				res, err := d.actions.AutoHook(entry)
+				if ctx.Err() != nil {
+					return
 				}
-				return
-			}
-			d.current.Game.LaunchOptions = res.NewOptions
-			if res.VDFPath != "" {
-				d.current.Game.LocalConfigPath = res.VDFPath
-			}
-			if d.onEntryUpdated != nil {
-				d.onEntryUpdated(d.current)
-			}
-			d.updateHookStatus()
-			if !res.Changed {
-				d.toast("Steam launch options already configured")
-			} else {
-				d.toast("Updated Steam launch options (backup created)")
-			}
+				d.hookSlot.deliver(gen, autoHookResult{
+					entry: entry,
+					res:   res,
+					err:   err,
+				})
+			}()
 		}
 		d.btnAutoHook.ConnectClicked(&d.cbAutoHookClicked)
+	}
+}
+
+func (d *Detail) handlePendingAutoHook(out autoHookResult) {
+	d.hookBusy = false
+	if out.err != nil {
+		d.updateHookStatus()
+		if errors.Is(out.err, steam.ErrSteamRunning) {
+			d.toast("Close Steam before updating Steam launch options")
+		} else if d.showError != nil {
+			d.showError("Steam Update Failed", "Could not update Steam launch options for "+out.entry.Game.Name+".", out.err.Error())
+		} else {
+			d.toast("Failed to update Steam launch options: " + out.err.Error())
+		}
+		return
+	}
+
+	updated := out.entry
+	updated.Game.LaunchOptions = out.res.NewOptions
+	if out.res.VDFPath != "" {
+		updated.Game.LocalConfigPath = out.res.VDFPath
+	}
+	if d.onEntryUpdated != nil {
+		d.onEntryUpdated(updated)
+	}
+	if d.hasCurrent && d.current.Game.AppID == updated.Game.AppID {
+		d.current.Game.LaunchOptions = updated.Game.LaunchOptions
+		d.current.Game.LocalConfigPath = updated.Game.LocalConfigPath
+		d.updateHookStatus()
+	}
+	if !out.res.Changed {
+		d.toast("Steam launch options already configured")
+	} else {
+		d.toast("Updated Steam launch options (backup created)")
 	}
 }
 
@@ -291,6 +342,8 @@ func (d *Detail) ShowEmpty(title, description string) {
 }
 
 func (d *Detail) ShowGame(entry GameEntry) {
+	d.FlushPendingSave()
+
 	d.hasCurrent = true
 	d.current = entry
 	game := entry.Game
@@ -309,7 +362,10 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	// Load per-game config (or default when unconfigured).
 	cfg := config.DefaultGameConfig(game.AppID)
 	if d.actions.LoadConfig != nil {
-		if loaded, _, err := d.actions.LoadConfig(game.AppID); err == nil {
+		loaded, _, err := d.actions.LoadConfig(game.AppID)
+		if err != nil {
+			d.toast("Failed to load config for " + game.Name + ": " + err.Error())
+		} else {
 			cfg = loaded
 		}
 	}
@@ -339,12 +395,47 @@ func (d *Detail) handleControlsChanged() {
 	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
 	d.currentCfg = cfg
 
+	d.scheduleSave(cfg)
+	d.refreshPreview()
+}
+
+func (d *Detail) scheduleSave(cfg config.GameConfig) {
+	if d.actions.SaveConfig == nil {
+		return
+	}
+	d.pendingSaveCfg = cfg
+	d.hasPendingSave = true
+	if d.saveTimer != 0 {
+		glib.SourceRemove(d.saveTimer)
+		d.saveTimer = 0
+	}
+	d.saveTimer = glib.TimeoutAdd(saveDebounceMs, &d.onSaveTimer, 0)
+}
+
+func (d *Detail) cancelPendingSave() {
+	if d.saveTimer != 0 {
+		glib.SourceRemove(d.saveTimer)
+		d.saveTimer = 0
+	}
+	d.hasPendingSave = false
+}
+
+// FlushPendingSave commits any debounced config write immediately.
+func (d *Detail) FlushPendingSave() {
+	if d.saveTimer != 0 {
+		glib.SourceRemove(d.saveTimer)
+		d.saveTimer = 0
+	}
+	if !d.hasPendingSave {
+		return
+	}
+	cfg := d.pendingSaveCfg
+	d.hasPendingSave = false
 	if d.actions.SaveConfig != nil {
 		if err := d.actions.SaveConfig(cfg); err != nil {
 			d.toast("Failed to save config: " + err.Error())
 		}
 	}
-	d.refreshPreview()
 }
 
 func (d *Detail) SetCatalog(idx catalog.Index) {
@@ -402,6 +493,7 @@ func (d *Detail) refreshPreview() {
 }
 
 func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
+	d.FlushPendingSave()
 	if !d.hasCurrent {
 		return GameEntry{}, config.GameConfig{}, false
 	}
@@ -427,7 +519,8 @@ func (d *Detail) updateHookStatus() {
 	d.preview.renderHookStatus(d.current.Game.LaunchOptions)
 
 	if d.btnAutoHook != nil {
-		canAutoHook := (d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != "") &&
+		canAutoHook := !d.hookBusy &&
+			(d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != "") &&
 			!steam.IsHooked(d.current.Game.LaunchOptions)
 		d.btnAutoHook.SetSensitive(canAutoHook)
 	}

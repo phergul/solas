@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -653,5 +654,35 @@ func TestRenoDXMatcherMatchesIndexExactly(t *testing.T) {
 		if gotOK != wantOK || got != want {
 			t.Errorf("query %+v:\n  matcher = (%+v, %v)\n  index   = (%+v, %v)", q, got, gotOK, want, wantOK)
 		}
+	}
+}
+
+func TestListRenoDXAddonsDoesNotAttachSnapshotSHA256ToCustomURL(t *testing.T) {
+	idx := Index{
+		RenoDX: []RenoDXMod{
+			{
+				GameName:   "Custom Build Game",
+				Addon64:    "renodx-custom.addon64",
+				Addon64URL: "https://custom.example.invalid/renodx-custom.addon64",
+			},
+		},
+		RenoDXAssets: []RenoDXAsset{
+			{
+				Name:        "renodx-custom.addon64",
+				DownloadURL: "https://github.com/clshortfuse/renodx/releases/download/snapshot/renodx-custom.addon64",
+				SHA256:      strings.Repeat("b", 64),
+			},
+		},
+	}
+
+	opts := idx.ListRenoDXAddons(inspect.ArchX64)
+	if len(opts) != 1 {
+		t.Fatalf("expected 1 option, got %+v", opts)
+	}
+	if opts[0].DownloadURL != "https://custom.example.invalid/renodx-custom.addon64" {
+		t.Fatalf("unexpected DownloadURL: %q", opts[0].DownloadURL)
+	}
+	if opts[0].SHA256 != "" {
+		t.Fatalf("expected empty SHA256 for non-snapshot URL, got %q", opts[0].SHA256)
 	}
 }

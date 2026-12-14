@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -137,5 +138,36 @@ func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
 	optiPinned, err := client.ResolveOptiScalerRelease(t.Context(), "0.7.5", []string{"v0.7.5", "v0.7.7"})
 	if err != nil || optiPinned.Version != "v0.7.5" {
 		t.Fatalf("ResolveOptiScalerRelease(offline pinned) = (%+v, %v), want v0.7.5", optiPinned, err)
+	}
+}
+
+func TestOptiScalerReleaseParsesDigestAndRejectsInsecureHTTP(t *testing.T) {
+	wantSHA := strings.Repeat("a", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/optiscaler" {
+			_, _ = w.Write([]byte(`[{"tag_name":"v0.9.5","assets":[{"name":"OptiScaler_v0.9.5.7z","browser_download_url":"https://example.invalid/OptiScaler_v0.9.5.7z","digest":"sha256:` + wantSHA + `"}]}]`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	client := NewClient(filepath.Join(t.TempDir(), "catalog.json"))
+	client.HTTPClient = srv.Client()
+	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+
+	rels, err := client.fetchOptiScalerReleases(t.Context())
+	if err != nil {
+		t.Fatalf("fetchOptiScalerReleases failed: %v", err)
+	}
+	if len(rels) != 1 || rels[0].SHA256 != wantSHA {
+		t.Fatalf("expected OptiScaler release SHA256 %s, got %+v", wantSHA, rels)
+	}
+
+	if err := validateCatalogURL("http://example.com/catalog.json"); err == nil {
+		t.Fatalf("expected insecure non-loopback HTTP URL to be rejected")
+	}
+	if err := validateCatalogURL("file:///etc/passwd"); err == nil {
+		t.Fatalf("expected non-HTTP scheme URL to be rejected")
 	}
 }

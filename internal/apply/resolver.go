@@ -213,7 +213,7 @@ func (r *FetchResolver) resolveOptiScalerSpec(ctx context.Context) (fetch.Artifa
 		return fetch.ArtifactSpec{}, fmt.Errorf("%w: OptiScaler release %s has no download URL and is not cached", ErrArtifactUnavailable, rel.Version)
 	}
 
-	spec, err := fetch.OptiScalerSpec(rel.Version, rel.AssetURL, "")
+	spec, err := fetch.OptiScalerSpec(rel.Version, rel.AssetURL, rel.SHA256)
 	if err != nil {
 		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
 	}

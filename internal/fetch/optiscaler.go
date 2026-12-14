@@ -161,6 +161,11 @@ func (c *Client) EnsureOptiScalerBundle(ctx context.Context, spec ArtifactSpec, 
 	}
 	bundleDir := filepath.Join(c.CacheDir, "extracted", fmt.Sprintf("%s-optiscaler-%s", prefix, arch))
 
+	lockPath := filepath.Join(c.CacheDir, ".locks", fmt.Sprintf("bundle-%s-%s.lock", prefix, arch))
+	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+		defer unlock()
+	}
+
 	if cached, ok := loadCachedOptiScalerBundle(bundleDir, arch, archiveRes.FromCache); ok {
 		return cached, nil
 	}

@@ -228,18 +228,19 @@ func copyFileAtomic(srcPath, dstPath string, perm os.FileMode) (string, error) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("copy %s to %s: %w", srcPath, dstPath, err)
 	}
+	if perm == 0 {
+		perm = 0o644
+	}
+	if err := tmp.Chmod(perm); err != nil && !config.IsUnsupportedChmodErr(err) {
+		_ = tmp.Close()
+		return "", fmt.Errorf("chmod %s: %w", dstPath, err)
+	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return "", fmt.Errorf("sync %s: %w", dstPath, err)
 	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("close %s: %w", dstPath, err)
-	}
-	if perm == 0 {
-		perm = 0o644
-	}
-	if err := os.Chmod(tmpName, perm); err != nil {
-		return "", fmt.Errorf("chmod %s: %w", dstPath, err)
 	}
 	if err := os.Rename(tmpName, dstPath); err != nil {
 		return "", fmt.Errorf("commit %s: %w", dstPath, err)

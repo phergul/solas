@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -678,5 +679,66 @@ func TestOptiScalerBundleIncludesXeLLAndSizeLimits(t *testing.T) {
 	}
 	if _, ok := bundle.CompanionDLLs["libxell.dll"]; !ok {
 		t.Errorf("expected libxell.dll in CompanionDLLs: %+v", bundle.CompanionDLLs)
+	}
+}
+
+func TestCachePoisoningEvictionAndValidation(t *testing.T) {
+	// 1. Corrupt fresh download for ReShade (e.g. HTML error page with HTTP 200) must be evicted.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html>Cloudflare challenge</html>"))
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	client := NewClient(cacheDir)
+	client.HTTPClient = srv.Client()
+
+	rsSpec := ArtifactSpec{
+		Name: "ReShade_Setup_6.5.1.exe",
+		URL:  srv.URL + "/reshade.exe",
+	}
+	if _, err := client.EnsureReShade(t.Context(), rsSpec, inspect.ArchX64); err == nil {
+		t.Fatalf("expected EnsureReShade to fail on HTML body")
+	}
+	rsPath, _ := client.ArtifactPath(rsSpec.Name)
+	if _, err := os.Stat(rsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected poisoned ReShade download %s to be evicted", rsPath)
+	}
+
+	// 2. Corrupt fresh download for d3dcompiler_47 must be evicted.
+	d3dSpec := ArtifactSpec{
+		Name: "d3dcompiler_47_x64.dll",
+		URL:  srv.URL + "/d3d.dll",
+	}
+	if _, err := client.EnsureD3DCompiler47(t.Context(), d3dSpec, inspect.ArchX64); err == nil {
+		t.Fatalf("expected EnsureD3DCompiler47 to fail on HTML body")
+	}
+	d3dPath, _ := client.ArtifactPath(d3dSpec.Name)
+	if _, err := os.Stat(d3dPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected poisoned d3dcompiler_47 download %s to be evicted", d3dPath)
+	}
+
+	// 3. Invalid expected SHA256 format must fail before deleting existing cached file.
+	goodPath, _ := client.ArtifactPath("good.bin")
+	if err := os.WriteFile(goodPath, []byte("good-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Ensure(t.Context(), ArtifactSpec{
+		Name:   "good.bin",
+		URL:    srv.URL + "/good.bin",
+		SHA256: "not-a-valid-hex-digest",
+	}); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch for malformed SHA256, got %v", err)
+	}
+	if _, err := os.Stat(goodPath); err != nil {
+		t.Fatalf("valid cached file was deleted on malformed SHA256: %v", err)
+	}
+
+	// 4. Plain non-loopback HTTP URLs must be rejected.
+	if _, err := client.Ensure(t.Context(), ArtifactSpec{
+		Name: "insecure.bin",
+		URL:  "http://example.com/insecure.bin",
+	}); err == nil {
+		t.Fatalf("expected insecure non-loopback HTTP download URL to be rejected")
 	}
 }

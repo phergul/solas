@@ -204,7 +204,12 @@ func HookLocalConfigWithOptions(vdfPath, appID, solasBin string, opts HookOption
 		return HookResult{}, ErrSteamRunning
 	}
 
-	raw, err := os.ReadFile(vdfPath)
+	targetPath := vdfPath
+	if resolved, evalErr := filepath.EvalSymlinks(vdfPath); evalErr == nil && resolved != "" {
+		targetPath = resolved
+	}
+
+	raw, err := os.ReadFile(targetPath)
 	if err != nil {
 		return HookResult{}, fmt.Errorf("read localconfig.vdf: %w", err)
 	}
@@ -224,22 +229,33 @@ func HookLocalConfigWithOptions(vdfPath, appID, solasBin string, opts HookOption
 		return res, nil
 	}
 
+	perm := os.FileMode(0o644)
+	if fi, statErr := os.Stat(targetPath); statErr == nil {
+		perm = fi.Mode().Perm()
+	}
+
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 
-	backupPath, err := writeLocalConfigBackup(vdfPath, raw, nowFn())
+	// Clamp backup permissions to owner-only read/write (localconfig.vdf may contain user tokens).
+	backupPerm := perm & 0o600
+	if backupPerm == 0 {
+		backupPerm = 0o600
+	}
+	backupPath, err := writeLocalConfigBackup(targetPath, raw, nowFn(), backupPerm)
 	if err != nil {
 		return HookResult{}, err
 	}
 	res.BackupPath = backupPath
 
-	perm := os.FileMode(0o644)
-	if fi, statErr := os.Stat(vdfPath); statErr == nil {
-		perm = fi.Mode().Perm()
+	// Re-check immediately before commit to narrow the Steam-launch TOCTOU window.
+	if checkRunning() {
+		return HookResult{}, ErrSteamRunning
 	}
-	if err := config.WriteFileAtomic(vdfPath, []byte(patched), perm); err != nil {
+
+	if err := config.WriteFileAtomic(targetPath, []byte(patched), perm); err != nil {
 		return HookResult{}, err
 	}
 
@@ -247,10 +263,11 @@ func HookLocalConfigWithOptions(vdfPath, appID, solasBin string, opts HookOption
 }
 
 // IsSteamRunning inspects /proc on Linux to detect whether a Steam client process is active.
+// Fails closed (returns true) when /proc cannot be read.
 func IsSteamRunning() bool {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return false
+		return true
 	}
 	selfPID := os.Getpid()
 	for _, entry := range entries {
@@ -281,15 +298,53 @@ func IsSteamRunning() bool {
 	return false
 }
 
-func writeLocalConfigBackup(vdfPath string, original []byte, now time.Time) (string, error) {
+func writeLocalConfigBackup(vdfPath string, original []byte, now time.Time, perm os.FileMode) (string, error) {
+	if perm == 0 {
+		perm = 0o600
+	}
 	stamp := now.UTC().Format("20060102-150405")
-	backupPath := fmt.Sprintf("%s.solas.%s.bak", vdfPath, stamp)
-	if _, err := os.Stat(backupPath); err == nil {
-		backupPath = fmt.Sprintf("%s.solas.%s-%d.bak", vdfPath, stamp, now.UnixNano()%1000000)
+	candidates := make([]string, 0, 12)
+	candidates = append(candidates, fmt.Sprintf("%s.solas.%s.bak", vdfPath, stamp))
+	for i := 1; i <= 10; i++ {
+		candidates = append(candidates, fmt.Sprintf("%s.solas.%s-%d.bak", vdfPath, stamp, i))
 	}
 
-	if err := config.WriteFileAtomic(backupPath, original, 0o644); err != nil {
+	for _, backupPath := range candidates {
+		f, err := os.OpenFile(backupPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return "", fmt.Errorf("create localconfig.vdf backup: %w", err)
+		}
+		if err := writeAndCloseBackup(f, original); err != nil {
+			_ = os.Remove(backupPath)
+			return "", fmt.Errorf("create localconfig.vdf backup: %w", err)
+		}
+		return backupPath, nil
+	}
+
+	f, err := os.CreateTemp(filepath.Dir(vdfPath), filepath.Base(vdfPath)+".solas."+stamp+"-*.bak")
+	if err != nil {
+		return "", fmt.Errorf("create localconfig.vdf backup: %w", err)
+	}
+	backupPath := f.Name()
+	_ = f.Chmod(perm)
+	if err := writeAndCloseBackup(f, original); err != nil {
+		_ = os.Remove(backupPath)
 		return "", fmt.Errorf("create localconfig.vdf backup: %w", err)
 	}
 	return backupPath, nil
+}
+
+func writeAndCloseBackup(f *os.File, data []byte) error {
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }

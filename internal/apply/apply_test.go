@@ -927,3 +927,94 @@ func TestLoadManifestAndRestoreRejectPathTraversal(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyHandlesMovedDeletedTargetDirAndMovedPrefix(t *testing.T) {
+	tmp := t.TempDir()
+	backupsDir := filepath.Join(tmp, "backups")
+	oldGameDir := filepath.Join(tmp, "old-drive", "Game")
+	newGameDir := filepath.Join(tmp, "new-drive", "Game")
+	oldPrefix := filepath.Join(tmp, "pfx-old")
+	newPrefix := filepath.Join(tmp, "pfx-new")
+	for _, d := range []string{oldGameDir, newGameDir, oldPrefix, newPrefix} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origDLL := []byte("original-dxgi")
+	if err := os.WriteFile(filepath.Join(oldGameDir, "dxgi.dll"), origDLL, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regHeader := "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1700000000\n\"existing\"=\"native\"\n"
+	if err := os.WriteFile(filepath.Join(oldPrefix, "user.reg"), []byte(regHeader), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newPrefix, "user.reg"), []byte(regHeader), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	modSrc := filepath.Join(tmp, "reshade.dll")
+	if err := os.WriteFile(modSrc, []byte("reshade-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &FetchResolver{LocalOverrides: map[string]string{"dxgi.dll": modSrc}}
+	mgr := NewManager(backupsDir, "", resolver)
+
+	plan := planner.Plan{
+		PrimaryProxy: planner.PlannedFile{Filename: "dxgi.dll", Provider: planner.ProviderReShade, Role: planner.RolePrimaryProxy},
+		DLLOverrides: []planner.DLLOverride{{DLL: "dxgi", Mode: "n,b"}},
+	}
+
+	// 1. Initial apply to oldGameDir + oldPrefix.
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:      "4000",
+		GameName:   "Moved Game",
+		TargetDir:  oldGameDir,
+		PrefixPath: oldPrefix,
+		Arch:       inspect.ArchX64,
+		Plan:       plan,
+	}); err != nil {
+		t.Fatalf("initial Apply failed: %v", err)
+	}
+
+	// 2. Move prefix while TargetDir stays the same -> old user.reg must revert and new user.reg must be patched.
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:      "4000",
+		GameName:   "Moved Game",
+		TargetDir:  oldGameDir,
+		PrefixPath: newPrefix,
+		Arch:       inspect.ArchX64,
+		Plan:       plan,
+	}); err != nil {
+		t.Fatalf("re-apply with moved prefix failed: %v", err)
+	}
+	oldRegAfter, _ := os.ReadFile(filepath.Join(oldPrefix, "user.reg"))
+	if strings.Contains(string(oldRegAfter), `"dxgi"`) {
+		t.Errorf("old prefix user.reg was not reverted after prefix move:\n%s", string(oldRegAfter))
+	}
+	newRegAfter, _ := os.ReadFile(filepath.Join(newPrefix, "user.reg"))
+	if !strings.Contains(string(newRegAfter), `"dxgi"="native,builtin"`) {
+		t.Errorf("new prefix user.reg was not patched after prefix move:\n%s", string(newRegAfter))
+	}
+
+	// 3. Delete oldGameDir (simulating Steam moving game to another drive) and re-apply to newGameDir.
+	if err := os.RemoveAll(oldGameDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:      "4000",
+		GameName:   "Moved Game",
+		TargetDir:  newGameDir,
+		PrefixPath: newPrefix,
+		Arch:       inspect.ArchX64,
+		Plan:       plan,
+	}); err != nil {
+		t.Fatalf("Apply after deleted old TargetDir failed: %v", err)
+	}
+	if _, err := os.Stat(oldGameDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("deleted old TargetDir %s was recreated during moved-target restore", oldGameDir)
+	}
+	if _, err := os.Stat(filepath.Join(newGameDir, "dxgi.dll")); err != nil {
+		t.Errorf("expected dxgi.dll deployed in newGameDir: %v", err)
+	}
+}

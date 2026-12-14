@@ -240,6 +240,55 @@ func TestAnalyzeNativeLinuxELFAndBatch(t *testing.T) {
 	}
 }
 
+func TestAnalyzeSupportAntiCheatAndNoFalsePositives(t *testing.T) {
+	// 1. Anti-cheat inside Support/ must still be detected, while save_data/ and Wwise .pck
+	//    must not trigger Unity or Godot false positives.
+	root := t.TempDir()
+	writePEFile(t, filepath.Join(root, "HaloReach.exe"), true, []string{"d3d11.dll"}, 4*1024*1024)
+	writePEFile(t, filepath.Join(root, "Helper.exe"), true, []string{"kernel32.dll"}, 2*1024*1024)
+	writeFile(t, filepath.Join(root, "Support", "EasyAntiCheat", "EasyAntiCheat_Setup.exe"), []byte("eac"))
+	writeFile(t, filepath.Join(root, "save_data", "profile.dat"), []byte("save"))
+	writeFile(t, filepath.Join(root, "Audio", "WwiseSoundbank.pck"), []byte("AKPK-wwise-bank"))
+
+	got, err := Analyze(root)
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+	if !got.HasAntiCheat() || !slices.Contains(got.AntiCheat, AntiCheatEAC) {
+		t.Errorf("expected EAC detected under Support/, got %v", got.AntiCheat)
+	}
+	if got.Engine != EngineUnknown {
+		t.Errorf("expected EngineUnknown (no Unity/Godot false positive), got %q", got.Engine)
+	}
+	if got.PrimaryRelExe != "HaloReach.exe" {
+		t.Errorf("PrimaryRelExe = %q, want HaloReach.exe (must not be penalized by 'eac' substring)", got.PrimaryRelExe)
+	}
+
+	// 2. Observer.exe must not be penalized by 'server' substring.
+	obsDir := t.TempDir()
+	writePEFile(t, filepath.Join(obsDir, "Observer.exe"), true, []string{"d3d11.dll"}, 4*1024*1024)
+	writePEFile(t, filepath.Join(obsDir, "OtherBin.exe"), true, []string{"kernel32.dll"}, 2*1024*1024)
+	obs, err := Analyze(obsDir)
+	if err != nil {
+		t.Fatalf("Analyze(Observer) failed: %v", err)
+	}
+	if obs.PrimaryRelExe != "Observer.exe" {
+		t.Errorf("PrimaryRelExe = %q, want Observer.exe (must not be penalized by 'server' substring)", obs.PrimaryRelExe)
+	}
+
+	// 3. Genuine Godot GDPC .pck must still detect EngineGodot.
+	godotDir := t.TempDir()
+	writePEFile(t, filepath.Join(godotDir, "MyGodotGame.exe"), true, []string{"vulkan-1.dll"}, 2*1024*1024)
+	writeFile(t, filepath.Join(godotDir, "MyGodotGame.pck"), []byte("GDPC\x02\x00\x00\x00"))
+	godot, err := Analyze(godotDir)
+	if err != nil {
+		t.Fatalf("Analyze(Godot) failed: %v", err)
+	}
+	if godot.Engine != EngineGodot {
+		t.Errorf("Engine = %q, want Godot", godot.Engine)
+	}
+}
+
 func writeFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

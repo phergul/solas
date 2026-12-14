@@ -128,6 +128,20 @@ func (s *ShaderStore) ListInstalled() ([]InstalledShaderPack, error) {
 // Install downloads and extracts pack into s.Dir, updating installed.json and removing any
 // obsolete files from a prior version of the same pack while preserving unrelated files.
 func (s *ShaderStore) Install(ctx context.Context, pack catalog.ShaderPack) (ShaderInstallResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, lockErr := s.lockStore()
+	if lockErr == nil {
+		defer unlock()
+	}
+	return s.installLocked(ctx, pack)
+}
+
+func (s *ShaderStore) lockStore() (func(), error) {
+	return config.AcquireFileLock(filepath.Join(s.Dir, ".solas-shaders.lock"))
+}
+
+func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack) (ShaderInstallResult, error) {
 	packID := strings.TrimSpace(pack.ID)
 	if packID == "" {
 		return ShaderInstallResult{}, errors.New("shader pack ID must not be empty")
@@ -145,9 +159,6 @@ func (s *ShaderStore) Install(ctx context.Context, pack catalog.ShaderPack) (Sha
 		return ShaderInstallResult{}, err
 	}
 	defer func() { _ = os.Remove(tmpZip) }()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	manifest, err := s.loadManifestLocked()
 	if err != nil {
@@ -234,12 +245,19 @@ func (s *ShaderStore) Install(ctx context.Context, pack catalog.ShaderPack) (Sha
 // InstallWithRequired ensures any Required shader packs (such as Standard effects providing
 // ReShade.fxh) are installed before installing pack.
 func (s *ShaderStore) InstallWithRequired(ctx context.Context, pack catalog.ShaderPack, catalogPacks []catalog.ShaderPack) ([]ShaderInstallResult, error) {
-	installed, err := s.ListInstalled()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, lockErr := s.lockStore()
+	if lockErr == nil {
+		defer unlock()
+	}
+
+	manifest, err := s.loadManifestLocked()
 	if err != nil {
 		return nil, err
 	}
-	installedSet := make(map[string]bool, len(installed))
-	for _, p := range installed {
+	installedSet := make(map[string]bool, len(manifest.Packs))
+	for _, p := range manifest.Packs {
 		installedSet[strings.ToLower(p.ID)] = true
 	}
 
@@ -252,7 +270,7 @@ func (s *ShaderStore) InstallWithRequired(ctx context.Context, pack catalog.Shad
 			if installedSet[strings.ToLower(cp.ID)] {
 				continue
 			}
-			res, err := s.Install(ctx, cp)
+			res, err := s.installLocked(ctx, cp)
 			if err != nil {
 				return results, fmt.Errorf("install required shader pack %s: %w", cp.Name, err)
 			}
@@ -261,7 +279,7 @@ func (s *ShaderStore) InstallWithRequired(ctx context.Context, pack catalog.Shad
 		}
 	}
 
-	res, err := s.Install(ctx, pack)
+	res, err := s.installLocked(ctx, pack)
 	if err != nil {
 		return results, err
 	}
@@ -278,6 +296,10 @@ func (s *ShaderStore) Remove(packID string) (int, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, lockErr := s.lockStore()
+	if lockErr == nil {
+		defer unlock()
+	}
 
 	manifest, err := s.loadManifestLocked()
 	if err != nil {
@@ -388,6 +410,9 @@ func (s *ShaderStore) saveManifestLocked(m ShaderManifest) error {
 }
 
 func (s *ShaderStore) downloadArchiveTemp(ctx context.Context, rawURL string) (string, string, error) {
+	if err := validateDownloadURL(rawURL); err != nil {
+		return "", "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("build shader request %s: %w", rawURL, err)
@@ -402,6 +427,7 @@ func (s *ShaderStore) downloadArchiveTemp(ctx context.Context, rawURL string) (s
 	if hc == nil {
 		hc = defaultFetchHTTPClient
 	}
+	hc = noDowngradeHTTPClient(hc)
 	slog.Info("downloading shader pack", "url", rawURL)
 	resp, err := hc.Do(req)
 	if err != nil {

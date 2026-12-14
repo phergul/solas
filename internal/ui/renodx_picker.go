@@ -122,7 +122,9 @@ func (p *renoDXPickerDialog) Present(
 		p.resettingText = false
 	}
 	p.applyFilter()
-	p.dialog.Present(&p.parentWindow.Widget)
+	if !isDialogPresented(&p.dialog.Widget) {
+		p.dialog.Present(&p.parentWindow.Widget)
+	}
 	if p.searchEntry != nil {
 		p.searchEntry.GrabFocus()
 	}

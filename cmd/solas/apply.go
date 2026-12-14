@@ -65,6 +65,7 @@ func runApply(args []string) int {
 		return 1
 	}
 
+	savedCfg := cfg
 	var renodxMatch *catalog.RenoDXMatch
 	if cfg.Mods.RenoDX {
 		catIdx := loadRenoDXCatalog(context.Background())
@@ -105,6 +106,15 @@ func runApply(args []string) int {
 			fmt.Fprintf(os.Stderr, "solas apply: %v\n", err)
 		}
 		return 1
+	}
+
+	// Persist detected non-default proxy DLL (e.g. d3d9.dll / opengl32.dll) so `solas run`
+	// emits matching WINEDLLOVERRIDES without re-scanning the game directory at launch time.
+	if persistedProxy := planner.ResolvePersistedProxy(savedCfg, savedCfg.Mods.ProxyDLL, analysis); persistedProxy != savedCfg.Mods.ProxyDLL {
+		savedCfg.Mods.ProxyDLL = persistedProxy
+		if saveErr := store.Save(savedCfg); saveErr != nil {
+			slog.Warn("failed to persist detected proxy DLL", "app_id", appID, "proxy_dll", persistedProxy, "err", saveErr)
+		}
 	}
 
 	if *asJSON {

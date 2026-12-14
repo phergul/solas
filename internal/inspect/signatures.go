@@ -1,14 +1,43 @@
 package inspect
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 )
+
+func scanDirForAntiCheat(root string, maxRelDepth int, out map[AntiCheat]bool) {
+	if maxRelDepth <= 0 {
+		return
+	}
+	rootClean := filepath.Clean(root)
+	_ = filepath.WalkDir(rootClean, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == rootClean {
+			return nil
+		}
+		rel, relErr := filepath.Rel(rootClean, path)
+		if relErr != nil {
+			return nil
+		}
+		lowerName := strings.ToLower(d.Name())
+		if d.IsDir() {
+			detectAntiCheatDir(lowerName, out)
+			if strings.Count(filepath.ToSlash(rel), "/")+1 >= maxRelDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		detectAntiCheatFile(lowerName, out)
+		return nil
+	})
+}
 
 func detectAntiCheatDir(lowerName string, out map[AntiCheat]bool) {
 	if strings.Contains(lowerName, "easyanticheat") {
 		out[AntiCheatEAC] = true
 	}
-	if lowerName == "battleye" || strings.Contains(lowerName, "battleye") {
+	if strings.Contains(lowerName, "battleye") {
 		out[AntiCheatBattlEye] = true
 	}
 }
@@ -87,23 +116,24 @@ func detectEngineDir(lowerRel, lowerName string, s *scanSignals) {
 	if lowerName == "engine" || strings.HasPrefix(lowerRel, "engine/binaries") {
 		s.hasUEEngineDir = true
 	}
-	if strings.HasSuffix(lowerName, "_data") {
+	if (lowerName == "managed" || lowerName == "il2cpp_data") && strings.Contains(lowerRel, "_data/") {
 		s.hasUnityData = true
 	}
 }
 
 func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
+	lowerRel := strings.ToLower(slashRel)
 	switch {
 	case strings.HasSuffix(lowerName, "-win64-shipping.exe") || strings.HasSuffix(lowerName, "-wingdk-shipping.exe"):
 		s.hasUEWin64Shipping = true
 	case lowerName == "ue4prereqsetup_x64.exe" || lowerName == "ueprereqsetup_x64.exe":
 		s.hasUEPrereq = true
 	case strings.HasSuffix(lowerName, ".utoc") || strings.HasSuffix(lowerName, ".ucas"):
-		if strings.Contains(strings.ToLower(slashRel), "content/paks/") {
+		if strings.Contains(lowerRel, "content/paks/") {
 			s.hasUEPak = true
 		}
 	case strings.HasSuffix(lowerName, ".pak"):
-		if strings.Contains(strings.ToLower(slashRel), "content/paks/") {
+		if strings.Contains(lowerRel, "content/paks/") {
 			s.hasUEPak = true
 		}
 		if strings.HasPrefix(lowerName, "re_chunk_") {
@@ -114,11 +144,16 @@ func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
 		if lowerName == "unityplayer.dll" && s.unityPlayerPath == "" {
 			s.unityPlayerPath = fullPath
 		}
+	case (lowerName == "globalgamemanagers" || lowerName == "data.unity3d" || lowerName == "unity default resources") &&
+		strings.Contains(lowerRel, "_data/"):
+		s.hasUnityData = true
 	case strings.HasSuffix(lowerName, ".pck"):
-		s.hasGodotPck = true
+		if isGodotPCKFile(fullPath) {
+			s.hasGodotPck = true
+		}
 	case lowerName == "redprelauncher.exe" || lowerName == "redlauncher.exe":
 		s.hasREDMarker = true
-	case strings.HasSuffix(lowerName, ".esm") && strings.HasPrefix(strings.ToLower(slashRel), "data/"):
+	case strings.HasSuffix(lowerName, ".esm") && strings.HasPrefix(lowerRel, "data/"):
 		s.hasCreationESM = true
 	case lowerName == "engine2.dll" || lowerName == "libengine2.so":
 		s.hasSource2DLL = true
@@ -127,6 +162,21 @@ func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
 	case lowerName == "superbundlelayout.toc":
 		s.hasFrostbiteTOC = true
 	}
+}
+
+// isGodotPCKFile checks the 4-byte Godot PCK magic header ("GDPC") so Wwise audio .pck
+// soundbanks are not misclassified as Godot Engine games.
+func isGodotPCKFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := f.Read(magic[:]); err != nil {
+		return false
+	}
+	return magic[0] == 'G' && magic[1] == 'D' && magic[2] == 'P' && magic[3] == 'C'
 }
 
 func resolveEngine(s scanSignals) Engine {
