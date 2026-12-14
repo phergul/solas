@@ -141,27 +141,14 @@ func (c *detailControls) updateReShadeShadersRow() {
 	if c.rowModReShadeShaders == nil {
 		return
 	}
-	active := c.isRenoDXActive() || c.selectedReShadeMode() != config.ReShadeOff
-	c.rowModReShadeShaders.SetVisible(active)
-	if !active {
-		return
-	}
 	n := len(c.installedShaders)
 	switch n {
 	case 0:
-		c.rowModReShadeShaders.SetSubtitle("No shader packs installed (open Preferences to install)")
+		c.rowModReShadeShaders.SetSubtitle("No shader packs installed")
 	case 1:
-		c.rowModReShadeShaders.SetSubtitle(fmt.Sprintf("1 pack installed (%s)", c.installedShaders[0].Name))
+		c.rowModReShadeShaders.SetSubtitle("1 pack installed")
 	default:
-		names := make([]string, 0, min(n, 3))
-		for i := range min(n, 3) {
-			names = append(names, c.installedShaders[i].Name)
-		}
-		summary := strings.Join(names, ", ")
-		if n > 3 {
-			summary += fmt.Sprintf(", +%d more", n-3)
-		}
-		c.rowModReShadeShaders.SetSubtitle(fmt.Sprintf("%d packs installed (%s)", n, summary))
+		c.rowModReShadeShaders.SetSubtitle(fmt.Sprintf("%d packs installed", n))
 	}
 }
 

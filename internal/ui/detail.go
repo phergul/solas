@@ -274,6 +274,9 @@ func (d *Detail) ShowEmpty(title, description string) {
 	if d.headerActions != nil {
 		d.headerActions.SetVisible(false)
 	}
+	if d.preview != nil {
+		d.preview.renderWarnings(nil)
+	}
 	if d.emptyPage != nil {
 		if title != "" {
 			d.emptyPage.SetTitle(title)

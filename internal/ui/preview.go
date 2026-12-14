@@ -16,6 +16,7 @@ import (
 // detailPreview owns the live launch preview rows, warning banners, and Game Info dialog.
 type detailPreview struct {
 	infoDialog  *adw.PreferencesDialog
+	warningsBar *gtk.Box
 	warningsBox *gtk.Box
 
 	rowHookStatus      *adw.ActionRow
@@ -59,6 +60,9 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detail
 
 	if obj := builder.GetObject("info_dialog"); obj != nil {
 		p.infoDialog = adw.PreferencesDialogNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("plan_warnings_bar"); obj != nil {
+		p.warningsBar = gtk.BoxNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("plan_warnings_box"); obj != nil {
 		p.warningsBox = gtk.BoxNewFromInternalPtr(obj.GoPointer())
@@ -157,7 +161,11 @@ func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
 	clearBoxChildren(p.warningsBox)
 
 	if len(warnings) == 0 {
-		p.warningsBox.SetVisible(false)
+		if p.warningsBar != nil {
+			p.warningsBar.SetVisible(false)
+		} else {
+			p.warningsBox.SetVisible(false)
+		}
 		return
 	}
 
@@ -191,6 +199,9 @@ func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
 		card.Append(&lbl.Widget)
 
 		p.warningsBox.Append(&card.Widget)
+	}
+	if p.warningsBar != nil {
+		p.warningsBar.SetVisible(true)
 	}
 	p.warningsBox.SetVisible(true)
 }

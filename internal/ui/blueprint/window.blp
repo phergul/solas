@@ -292,12 +292,6 @@ Adw.ApplicationWindow main_window {
                         }
                       }
 
-                      Box plan_warnings_box {
-                        orientation: vertical;
-                        spacing: 8;
-                        visible: false;
-                      }
-
                       Adw.PreferencesGroup {
                         title: "Steam Launch";
 
@@ -509,7 +503,6 @@ Adw.ApplicationWindow main_window {
                                 title: "Shader Packs";
                                 subtitle: "No shader packs installed";
                                 activatable: true;
-                                visible: false;
                                 use-markup: false;
 
                                 [suffix]
@@ -640,6 +633,28 @@ Adw.ApplicationWindow main_window {
               };
             }
           };
+
+          [bottom]
+          Box plan_warnings_bar {
+            orientation: vertical;
+            visible: false;
+
+            Separator {}
+
+            Adw.Clamp {
+              maximum-size: 1440;
+              tightening-threshold: 1100;
+              margin-start: 24;
+              margin-end: 24;
+              margin-top: 10;
+              margin-bottom: 12;
+
+              child: Box plan_warnings_box {
+                orientation: vertical;
+                spacing: 8;
+              };
+            }
+          }
         };
       };
     };
