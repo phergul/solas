@@ -91,3 +91,8 @@
   background-color: color-mix(in srgb, var(--success-color) 16%, transparent);
   color: var(--success-color);
 }
+
+row.combo popover.menu,
+menubutton popover.menu {
+  padding: 6px 0;
+}
