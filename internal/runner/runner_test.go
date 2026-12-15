@@ -62,8 +62,8 @@ func TestMergeEnvAppendsWineDLLOverrides(t *testing.T) {
 		"DXVK_HDR=0",
 	}
 	planEnv := map[string]string{
-		"WINEDLLOVERRIDES": "dxgi=n,b;d3dcompiler_47=n;nvapi64=n",
-		"DXVK_HDR":         "1",
+		"WINEDLLOVERRIDES":  "dxgi=n,b;d3dcompiler_47=n;nvapi64=n",
+		"DXVK_HDR":          "1",
 		"PROTON_USE_NTSYNC": "1",
 	}
 
@@ -291,6 +291,42 @@ func TestPrepareCorruptConfigPassesThroughAndMergeEnvDedupsKeys(t *testing.T) {
 	gotPath, err := lookPathInEnv("my-test-wrapper", []string{"PATH=" + binDir})
 	if err != nil || gotPath != fakeBin {
 		t.Fatalf("lookPathInEnv = (%q, %v), want %q", gotPath, err, fakeBin)
+	}
+}
+
+func TestParseRunArgsErrorsAndExtraEnvOverrides(t *testing.T) {
+	badCases := [][]string{
+		{"--app-id"},
+		{"--app-id="},
+		{"--app-id", ""},
+		{"--unknown-flag", "--", "/usr/bin/true"},
+		{"--"},
+	}
+	for _, args := range badCases {
+		if _, _, err := ParseRunArgs(args); !errors.Is(err, ErrUsage) {
+			t.Errorf("ParseRunArgs(%q) err = %v, want ErrUsage", args, err)
+		}
+	}
+
+	cmd, appID, err := ParseRunArgs([]string{"--app-id=1091500", "--", "/usr/bin/env", "--flag"})
+	if err != nil || appID != "1091500" || !reflect.DeepEqual(cmd, []string{"/usr/bin/env", "--flag"}) {
+		t.Fatalf("ParseRunArgs(--app-id=1091500) = (%q, %q, %v)", cmd, appID, err)
+	}
+
+	// ExtraEnv overrides baseEnv values while preserving unrelated keys.
+	store := config.NewStore(t.TempDir())
+	cfg := config.DefaultGameConfig("1091500")
+	cfg.ExtraEnv = map[string]string{"FOO": "override", "NEW_KEY": "val"}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+	_, env, err := Prepare([]string{"--app-id=1091500", "--", "/usr/bin/true"}, []string{"FOO=orig", "KEEP=1"}, store)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	m := envToMap(env)
+	if m["FOO"] != "override" || m["NEW_KEY"] != "val" || m["KEEP"] != "1" {
+		t.Errorf("unexpected merged env: %+v", m)
 	}
 }
 

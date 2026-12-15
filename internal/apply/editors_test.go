@@ -264,3 +264,26 @@ func TestPatchINIContentPreservesInlineComments(t *testing.T) {
 		t.Fatalf("expected idempotent re-patch with inline comment (changed=%v, got=%q)", changed2, patched2)
 	}
 }
+
+func TestPatchUserRegStarPrefixAndCRLF(t *testing.T) {
+	original := "WINE REGISTRY Version 2\r\n\r\n[Software\\\\Wine\\\\DllOverrides] 1700000000\r\n\"*dxgi\"=\"builtin\"\r\n"
+	overrides := []planner.DLLOverride{{DLL: "dxgi", Mode: "n,b"}}
+	patched, backups, changed := PatchUserRegContent(original, overrides, time.Unix(1700000100, 0))
+	if !changed {
+		t.Fatalf("expected changed=true for *dxgi override update")
+	}
+	if !strings.Contains(patched, "\r\n") {
+		t.Errorf("expected CRLF line endings preserved, got %q", patched)
+	}
+	if !strings.Contains(patched, "\"*dxgi\"=\"native,builtin\"\r\n") {
+		t.Errorf("expected *dxgi updated to native,builtin, got:\n%s", patched)
+	}
+	if len(backups) != 1 || !backups[0].Existed || backups[0].PreviousValue != "builtin" {
+		t.Fatalf("unexpected backups: %+v", backups)
+	}
+
+	reverted, revChanged := RevertUserRegContent(patched, backups)
+	if !revChanged || reverted != original {
+		t.Fatalf("RevertUserRegContent mismatch (changed=%v):\ngot:\n%q\nwant:\n%q", revChanged, reverted, original)
+	}
+}

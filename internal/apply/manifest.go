@@ -74,7 +74,7 @@ func DefaultBackupsDir() (string, error) {
 
 // BackupDir returns the validated backup directory path for appID under baseDir.
 func BackupDir(baseDir, appID string) (string, error) {
-	id, err := validateAppID(appID)
+	id, err := config.ValidateAppID(appID)
 	if err != nil {
 		return "", err
 	}
@@ -117,12 +117,12 @@ func validateManifest(m *Manifest, expectedAppID string) error {
 	if m.Version < 1 || m.Version > ManifestVersion {
 		return fmt.Errorf("unsupported version %d", m.Version)
 	}
-	expectedID, err := validateAppID(expectedAppID)
+	expectedID, err := config.ValidateAppID(expectedAppID)
 	if err != nil {
 		return err
 	}
 	if m.AppID != "" {
-		manifestID, err := validateAppID(m.AppID)
+		manifestID, err := config.ValidateAppID(m.AppID)
 		if err != nil {
 			return err
 		}
@@ -174,21 +174,6 @@ func SaveManifest(baseDir string, m Manifest) error {
 	}
 	data = append(data, '\n')
 	return config.WriteFileAtomic(path, data, 0o644)
-}
-
-func validateAppID(appID string) (string, error) {
-	id := strings.TrimSpace(appID)
-	if id == "" {
-		return "", errors.New("app ID must not be empty")
-	}
-	for i := range len(id) {
-		c := id[i]
-		isAlphaNum := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		if !isAlphaNum && c != '-' && c != '_' {
-			return "", fmt.Errorf("invalid app ID %q", appID)
-		}
-	}
-	return id, nil
 }
 
 func validateRelFilename(name string) (string, error) {

@@ -81,15 +81,12 @@ func runPreview(args []string) int {
 		return 1
 	}
 
+	var plan planner.Plan
 	if foundGame != nil {
-		catIdx := loadRenoDXCatalog(ctx)
-		renodxMatch = catIdx.MatchGame(foundGame.AppID, foundGame.Name, foundGame.InstallDir, analysis)
-		if renodxMatch != nil {
-			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
-		}
+		cfg, plan, renodxMatch = prepareGamePlan(ctx, cfg, *foundGame, analysis, nil, true)
+	} else {
+		plan = planner.Build(cfg, analysis)
 	}
-
-	plan := planner.Build(cfg, analysis)
 
 	if *asJSON {
 		out := previewOutput{

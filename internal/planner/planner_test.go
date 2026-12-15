@@ -321,7 +321,7 @@ func TestBuildWarnings(t *testing.T) {
 	safeCfg := config.DefaultGameConfig("100")
 	safeCfg.HDRMode = config.HDRWayland
 	safePlan := Build(safeCfg, eacAnalysis)
-	if safePlan.HasWarningCode("anti_cheat_dll_injection") {
+	if safePlan.HasWarningCode(WarnAntiCheatDLLInjection) {
 		t.Errorf("unexpected anti-cheat DLL injection warning when no mods are enabled")
 	}
 
@@ -329,7 +329,7 @@ func TestBuildWarnings(t *testing.T) {
 	modCfg := config.DefaultGameConfig("100")
 	modCfg.Mods.ReShade = config.ReShadeStandard
 	modPlan := Build(modCfg, eacAnalysis)
-	if !modPlan.HasWarningCode("anti_cheat_dll_injection") {
+	if !modPlan.HasWarningCode(WarnAntiCheatDLLInjection) {
 		t.Fatalf("expected anti_cheat_dll_injection warning, got %+v", modPlan.Warnings)
 	}
 	if modPlan.Warnings[0].Severity != SeverityDanger {
@@ -489,5 +489,57 @@ func TestPlannerCollisionsStickyProxyAndOverrideDedup(t *testing.T) {
 	}
 	if planSpoof.ApplySignatureWithVersions("6.4.1", "v0.7.6") == planSpoof.ApplySignatureWithVersions("6.5.0", "v0.7.6") {
 		t.Errorf("ApplySignatureWithVersions should change when pinned ReShade version changes")
+	}
+}
+
+func TestPlannerPendingChangesSummaryAndWarnings(t *testing.T) {
+	dx11x64 := inspect.Analysis{Arch: inspect.ArchX64, GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX11}}
+
+	// WarnRenoDXNoMatch when RenoDX enabled without matched addon, and WarnFSR4NonDX12 on DX11.
+	cfg := config.DefaultGameConfig("1091500")
+	cfg.FSR4Upgrade = true
+	cfg.Mods.RenoDX = true
+	cfg.ExtraArgs = []string{"-windowed"}
+	plan := Build(cfg, dx11x64)
+
+	if !plan.HasWarningCode(WarnRenoDXNoMatch) {
+		t.Errorf("expected WarnRenoDXNoMatch, got %+v", plan.Warnings)
+	}
+	if !plan.HasWarningCode(WarnFSR4NonDX12) {
+		t.Errorf("expected WarnFSR4NonDX12 on DX11 game, got %+v", plan.Warnings)
+	}
+	if sum := plan.Summary(); sum == "" || sum == "Default" {
+		t.Errorf("expected non-default Summary(), got %q", sum)
+	}
+
+	// EffectiveCommand appends ExtraArgs after wrapped command.
+	eff := plan.EffectiveCommand([]string{"/path/to/game.exe", "--skip-intro"})
+	wantEff := []string{"/path/to/game.exe", "--skip-intro", "-windowed"}
+	if len(eff) != len(wantEff) {
+		t.Fatalf("EffectiveCommand = %q, want %q", eff, wantEff)
+	}
+	for i := range wantEff {
+		if eff[i] != wantEff[i] {
+			t.Errorf("EffectiveCommand[%d] = %q, want %q", i, eff[i], wantEff[i])
+		}
+	}
+
+	// HasPendingChanges transitions.
+	sig := plan.ApplySignature()
+	if !plan.HasPendingChanges(false, "", "") {
+		t.Errorf("expected pending changes when not yet applied")
+	}
+	if plan.HasPendingChanges(true, sig, plan.DLLChainSummary()) {
+		t.Errorf("expected no pending changes when applied signature matches")
+	}
+	if !plan.HasPendingChanges(true, "stale-sig", plan.DLLChainSummary()) {
+		t.Errorf("expected pending changes when applied signature differs")
+	}
+	emptyPlan := Build(config.DefaultGameConfig("1091500"), dx11x64)
+	if emptyPlan.HasPendingChanges(false, "", "") {
+		t.Errorf("empty plan with nothing applied should not have pending changes")
+	}
+	if !emptyPlan.HasPendingChanges(true, sig, plan.DLLChainSummary()) {
+		t.Errorf("empty plan with previously applied mods should report pending removal")
 	}
 }

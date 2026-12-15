@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
-	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 )
 
@@ -54,13 +53,8 @@ func newErrorDialog(
 
 		switch response {
 		case "copy":
-			if display := gdk.DisplayGetDefault(); display != nil {
-				if clip := display.GetClipboard(); clip != nil {
-					clip.SetText(details)
-					if e.notifyToast != nil {
-						e.notifyToast("Error details copied to clipboard")
-					}
-				}
+			if copyToClipboard(details) && e.notifyToast != nil {
+				e.notifyToast("Error details copied to clipboard")
 			}
 		case "open-log":
 			if canOpenLog {

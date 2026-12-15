@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,105 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/planner"
 )
+
+type fileStager struct {
+	targetDir          string
+	backupFilesDir     string
+	prevByRel          map[string]ManifestFile
+	activeSet          map[string]bool
+	createdBackupFiles []string
+}
+
+func newFileStager(targetDir, backupFilesDir string, prevByRel map[string]ManifestFile, capacity int) *fileStager {
+	return &fileStager{
+		targetDir:      targetDir,
+		backupFilesDir: backupFilesDir,
+		prevByRel:      prevByRel,
+		activeSet:      make(map[string]bool, capacity),
+	}
+}
+
+func (s *fileStager) trackBackup(path string) {
+	if path != "" {
+		s.createdBackupFiles = append(s.createdBackupFiles, path)
+	}
+}
+
+func (s *fileStager) cleanup(backupDir string, prevManifest *Manifest) {
+	for _, p := range s.createdBackupFiles {
+		_ = os.Remove(p)
+	}
+	if prevManifest == nil {
+		_ = os.RemoveAll(backupDir)
+	}
+}
+
+func (s *fileStager) stageFile(relPath, provider, role string, isINI bool) (ManifestFile, error) {
+	s.activeSet[relPath] = true
+
+	if prev, ok := s.prevByRel[relPath]; ok {
+		prev.RelPath = relPath
+		prev.Provider = provider
+		prev.Role = role
+		return prev, nil
+	}
+
+	dstPath := filepath.Join(s.targetDir, relPath)
+	lfi, lstatErr := os.Lstat(dstPath)
+	if lstatErr != nil {
+		if errors.Is(lstatErr, os.ErrNotExist) {
+			return ManifestFile{
+				RelPath:  relPath,
+				Action:   ActionCreated,
+				Provider: provider,
+				Role:     role,
+			}, nil
+		}
+		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", dstPath, lstatErr)
+	}
+	fi := lfi
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		targetFI, statErr := os.Stat(dstPath)
+		if statErr != nil {
+			return ManifestFile{}, fmt.Errorf("target path %s is a broken symlink: %w", dstPath, statErr)
+		}
+		fi = targetFI
+	}
+	if fi.IsDir() {
+		return ManifestFile{}, fmt.Errorf("target path %s is a directory", dstPath)
+	}
+
+	backupName := relPath
+	backupDst := filepath.Join(s.backupFilesDir, backupName)
+	origSHA, copyErr := copyFileAtomic(dstPath, backupDst, fi.Mode().Perm())
+	if copyErr != nil {
+		return ManifestFile{}, fmt.Errorf("backup original %s: %w", relPath, copyErr)
+	}
+	s.createdBackupFiles = append(s.createdBackupFiles, backupDst)
+	action := ActionReplaced
+	if isINI {
+		action = ActionPatched
+	}
+	return ManifestFile{
+		RelPath:        relPath,
+		Action:         action,
+		Provider:       provider,
+		Role:           role,
+		BackupFile:     backupName,
+		OriginalSHA256: origSHA,
+		OriginalMode:   fi.Mode().Perm(),
+	}, nil
+}
+
+func (m *Manager) rollbackIfFresh(appID string, prevManifest *Manifest, applyErr error) (ApplyResult, error) {
+	if prevManifest == nil {
+		slog.Warn("rolling back fresh mod apply after error", "app_id", appID, "err", applyErr)
+		if _, rbErr := m.restoreLocked(appID); rbErr != nil {
+			slog.Error("rollback after apply failure failed", "app_id", appID, "err", rbErr)
+		}
+	}
+	return ApplyResult{}, applyErr
+}
 
 type stagedDLL struct {
 	file     planner.PlannedFile

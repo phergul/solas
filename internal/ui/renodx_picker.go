@@ -13,7 +13,6 @@ type renoDXPickerItem struct {
 	value    string // "" means Automatic
 	title    string
 	subtitle string
-	generic  bool
 	search   string
 }
 
@@ -238,7 +237,6 @@ func buildRenoDXPickerItems(
 			value:    opt.AddonName,
 			title:    title,
 			subtitle: sub,
-			generic:  opt.Generic,
 			search:   strings.ToLower(title + " " + opt.AddonName),
 		})
 	}

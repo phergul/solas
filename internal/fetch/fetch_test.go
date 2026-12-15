@@ -742,3 +742,27 @@ func TestCachePoisoningEvictionAndValidation(t *testing.T) {
 		t.Fatalf("expected insecure non-loopback HTTP download URL to be rejected")
 	}
 }
+
+func TestInspectCacheIncludesExtractedBytes(t *testing.T) {
+	cacheDir := t.TempDir()
+	client := NewClient(cacheDir)
+
+	if err := os.WriteFile(filepath.Join(cacheDir, "ReShade_Setup_6.5.1.exe"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extDir := filepath.Join(cacheDir, "extracted", "abc123-optiscaler-x64")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "OptiScaler.dll"), make([]byte, 250), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := client.InspectCache()
+	if err != nil {
+		t.Fatalf("InspectCache failed: %v", err)
+	}
+	if summary.TotalBytes != 350 {
+		t.Fatalf("TotalBytes = %d, want 350 (100 top-level + 250 extracted)", summary.TotalBytes)
+	}
+}

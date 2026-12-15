@@ -5,13 +5,11 @@ import (
 	"fmt"
 
 	"codeberg.org/puregotk/puregotk/v4/gdk"
-	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/inspect"
 )
 
 type heroArtResult struct {
-	gen      uint64
 	appID    string
 	heroPath string
 	heroImg  decodedRGBA
@@ -72,14 +70,11 @@ func (d *Detail) renderHero(entry GameEntry) {
 		}
 	}
 
-	d.artMu.Lock()
+	d.artCancelMu.Lock()
 	if d.artCancel != nil {
 		d.artCancel()
 		d.artCancel = nil
 	}
-	d.artGen++
-	gen := d.artGen
-	d.pendingArt = nil
 	var reqCtx context.Context
 	if needHeroAsync || needLogoAsync {
 		parentCtx := d.appCtx
@@ -88,13 +83,13 @@ func (d *Detail) renderHero(entry GameEntry) {
 		}
 		reqCtx, d.artCancel = context.WithCancel(parentCtx)
 	}
-	d.artMu.Unlock()
+	d.artCancelMu.Unlock()
 
+	gen := d.artSlot.nextGen()
 	if needHeroAsync || needLogoAsync {
 		appID := game.AppID
 		go func() {
 			var res heroArtResult
-			res.gen = gen
 			res.appID = appID
 			if needHeroAsync && reqCtx.Err() == nil {
 				res.heroPath = heroPath
@@ -107,14 +102,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 			if reqCtx.Err() != nil {
 				return
 			}
-			d.artMu.Lock()
-			if gen != d.artGen {
-				d.artMu.Unlock()
-				return
-			}
-			d.pendingArt = &res
-			d.artMu.Unlock()
-			glib.IdleAdd(&d.onHeroArtReady, 0)
+			d.artSlot.deliver(gen, res)
 		}()
 	}
 
@@ -122,14 +110,13 @@ func (d *Detail) renderHero(entry GameEntry) {
 }
 
 func (d *Detail) cancelHeroArt() {
-	d.artMu.Lock()
+	d.artCancelMu.Lock()
 	if d.artCancel != nil {
 		d.artCancel()
 		d.artCancel = nil
 	}
-	d.artGen++
-	d.pendingArt = nil
-	d.artMu.Unlock()
+	d.artCancelMu.Unlock()
+	d.artSlot.invalidate()
 }
 
 func (d *Detail) applyCachedLogo(logoPath string, cached cachedLogo) {
@@ -150,14 +137,8 @@ func (d *Detail) applyCachedLogo(logoPath string, cached cachedLogo) {
 	}
 }
 
-func (d *Detail) applyPendingHeroArt() {
-	d.artMu.Lock()
-	res := d.pendingArt
-	d.pendingArt = nil
-	curGen := d.artGen
-	d.artMu.Unlock()
-
-	if res == nil || res.gen != curGen || !d.hasCurrent || d.current.Game.AppID != res.appID {
+func (d *Detail) applyPendingHeroArt(res heroArtResult) {
+	if !d.hasCurrent || d.current.Game.AppID != res.appID {
 		return
 	}
 
@@ -166,7 +147,7 @@ func (d *Detail) applyPendingHeroArt() {
 			d.heroes.put(res.heroPath, cachedTexture{texture: tex})
 			d.heroPicture.SetPaintable(tex)
 		} else {
-			d.heroes.put(res.heroPath, cachedTexture{failed: true})
+			d.heroes.put(res.heroPath, cachedTexture{})
 			d.heroPicture.SetFilename(res.heroPath)
 		}
 	}
@@ -181,7 +162,7 @@ func (d *Detail) applyPendingHeroArt() {
 			d.logos.put(res.logoPath, entry)
 			d.applyCachedLogo(res.logoPath, entry)
 		} else {
-			entry := cachedLogo{failed: true}
+			entry := cachedLogo{}
 			d.logos.put(res.logoPath, entry)
 			d.applyCachedLogo(res.logoPath, entry)
 		}

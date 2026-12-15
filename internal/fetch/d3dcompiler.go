@@ -127,7 +127,7 @@ func extractD3DCompiler47FromZipReader(zr *zip.ReadCloser, archivePath string, a
 		sha, err := extractReaderAtomic(rc, f.Name, destPath, maxExtractedDLLCap, &arch)
 		_ = rc.Close()
 		if err != nil {
-			if errors.Is(err, ErrArchMismatch) || strings.Contains(err.Error(), "invalid PE binary") {
+			if errors.Is(err, ErrArchMismatch) || errors.Is(err, ErrInvalidPE) {
 				foundWrongArch = true
 				continue
 			}

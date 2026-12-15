@@ -17,7 +17,6 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
-	"github.com/phergul/solas/internal/steam"
 )
 
 // AppID is the reverse-DNS application identifier for Solas.
@@ -38,64 +37,6 @@ var renodxPickerUI string
 //go:embed style.css
 var styleCSS string
 
-// GameEntry pairs read-only Steam discovery metadata with binary inspection and catalog matches.
-type GameEntry struct {
-	Game     steam.Game
-	Analysis inspect.Analysis
-	RenoDX   *catalog.RenoDXMatch
-}
-
-// ScanFunc loads read-only Steam games and binary analyses for the UI to present.
-type ScanFunc func(ctx context.Context) ([]GameEntry, error)
-
-// ModStatus summarizes the persisted deployment state for a game.
-type ModStatus struct {
-	Applied   bool
-	Summary   string
-	Signature string
-	Files     []string
-}
-
-// ApplyOutcome reports the result of an ApplyMods or RestoreMods action.
-type ApplyOutcome struct {
-	Status            ModStatus
-	Message           string
-	RefreshedAnalysis *inspect.Analysis
-}
-
-// Actions injects domain operations so internal/ui remains presentation-only.
-type Actions struct {
-	Scan           ScanFunc
-	LoadConfig     func(appID string) (config.GameConfig, bool, error)
-	SaveConfig     func(cfg config.GameConfig) error
-	ResetConfig    func(appID string) error
-	PlayGame       func(appID string) error
-	HookCommand    func() string
-	AutoHook       func(entry GameEntry) (steam.HookResult, error)
-	ModStatus      func(appID string) (ModStatus, error)
-	ApplyMods      func(ctx context.Context, entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ApplyOutcome, error)
-	RestoreMods    func(ctx context.Context, entry GameEntry) (ApplyOutcome, error)
-	LoadPreferences func() (config.Preferences, error)
-	SavePreferences func(config.Preferences) error
-	LoadCatalog          func() (catalog.Index, error)
-	RefreshCatalog       func(ctx context.Context) (catalog.Index, error)
-	InspectCache         func() (fetch.CacheSummary, error)
-	ClearCache           func() (int, error)
-	ShadersDir           func() string
-	ListInstalledShaders func() ([]fetch.InstalledShaderPack, error)
-	InstallShaderPack    func(ctx context.Context, pack catalog.ShaderPack, allPacks []catalog.ShaderPack) ([]fetch.ShaderInstallResult, error)
-	RemoveShaderPack     func(packID string) (int, error)
-	UpdateShaderPacks    func(ctx context.Context, allPacks []catalog.ShaderPack) (fetch.ShaderUpdateSummary, error)
-	OpenPath             func(path string) error
-	LogPath              string
-}
-
-type scanResultMsg struct {
-	entries []GameEntry
-	catalog catalog.Index
-	err     error
-}
-
 // App owns the GTK4 / Libadwaita application shell and retains signal handler closures.
 type App struct {
 	adwApp           *adw.Application
@@ -105,10 +46,10 @@ type App struct {
 	sidebarHeaderBar *adw.HeaderBar
 	detailHeaderBar  *adw.HeaderBar
 	cssProvider      *gtk.CssProvider
-	version      string
-	hostInfo     host.Info
-	actions      Actions
-	smokeExit    bool
+	version          string
+	hostInfo         host.Info
+	actions          Actions
+	smokeExit        bool
 
 	sidebar     *Sidebar
 	detail      *Detail
@@ -437,14 +378,11 @@ func (a *App) handleCatalogUpdated(idx catalog.Index) {
 		return
 	}
 	a.catalogIdx = idx
-	if a.detail != nil {
-		a.detail.SetCatalog(idx)
-	}
 	if a.sidebar != nil {
 		a.sidebar.UpdateRenoDXMatches(idx)
 	}
 	if a.detail != nil {
-		a.detail.RefreshCatalogMatch(idx)
+		a.detail.ApplyCatalogUpdate(idx)
 	}
 }
 
@@ -481,77 +419,6 @@ func (a *App) handleSidebarEmpty(hasGames bool) {
 		return
 	}
 	a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
-}
-
-func (a *App) startScan() {
-	if a.actions.Scan == nil {
-		if a.sidebar != nil {
-			a.sidebar.SetEntries(nil, nil)
-		}
-		if a.detail != nil {
-			a.detail.ShowEmpty("No Scanner Configured", "Unable to scan Steam libraries.")
-		}
-		return
-	}
-
-	gen := a.scanSlot.nextGen()
-	baseCtx := a.appCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	ctx, cancel := context.WithCancel(baseCtx)
-	a.scanCancelMu.Lock()
-	if a.scanCancel != nil {
-		a.scanCancel()
-	}
-	a.scanCancel = cancel
-	a.scanCancelMu.Unlock()
-
-	if a.sidebar != nil {
-		a.sidebar.SetLoading(true)
-	}
-
-	go func() {
-		entries, err := a.actions.Scan(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		var loadedCatalog catalog.Index
-		if a.actions.LoadCatalog != nil {
-			if idx, cErr := a.actions.LoadCatalog(); cErr == nil && idx.HasRenoDXData() {
-				loadedCatalog = idx
-			}
-		}
-		if ctx.Err() != nil {
-			return
-		}
-
-		a.scanSlot.deliver(gen, scanResultMsg{
-			entries: entries,
-			catalog: loadedCatalog,
-			err:     err,
-		})
-	}()
-}
-
-func (a *App) applyPendingScan(msg scanResultMsg) {
-	if msg.catalog.HasRenoDXData() {
-		a.catalogIdx = msg.catalog
-		if a.detail != nil {
-			a.detail.SetCatalog(msg.catalog)
-		}
-	}
-
-	if a.sidebar != nil {
-		a.sidebar.SetEntries(msg.entries, msg.err)
-	}
-	if a.detail != nil {
-		if msg.err != nil {
-			a.detail.ShowEmpty("Scan Failed", msg.err.Error())
-		} else if len(msg.entries) == 0 {
-			a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
-		}
-	}
 }
 
 func (a *App) loadCSS() {

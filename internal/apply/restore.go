@@ -33,7 +33,7 @@ func (m *Manager) Status(appID string) (State, error) {
 // Restore reverses all file deployments and Wine user.reg overrides recorded in appID's
 // backup manifest, then removes the backup directory.
 func (m *Manager) Restore(appID string) (RestoreResult, error) {
-	id, err := validateAppID(appID)
+	id, err := config.ValidateAppID(appID)
 	if err != nil {
 		return RestoreResult{}, err
 	}

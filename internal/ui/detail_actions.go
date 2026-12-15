@@ -1,0 +1,246 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/steam"
+)
+
+func (d *Detail) wireActionButtons() {
+	if d.titleButton != nil {
+		d.cbInfoClicked = func(_ gtk.Button) {
+			if !d.hasCurrent {
+				return
+			}
+			d.preview.presentInfo(d.parentWindow, d.current.Game.Name)
+		}
+		d.titleButton.ConnectClicked(&d.cbInfoClicked)
+	}
+
+	d.cbPlayWarnResponse = func(_ adw.AlertDialog, response string) {
+		d.playWarnDialog = nil
+		if response == "launch" {
+			d.launchCurrentGame()
+		}
+	}
+	d.cbResetResponse = func(_ adw.AlertDialog, response string) {
+		d.resetDialog = nil
+		if response == "reset" {
+			d.performReset()
+		}
+	}
+
+	if d.btnPlay != nil {
+		d.cbPlayClicked = func(_ gtk.Button) {
+			if !d.hasCurrent || d.actions.PlayGame == nil {
+				return
+			}
+			d.controls.commitPendingEntries()
+			d.FlushPendingSave()
+
+			hasPendingMods := d.modOps != nil && d.modOps.hasPendingChanges()
+			needsSteamLink := !d.currentCfg.IsDefault() && !steam.IsHooked(d.current.Game.LaunchOptions)
+			if (hasPendingMods || needsSteamLink) && d.parentWindow != nil {
+				d.confirmPlayWithWarnings(hasPendingMods, needsSteamLink)
+				return
+			}
+			d.launchCurrentGame()
+		}
+		d.btnPlay.ConnectClicked(&d.cbPlayClicked)
+	}
+
+	if d.btnReset != nil {
+		d.cbResetClicked = func(_ gtk.Button) {
+			if !d.hasCurrent || (d.modOps != nil && d.modOps.busy) {
+				return
+			}
+			if d.parentWindow != nil {
+				d.confirmReset()
+				return
+			}
+			d.performReset()
+		}
+		d.btnReset.ConnectClicked(&d.cbResetClicked)
+	}
+
+	if d.btnCopyHook != nil {
+		if d.actions.HookCommand != nil {
+			d.btnCopyHook.SetTooltipText(fmt.Sprintf("Copy '%s' to clipboard", d.actions.HookCommand()))
+		}
+		d.cbCopyHookClicked = func(_ gtk.Button) {
+			d.CopyHookCommand()
+		}
+		d.btnCopyHook.ConnectClicked(&d.cbCopyHookClicked)
+	}
+
+	if d.btnAutoHook != nil {
+		d.cbAutoHookClicked = func(_ gtk.Button) {
+			if !d.hasCurrent || d.hookBusy || d.actions.AutoHook == nil {
+				return
+			}
+			entry := d.current
+			d.hookBusy = true
+			d.btnAutoHook.SetSensitive(false)
+			gen := d.hookSlot.nextGen()
+			ctx := d.appCtx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			go func() {
+				res, err := d.actions.AutoHook(entry)
+				if ctx.Err() != nil {
+					return
+				}
+				d.hookSlot.deliver(gen, autoHookResult{
+					entry: entry,
+					res:   res,
+					err:   err,
+				})
+			}()
+		}
+		d.btnAutoHook.ConnectClicked(&d.cbAutoHookClicked)
+	}
+}
+
+func (d *Detail) handlePendingAutoHook(out autoHookResult) {
+	d.hookBusy = false
+	if out.err != nil {
+		d.updateHookStatus()
+		if errors.Is(out.err, steam.ErrSteamRunning) {
+			if d.notifyToastAction != nil {
+				d.notifyToastAction("Close Steam before updating Steam launch options", "Copy", "app.copy-hook")
+			} else {
+				d.toast("Close Steam before updating Steam launch options")
+			}
+		} else if d.showError != nil {
+			d.showError("Steam Update Failed", "Could not update Steam launch options for "+out.entry.Game.Name+".", out.err.Error())
+		} else {
+			d.toast("Failed to update Steam launch options: " + out.err.Error())
+		}
+		return
+	}
+
+	updated := out.entry
+	updated.Game.LaunchOptions = out.res.NewOptions
+	if out.res.VDFPath != "" {
+		updated.Game.LocalConfigPath = out.res.VDFPath
+	}
+	if d.onEntryUpdated != nil {
+		d.onEntryUpdated(updated)
+	}
+	if d.hasCurrent && d.current.Game.AppID == updated.Game.AppID {
+		d.current.Game.LaunchOptions = updated.Game.LaunchOptions
+		d.current.Game.LocalConfigPath = updated.Game.LocalConfigPath
+		d.updateHookStatus()
+	}
+	if !out.res.Changed {
+		d.toast("Steam launch options already configured")
+	} else {
+		d.toast("Updated Steam launch options (backup created)")
+	}
+}
+
+func (d *Detail) CopyHookCommand() {
+	hookCmd := "solas run -- %command%"
+	if d.actions.HookCommand != nil {
+		hookCmd = d.actions.HookCommand()
+	}
+	if copyToClipboard(hookCmd) {
+		d.toast("Copied launch option to clipboard")
+		return
+	}
+	d.toast("Launch option: " + hookCmd)
+}
+
+func (d *Detail) launchCurrentGame() {
+	if !d.hasCurrent || d.actions.PlayGame == nil {
+		return
+	}
+	if err := d.actions.PlayGame(d.current.Game.AppID); err != nil {
+		d.toast("Failed to launch game: " + err.Error())
+		return
+	}
+	d.toast("Launching " + d.current.Game.Name + " via Steam")
+}
+
+func (d *Detail) confirmPlayWithWarnings(hasPendingMods, needsSteamLink bool) {
+	if d.playWarnDialog != nil {
+		return
+	}
+	var heading, body string
+	switch {
+	case hasPendingMods && needsSteamLink:
+		heading = "Unapplied Changes and Steam Not Linked"
+		body = fmt.Sprintf(
+			"%s has unapplied mod changes and Steam launch options are not linked to Solas. Your mod and runtime settings will not take effect until you apply mods and link Steam.",
+			d.current.Game.Name,
+		)
+	case hasPendingMods:
+		heading = "Unapplied Mod Changes"
+		body = fmt.Sprintf(
+			"%s has unapplied graphics mod changes. Launch anyway without applying them?",
+			d.current.Game.Name,
+		)
+	default:
+		heading = "Steam Launch Options Not Linked"
+		body = fmt.Sprintf(
+			"Steam is not linked to Solas for %s. Your HDR and runtime settings will not take effect until you set the Steam launch option.",
+			d.current.Game.Name,
+		)
+	}
+
+	dlg := adw.NewAlertDialog(heading, body)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("launch", "Launch Anyway")
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+
+	d.playWarnDialog = dlg
+	dlg.ConnectResponse(&d.cbPlayWarnResponse)
+	dlg.Present(&d.parentWindow.Widget)
+}
+
+func (d *Detail) confirmReset() {
+	if d.resetDialog != nil || !d.hasCurrent {
+		return
+	}
+	body := fmt.Sprintf("Reset all HDR, runtime, and mod preferences for %s back to defaults?", d.current.Game.Name)
+	if d.modOps != nil && d.modOps.currentStatus.Applied {
+		body = fmt.Sprintf(
+			"Reset all HDR, runtime, and mod toggles for %s back to defaults? Deployed mod files on disk will remain until you click Restore.",
+			d.current.Game.Name,
+		)
+	}
+	dlg := adw.NewAlertDialog("Reset Preferences?", body)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("reset", "Reset")
+	dlg.SetResponseAppearance("reset", adw.ResponseDestructiveValue)
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+
+	d.resetDialog = dlg
+	dlg.ConnectResponse(&d.cbResetResponse)
+	dlg.Present(&d.parentWindow.Widget)
+}
+
+func (d *Detail) performReset() {
+	if !d.hasCurrent {
+		return
+	}
+	d.cancelPendingSave()
+	if d.actions.ResetConfig != nil {
+		if err := d.actions.ResetConfig(d.current.Game.AppID); err != nil {
+			d.toast("Reset failed: " + err.Error())
+			return
+		}
+	}
+	d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
+	d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+	d.refreshPreview()
+	d.toast("Reset preferences for " + d.current.Game.Name)
+}

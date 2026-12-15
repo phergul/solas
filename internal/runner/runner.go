@@ -57,7 +57,7 @@ func Prepare(args []string, environ []string, store *config.Store) (argv []strin
 		appID = ResolveAppID(environ)
 	}
 	if appID == "" || store == nil {
-		return cmdArgs, cloneEnv(environ), nil
+		return cmdArgs, slices.Clone(environ), nil
 	}
 
 	cfg, exists, err := store.Load(appID)
@@ -66,10 +66,10 @@ func Prepare(args []string, environ []string, store *config.Store) (argv []strin
 			return nil, nil, err
 		}
 		fmt.Fprintf(os.Stderr, "solas: warning: failed to load config for app %q (%v); launching game without overrides\n", appID, err)
-		return cmdArgs, cloneEnv(environ), nil
+		return cmdArgs, slices.Clone(environ), nil
 	}
 	if !exists || cfg.IsDefault() {
-		return cmdArgs, cloneEnv(environ), nil
+		return cmdArgs, slices.Clone(environ), nil
 	}
 
 	// Avoid scanning the game directory at launch time to keep overhead <2ms.
@@ -149,7 +149,7 @@ func ResolveAppID(environ []string) string {
 // and duplicate keys in baseEnv that are overridden by planEnv are collapsed cleanly.
 func MergeEnv(baseEnv []string, planEnv map[string]string) []string {
 	if len(planEnv) == 0 {
-		return cloneEnv(baseEnv)
+		return slices.Clone(baseEnv)
 	}
 
 	// Collect any existing WINEDLLOVERRIDES values from baseEnv (combining duplicates in order).
@@ -232,8 +232,4 @@ func checkExecutable(path string) error {
 		return os.ErrPermission
 	}
 	return nil
-}
-
-func cloneEnv(env []string) []string {
-	return slices.Clone(env)
 }

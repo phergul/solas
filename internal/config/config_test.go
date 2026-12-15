@@ -326,3 +326,48 @@ func TestQuoteShellWordAndConfigP2Invariants(t *testing.T) {
 		t.Fatalf("Store.Load(1091500) = (%+v, %v, %v), want AppID=1091500 MangoHud=true", loaded, exists, err)
 	}
 }
+
+func TestConfigHelpersAndSplitShellWordsEdgeCases(t *testing.T) {
+	cfg := DefaultGameConfig("1091500")
+	if cfg.UsesGamescope() {
+		t.Errorf("default config should not use gamescope")
+	}
+	cfg.HDRMode = HDRGamescope
+	if !cfg.UsesGamescope() {
+		t.Errorf("HDRGamescope should report UsesGamescope() == true")
+	}
+	cfg.HDRMode = HDROff
+	cfg.Gamescope.Enabled = true
+	if !cfg.UsesGamescope() {
+		t.Errorf("Gamescope.Enabled should report UsesGamescope() == true")
+	}
+
+	// WithRenoDXFallback fills addon only when RenoDX is enabled, unset, and valid filename.
+	rCfg := DefaultGameConfig("1091500")
+	rCfg.Mods.RenoDX = true
+	if got := rCfg.WithRenoDXFallback("../evil.addon64").Mods.RenoDXAddon; got != "" {
+		t.Errorf("WithRenoDXFallback accepted traversal path: %q", got)
+	}
+	if got := rCfg.WithRenoDXFallback("renodx-cyberpunk.addon64").Mods.RenoDXAddon; got != "renodx-cyberpunk.addon64" {
+		t.Errorf("WithRenoDXFallback = %q, want renodx-cyberpunk.addon64", got)
+	}
+	rCfg.Mods.RenoDXAddon = "custom.addon64"
+	if got := rCfg.WithRenoDXFallback("renodx-cyberpunk.addon64").Mods.RenoDXAddon; got != "custom.addon64" {
+		t.Errorf("WithRenoDXFallback overwrote explicit addon: %q", got)
+	}
+
+	// SplitShellWords edge cases: quotes, escapes, whitespace, empty input.
+	if got := SplitShellWords("   \t  "); len(got) != 0 {
+		t.Errorf("SplitShellWords whitespace = %q, want empty", got)
+	}
+	words := SplitShellWords(`--flag "two words" 'single $quoted' escaped\ space "a\"b"`)
+	want := []string{"--flag", "two words", "single $quoted", "escaped space", `a"b`}
+	if len(words) != len(want) {
+		t.Fatalf("SplitShellWords len = %d (%q), want %d (%q)", len(words), words, len(want), want)
+	}
+	for i := range want {
+		if words[i] != want[i] {
+			t.Errorf("SplitShellWords[%d] = %q, want %q", i, words[i], want[i])
+		}
+	}
+}

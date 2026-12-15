@@ -41,90 +41,44 @@ type cachedLogo struct {
 	texture *gdk.MemoryTexture
 	dispW   int32
 	dispH   int32
-	failed  bool
-}
-
-// logoCache is a bounded FIFO texture cache for trimmed hero logos (caching both hits and misses).
-type logoCache struct {
-	maxEntries int
-	entries    map[string]cachedLogo
-	order      []string
-}
-
-func newLogoCache(maxEntries int) *logoCache {
-	return &logoCache{
-		maxEntries: maxEntries,
-		entries:    make(map[string]cachedLogo),
-	}
-}
-
-func (c *logoCache) get(path string) (cachedLogo, bool) {
-	if c == nil {
-		return cachedLogo{}, false
-	}
-	v, ok := c.entries[path]
-	return v, ok
-}
-
-func (c *logoCache) put(path string, val cachedLogo) {
-	if c == nil || path == "" {
-		return
-	}
-	if prev, exists := c.entries[path]; exists {
-		if prev.texture != nil && prev.texture != val.texture {
-			prev.texture.Unref()
-		}
-		c.entries[path] = val
-		return
-	}
-	if c.maxEntries > 0 && len(c.order) >= c.maxEntries {
-		evict := c.order[0]
-		c.order = c.order[1:]
-		if old, ok := c.entries[evict]; ok {
-			if old.texture != nil {
-				old.texture.Unref()
-			}
-			delete(c.entries, evict)
-		}
-	}
-	c.entries[path] = val
-	c.order = append(c.order, path)
 }
 
 type cachedTexture struct {
 	texture *gdk.MemoryTexture
-	failed  bool
 }
 
-// textureCache is a bounded FIFO texture cache for decoded hero banners and capsule thumbnails.
-type textureCache struct {
+// fifoCache is a bounded FIFO cache for decoded textures (caching both hits and misses).
+type fifoCache[V comparable] struct {
 	maxEntries int
-	entries    map[string]cachedTexture
+	entries    map[string]V
 	order      []string
+	onEvict    func(V)
 }
 
-func newTextureCache(maxEntries int) *textureCache {
-	return &textureCache{
+func newFIFOCache[V comparable](maxEntries int, onEvict func(V)) *fifoCache[V] {
+	return &fifoCache[V]{
 		maxEntries: maxEntries,
-		entries:    make(map[string]cachedTexture),
+		entries:    make(map[string]V),
+		onEvict:    onEvict,
 	}
 }
 
-func (c *textureCache) get(path string) (cachedTexture, bool) {
+func (c *fifoCache[V]) get(path string) (V, bool) {
 	if c == nil {
-		return cachedTexture{}, false
+		var zero V
+		return zero, false
 	}
 	v, ok := c.entries[path]
 	return v, ok
 }
 
-func (c *textureCache) put(path string, val cachedTexture) {
+func (c *fifoCache[V]) put(path string, val V) {
 	if c == nil || path == "" {
 		return
 	}
 	if prev, exists := c.entries[path]; exists {
-		if prev.texture != nil && prev.texture != val.texture {
-			prev.texture.Unref()
+		if prev != val && c.onEvict != nil {
+			c.onEvict(prev)
 		}
 		c.entries[path] = val
 		return
@@ -133,14 +87,30 @@ func (c *textureCache) put(path string, val cachedTexture) {
 		evict := c.order[0]
 		c.order = c.order[1:]
 		if old, ok := c.entries[evict]; ok {
-			if old.texture != nil {
-				old.texture.Unref()
+			if c.onEvict != nil {
+				c.onEvict(old)
 			}
 			delete(c.entries, evict)
 		}
 	}
 	c.entries[path] = val
 	c.order = append(c.order, path)
+}
+
+func newLogoCache(maxEntries int) *fifoCache[cachedLogo] {
+	return newFIFOCache(maxEntries, func(v cachedLogo) {
+		if v.texture != nil {
+			v.texture.Unref()
+		}
+	})
+}
+
+func newTextureCache(maxEntries int) *fifoCache[cachedTexture] {
+	return newFIFOCache(maxEntries, func(v cachedTexture) {
+		if v.texture != nil {
+			v.texture.Unref()
+		}
+	})
 }
 
 func buildMemoryTexture(d decodedRGBA) *gdk.MemoryTexture {

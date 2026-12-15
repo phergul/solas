@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -50,7 +51,21 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
+		if entry.IsDir() {
+			if name == "extracted" {
+				_ = filepath.WalkDir(filepath.Join(c.CacheDir, name), func(_ string, d fs.DirEntry, walkErr error) error {
+					if walkErr != nil || d.IsDir() {
+						return nil
+					}
+					if fi, infoErr := d.Info(); infoErr == nil {
+						summary.TotalBytes += fi.Size()
+					}
+					return nil
+				})
+			}
+			continue
+		}
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
 			continue
 		}
 		info, err := entry.Info()

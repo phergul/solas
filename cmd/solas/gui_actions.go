@@ -15,23 +15,22 @@ import (
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/inspect"
-	"github.com/phergul/solas/internal/planner"
 	"github.com/phergul/solas/internal/steam"
 	"github.com/phergul/solas/internal/ui"
 )
 
 func buildUIActions(logPath string) ui.Actions {
 	return ui.Actions{
-		Scan:           scanLibraryForUI,
-		LoadConfig:     config.Load,
-		SaveConfig:     config.Save,
-		ResetConfig:    config.Delete,
-		PlayGame:       launchSteamGame,
-		HookCommand:    func() string { return steam.HookCommand(resolveSolasBin()) },
-		AutoHook:       autoHookGame,
-		ModStatus:      queryModStatus,
-		ApplyMods:      applyGameMods,
-		RestoreMods:    restoreGameMods,
+		Scan:                 scanLibraryForUI,
+		LoadConfig:           config.Load,
+		SaveConfig:           config.Save,
+		ResetConfig:          config.Delete,
+		PlayGame:             launchSteamGame,
+		HookCommand:          func() string { return steam.HookCommand(resolveSolasBin()) },
+		AutoHook:             autoHookGame,
+		ModStatus:            queryModStatus,
+		ApplyMods:            applyGameMods,
+		RestoreMods:          restoreGameMods,
 		LoadPreferences:      config.LoadPreferences,
 		SavePreferences:      config.SavePreferences,
 		LoadCatalog:          loadCatalogIndex,
@@ -267,24 +266,11 @@ func queryModStatus(appID string) (ui.ModStatus, error) {
 }
 
 func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ui.ApplyOutcome, error) {
-	mgr, err := apply.DefaultManager()
+	mgr, err := apply.OpenManager(apply.ManagerOptions{})
 	if err != nil {
 		return ui.ApplyOutcome{}, err
 	}
-	renodxMatch := entry.RenoDX
-	if cfg.Mods.RenoDX {
-		if renodxMatch == nil {
-			catIdx := loadRenoDXCatalog(ctx)
-			renodxMatch = catIdx.MatchGame(entry.Game.AppID, entry.Game.Name, entry.Game.InstallDir, entry.Analysis)
-		}
-		if renodxMatch != nil {
-			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
-		}
-		if fr, ok := mgr.Resolver.(*apply.FetchResolver); ok {
-			fr.RenoDXMatch = renodxMatch
-		}
-	}
-	plan := planner.Build(cfg, entry.Analysis)
+	_, plan, renodxMatch := prepareGamePlan(ctx, cfg, entry.Game, entry.Analysis, entry.RenoDX, false)
 	res, err := mgr.Apply(ctx, apply.Request{
 		AppID:          entry.Game.AppID,
 		GameName:       entry.Game.Name,
@@ -293,6 +279,7 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 		Arch:           entry.Analysis.Arch,
 		Analysis:       entry.Analysis,
 		Plan:           plan,
+		RenoDXMatch:    renodxMatch,
 		AllowAntiCheat: allowAntiCheat,
 	})
 	if err != nil {

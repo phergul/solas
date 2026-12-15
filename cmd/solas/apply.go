@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"github.com/phergul/solas/internal/apply"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
-	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 	"github.com/phergul/solas/internal/steam"
@@ -68,23 +68,19 @@ func runApply(args []string) int {
 	defer stop()
 
 	savedCfg := cfg
-	var renodxMatch *catalog.RenoDXMatch
-	if cfg.Mods.RenoDX {
-		catIdx := loadRenoDXCatalog(ctx)
-		renodxMatch = catIdx.MatchGame(game.AppID, game.Name, game.InstallDir, analysis)
-		if renodxMatch != nil {
-			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
-		}
-	}
-
-	plan := planner.Build(cfg, analysis)
+	cfg, plan, renodxMatch := prepareGamePlan(ctx, cfg, game, analysis, nil, false)
 	if !*asJSON {
 		for _, w := range plan.Warnings {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", strings.ToUpper(string(w.Severity)), w.Message)
 		}
 	}
 
-	mgr, err := openApplyManager(*backupDir, *cacheDir, *shadersDir, store, renodxMatch)
+	mgr, err := apply.OpenManager(apply.ManagerOptions{
+		BackupsDir: *backupDir,
+		CacheDir:   *cacheDir,
+		ShadersDir: *shadersDir,
+		Store:      store,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas apply: %v\n", err)
 		return 1
@@ -98,6 +94,7 @@ func runApply(args []string) int {
 		Arch:           analysis.Arch,
 		Analysis:       analysis,
 		Plan:           plan,
+		RenoDXMatch:    renodxMatch,
 		AllowAntiCheat: *force,
 	})
 	if err != nil {
@@ -205,53 +202,25 @@ func openBackupManager(backupDir string) (*apply.Manager, error) {
 	return apply.NewManager(bDir, "", nil), nil
 }
 
-func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Store, renodxMatch *catalog.RenoDXMatch) (*apply.Manager, error) {
-	bDir := strings.TrimSpace(backupDir)
-	if bDir == "" {
-		var err error
-		bDir, err = apply.DefaultBackupsDir()
-		if err != nil {
-			return nil, err
-		}
+// prepareGamePlan resolves the RenoDX match (when enabled or requested), applies any fallback
+// addon name onto cfg, and builds the shared planner.Plan used by CLI preview/apply and GUI apply.
+func prepareGamePlan(
+	ctx context.Context,
+	cfg config.GameConfig,
+	game steam.Game,
+	analysis inspect.Analysis,
+	existingMatch *catalog.RenoDXMatch,
+	alwaysMatchRenoDX bool,
+) (config.GameConfig, planner.Plan, *catalog.RenoDXMatch) {
+	renodxMatch := existingMatch
+	if renodxMatch == nil && (cfg.Mods.RenoDX || alwaysMatchRenoDX) {
+		catIdx := loadRenoDXCatalog(ctx)
+		renodxMatch = catIdx.MatchGame(game.AppID, game.Name, game.InstallDir, analysis)
 	}
-
-	sDir := strings.TrimSpace(shadersDir)
-	if sDir == "" {
-		var err error
-		sDir, err = fetch.DefaultShadersDir()
-		if err != nil {
-			return nil, err
-		}
+	if renodxMatch != nil {
+		cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
 	}
-
-	var fetchClient *fetch.Client
-	if strings.TrimSpace(cacheDir) != "" {
-		fetchClient = fetch.NewClient(cacheDir)
-	} else {
-		var err error
-		fetchClient, err = fetch.DefaultClient()
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	resolver := apply.NewFetchResolver(fetchClient)
-	resolver.RenoDXMatch = renodxMatch
-	if catClient, err := catalog.DefaultClient(); err == nil {
-		resolver.Catalog = catClient
-	} else {
-		slog.Warn("failed to initialize catalog client for apply", "err", err)
-	}
-	if store != nil {
-		if prefs, err := store.LoadPreferences(); err == nil {
-			resolver.ReShadeVersion = prefs.ReShadeVersion
-			resolver.OptiScalerVersion = prefs.OptiScalerVersion
-		} else {
-			slog.Warn("failed to load preferences for apply", "err", err)
-		}
-	}
-
-	return apply.NewManager(bDir, sDir, resolver), nil
+	return cfg, planner.Build(cfg, analysis), renodxMatch
 }
 
 var errGameNotFound = errors.New("not found in Steam libraries")

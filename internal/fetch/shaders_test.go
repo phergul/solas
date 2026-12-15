@@ -38,11 +38,11 @@ func TestShaderStoreInstallUpdateAndRemove(t *testing.T) {
 	sweetFXVersion.Store(1)
 
 	stdZip := buildTestZip(t, map[string]string{
-		"reshade-shaders-slim/Shaders/ReShade.fxh":   "// core header",
-		"reshade-shaders-slim/Shaders/ReShadeUI.fxh": "// ui header",
+		"reshade-shaders-slim/Shaders/ReShade.fxh":     "// core header",
+		"reshade-shaders-slim/Shaders/ReShadeUI.fxh":   "// ui header",
 		"reshade-shaders-slim/Shaders/DisplayDepth.fx": "// depth",
-		"reshade-shaders-slim/Textures/lut.png":      "png-bytes",
-		"reshade-shaders-slim/README.md":             "ignored readme",
+		"reshade-shaders-slim/Textures/lut.png":        "png-bytes",
+		"reshade-shaders-slim/README.md":               "ignored readme",
 	})
 	sweetV1 := buildTestZip(t, map[string]string{
 		"SweetFX-master/Shaders/SMAA.fx":    "// smaa v1",
@@ -170,10 +170,10 @@ func TestShaderStoreInstallUpdateAndRemove(t *testing.T) {
 
 func TestShaderStoreNestedLayoutAndEffectFilesFilter(t *testing.T) {
 	nestedZip := buildTestZip(t, map[string]string{
-		"repo-main/reshade-shaders/Shaders/KeepMe.fx":   "// keep",
-		"repo-main/reshade-shaders/Shaders/SkipMe.fx":   "// skip",
-		"repo-main/reshade-shaders/Shaders/Shared.fxh":  "// always keep headers",
-		"repo-main/reshade-shaders/Textures/noise.png":  "noise",
+		"repo-main/reshade-shaders/Shaders/KeepMe.fx":  "// keep",
+		"repo-main/reshade-shaders/Shaders/SkipMe.fx":  "// skip",
+		"repo-main/reshade-shaders/Shaders/Shared.fxh": "// always keep headers",
+		"repo-main/reshade-shaders/Textures/noise.png": "noise",
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

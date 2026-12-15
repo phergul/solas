@@ -24,6 +24,10 @@ type OptiScalerBundleResolver interface {
 	ResolveOptiScalerBundle(ctx context.Context, arch inspect.Arch) (fetch.OptiScalerBundle, error)
 }
 
+type renoDXScopedResolver interface {
+	WithRenoDXMatch(match *catalog.RenoDXMatch) ArtifactResolver
+}
+
 // FetchResolver resolves ReShade, RenoDX, OptiScaler, and d3dcompiler_47.dll artifacts through
 // internal/fetch, using catalog release discovery and global version preferences when no explicit spec is set.
 type FetchResolver struct {
@@ -44,6 +48,16 @@ type FetchResolver struct {
 // NewFetchResolver constructs a FetchResolver backed by client.
 func NewFetchResolver(client *fetch.Client) *FetchResolver {
 	return &FetchResolver{Client: client}
+}
+
+// WithRenoDXMatch returns a shallow copy of r configured with match.
+func (r *FetchResolver) WithRenoDXMatch(match *catalog.RenoDXMatch) ArtifactResolver {
+	if r == nil || match == nil {
+		return r
+	}
+	cp := *r
+	cp.RenoDXMatch = match
+	return &cp
 }
 
 // Resolve fetches/extracts/verifies the artifact required for file and arch.

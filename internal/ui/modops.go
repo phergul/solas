@@ -32,7 +32,6 @@ type detailModOps struct {
 	onBusyChanged func(busy bool)
 	onRestored    func(appID string)
 
-	btnPlay      *gtk.Button
 	btnApply     *gtk.Button
 	btnRestore   *gtk.Button
 	lblModStatus *gtk.Label
@@ -80,7 +79,6 @@ func newDetailModOps(
 		onRestored:    onRestored,
 	}
 
-	m.btnPlay = getButton(builder, "btn_play")
 	m.btnApply = getButton(builder, "btn_apply_mods")
 	m.btnRestore = getButton(builder, "btn_restore_mods")
 	if obj := builder.GetObject("lbl_mod_status"); obj != nil {
@@ -209,13 +207,6 @@ func (m *detailModOps) syncState(plan planner.Plan) {
 			m.btnApply.SetTooltipText("Download, verify, and deploy planned mod files with automatic backups")
 		}
 	}
-	if m.btnPlay != nil {
-		if canApply {
-			m.btnPlay.RemoveCssClass("suggested-action")
-		} else {
-			m.btnPlay.AddCssClass("suggested-action")
-		}
-	}
 	if m.btnRestore != nil {
 		m.btnRestore.SetVisible(m.currentStatus.Applied)
 		canRestore := !m.busy && m.actions.RestoreMods != nil && m.currentStatus.Applied
@@ -226,6 +217,13 @@ func (m *detailModOps) syncState(plan planner.Plan) {
 			m.btnRestore.SetTooltipText("Remove deployed mods and restore original game files from backup")
 		}
 	}
+	if m.onBusyChanged != nil {
+		m.onBusyChanged(m.busy)
+	}
+}
+
+func (m *detailModOps) canApplyNow() bool {
+	return !m.busy && m.actions.ApplyMods != nil && m.hasPendingChanges()
 }
 
 func (m *detailModOps) renderStatus() {

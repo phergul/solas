@@ -289,6 +289,57 @@ func TestAnalyzeSupportAntiCheatAndNoFalsePositives(t *testing.T) {
 	}
 }
 
+func TestAnalyzeEnginesSymlinkAndMalformedPE(t *testing.T) {
+	engineCases := []struct {
+		name   string
+		marker string
+		want   Engine
+	}{
+		{name: "REEngine", marker: "re_chunk_000.pak", want: EngineRE},
+		{name: "REDengine", marker: "REDprelauncher.exe", want: EngineRED},
+		{name: "Creation", marker: "Data/Skyrim.esm", want: EngineCreation},
+		{name: "Source", marker: "bin/tier0.dll", want: EngineSource},
+		{name: "Frostbite", marker: "Data/SuperBundleLayout.toc", want: EngineFrostbite},
+	}
+	for _, tc := range engineCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePEFile(t, filepath.Join(dir, "Game.exe"), true, []string{"d3d12.dll"}, 2*1024*1024)
+			writeFile(t, filepath.Join(dir, tc.marker), []byte("marker"))
+			got, err := Analyze(dir)
+			if err != nil {
+				t.Fatalf("Analyze(%s) failed: %v", tc.name, err)
+			}
+			if got.Engine != tc.want {
+				t.Errorf("Engine = %q, want %q", got.Engine, tc.want)
+			}
+		})
+	}
+
+	// Symlinked executable should be inspected transparently.
+	symDir := t.TempDir()
+	realDir := t.TempDir()
+	realExe := filepath.Join(realDir, "RealGame.exe")
+	writePEFile(t, realExe, true, []string{"d3d12.dll"}, 2*1024*1024)
+	if err := os.Symlink(realExe, filepath.Join(symDir, "LinkGame.exe")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	symGot, err := Analyze(symDir)
+	if err != nil {
+		t.Fatalf("Analyze(symlink) failed: %v", err)
+	}
+	if symGot.PrimaryRelExe != "LinkGame.exe" || !slices.Contains(symGot.GraphicsAPIs, APIDX12) {
+		t.Errorf("symlinked exe analysis = (%q, %v), want LinkGame.exe + DX12", symGot.PrimaryRelExe, symGot.GraphicsAPIs)
+	}
+
+	// Truncated/malformed PE must not panic or fail Analyze.
+	badDir := t.TempDir()
+	writeFile(t, filepath.Join(badDir, "Corrupt.exe"), []byte("MZ\x90\x00\x03\x00truncated"))
+	if _, err := Analyze(badDir); err != nil {
+		t.Fatalf("Analyze(malformed PE) returned error: %v", err)
+	}
+}
+
 func writeFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -334,10 +385,10 @@ func buildMinimalPE(is64 bool, imports []string) []byte {
 	// COFF File Header (20 bytes) at peOffset+4.
 	coff := peOffset + 4
 	var (
-		machine     uint16
-		optHdrSize  uint16
-		optMagic    uint16
-		dataDirOff  int
+		machine    uint16
+		optHdrSize uint16
+		optMagic   uint16
+		dataDirOff int
 	)
 	if is64 {
 		machine = 0x8664 // IMAGE_FILE_MACHINE_AMD64
@@ -352,9 +403,9 @@ func buildMinimalPE(is64 bool, imports []string) []byte {
 	}
 
 	binary.LittleEndian.PutUint16(buf[coff+0:], machine)
-	binary.LittleEndian.PutUint16(buf[coff+2:], 1)          // NumberOfSections
+	binary.LittleEndian.PutUint16(buf[coff+2:], 1) // NumberOfSections
 	binary.LittleEndian.PutUint16(buf[coff+16:], optHdrSize)
-	binary.LittleEndian.PutUint16(buf[coff+18:], 0x0002)     // IMAGE_FILE_EXECUTABLE_IMAGE
+	binary.LittleEndian.PutUint16(buf[coff+18:], 0x0002) // IMAGE_FILE_EXECUTABLE_IMAGE
 
 	// Optional Header at coff+20.
 	opt := coff + 20

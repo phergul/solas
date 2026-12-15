@@ -33,6 +33,8 @@ var (
 	ErrNotFoundInArchive = errors.New("expected file not found in archive")
 	// ErrArchMismatch indicates a PE binary does not match the requested CPU architecture.
 	ErrArchMismatch = errors.New("PE architecture mismatch")
+	// ErrInvalidPE indicates a file is not a valid Windows PE binary.
+	ErrInvalidPE = errors.New("invalid PE binary")
 )
 
 // ArtifactSpec identifies a downloadable or locally provided artifact.
@@ -227,43 +229,66 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 var defaultFetchHTTPClient = &http.Client{Timeout: 2 * time.Minute}
 
 func (c *Client) downloadAtomic(ctx context.Context, rawURL, destPath, expectedSHA string) (string, error) {
-	if err := validateDownloadURL(rawURL); err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return "", fmt.Errorf("create cache directory: %w", err)
 	}
+	limit := c.MaxBytes
+	if limit <= 0 {
+		limit = defaultMaxBytes
+	}
+	slog.Info("downloading artifact", "url", rawURL, "dest", destPath)
+	tmpName, actual, n, err := streamDownloadToTemp(ctx, c.HTTPClient, c.UserAgent, rawURL, filepath.Dir(destPath), ".solas-dl-*.tmp", limit, expectedSHA)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpName, destPath); err != nil {
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("commit cached file %s: %w", destPath, err)
+	}
+	slog.Info("downloaded artifact", "dest", destPath, "bytes", n, "sha256", actual[:12])
+	return actual, nil
+}
 
+func streamDownloadToTemp(
+	ctx context.Context,
+	httpClient *http.Client,
+	userAgent string,
+	rawURL string,
+	dir string,
+	pattern string,
+	limit int64,
+	expectedSHA string,
+) (string, string, int64, error) {
+	if err := validateDownloadURL(rawURL); err != nil {
+		return "", "", 0, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("build request for %s: %w", rawURL, err)
+		return "", "", 0, fmt.Errorf("build request for %s: %w", rawURL, err)
 	}
-	ua := c.UserAgent
-	if ua == "" {
-		ua = defaultUserAgent
+	if userAgent == "" {
+		userAgent = defaultUserAgent
 	}
-	req.Header.Set("User-Agent", ua)
+	req.Header.Set("User-Agent", userAgent)
 
-	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = defaultFetchHTTPClient
 	}
 	httpClient = noDowngradeHTTPClient(httpClient)
-	slog.Info("downloading artifact", "url", rawURL, "dest", destPath)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("download %s: %w", rawURL, err)
+		return "", "", 0, fmt.Errorf("download %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: unexpected HTTP status %d", rawURL, resp.StatusCode)
+		return "", "", 0, fmt.Errorf("download %s: unexpected HTTP status %d", rawURL, resp.StatusCode)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".solas-dl-*.tmp")
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return "", fmt.Errorf("create temp download file: %w", err)
+		return "", "", 0, fmt.Errorf("create temp download file: %w", err)
 	}
 	tmpName := tmp.Name()
 	cleanup := true
@@ -273,49 +298,43 @@ func (c *Client) downloadAtomic(ctx context.Context, rawURL, destPath, expectedS
 		}
 	}()
 
-	limit := c.MaxBytes
 	if limit <= 0 {
 		limit = defaultMaxBytes
 	}
-
 	hasher := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, limit+1))
 	if copyErr != nil {
 		_ = tmp.Close()
-		return "", fmt.Errorf("stream download %s: %w", rawURL, copyErr)
+		return "", "", 0, fmt.Errorf("stream download %s: %w", rawURL, copyErr)
 	}
 	if n > limit {
 		_ = tmp.Close()
-		return "", fmt.Errorf("download %s exceeded size limit of %d bytes", rawURL, limit)
+		return "", "", 0, fmt.Errorf("download %s exceeded size limit of %d bytes", rawURL, limit)
 	}
 	if n == 0 {
 		_ = tmp.Close()
-		return "", fmt.Errorf("download %s returned empty body", rawURL)
+		return "", "", 0, fmt.Errorf("download %s returned empty body", rawURL)
 	}
 
 	actual := hex.EncodeToString(hasher.Sum(nil))
 	if expectedSHA != "" && actual != expectedSHA {
 		_ = tmp.Close()
-		return "", fmt.Errorf("%w: %s got %s want %s", ErrChecksumMismatch, rawURL, actual, expectedSHA)
+		return "", "", 0, fmt.Errorf("%w: %s got %s want %s", ErrChecksumMismatch, rawURL, actual, expectedSHA)
 	}
 
 	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
 		_ = tmp.Close()
-		return "", fmt.Errorf("chmod temp download: %w", err)
+		return "", "", 0, fmt.Errorf("chmod temp download: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return "", fmt.Errorf("sync temp download: %w", err)
+		return "", "", 0, fmt.Errorf("sync temp download: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close temp download: %w", err)
-	}
-	if err := os.Rename(tmpName, destPath); err != nil {
-		return "", fmt.Errorf("commit cached file %s: %w", destPath, err)
+		return "", "", 0, fmt.Errorf("close temp download: %w", err)
 	}
 	cleanup = false
-	slog.Info("downloaded artifact", "dest", destPath, "bytes", n, "sha256", actual[:12])
-	return actual, nil
+	return tmpName, actual, n, nil
 }
 
 // SHA256File computes the lowercase hex SHA256 digest of the file at path.

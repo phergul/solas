@@ -1018,3 +1018,65 @@ func TestApplyHandlesMovedDeletedTargetDirAndMovedPrefix(t *testing.T) {
 		t.Errorf("expected dxgi.dll deployed in newGameDir: %v", err)
 	}
 }
+
+func TestApplyAndRestoreArchX86Lifecycle(t *testing.T) {
+	tmp := t.TempDir()
+	gameDir := filepath.Join(tmp, "game32")
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcDir := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rs32 := filepath.Join(srcDir, "ReShade32.dll")
+	d3d32 := filepath.Join(srcDir, "d3dcompiler_47_x86.dll")
+	if err := os.WriteFile(rs32, buildTestPE(false, "reshade32"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d3d32, buildTestPE(false, "d3d32"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resolver := &FetchResolver{
+		LocalOverrides: map[string]string{
+			"d3d9.dll":           rs32,
+			"d3dcompiler_47.dll": d3d32,
+		},
+	}
+
+	mgr := NewManager(filepath.Join(tmp, "backups"), filepath.Join(tmp, "shaders"), resolver)
+	cfg := config.DefaultGameConfig("22380")
+	cfg.Mods.ReShade = config.ReShadeStandard
+	analysis := inspect.Analysis{Arch: inspect.ArchX86, GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX9}}
+	plan := planner.Build(cfg, analysis)
+
+	res, err := mgr.Apply(t.Context(), Request{
+		AppID:     "22380",
+		GameName:  "Fallout New Vegas",
+		TargetDir: gameDir,
+		Arch:      inspect.ArchX86,
+		Analysis:  analysis,
+		Plan:      plan,
+	})
+	if err != nil {
+		t.Fatalf("Apply x86 failed: %v", err)
+	}
+	if !res.Changed {
+		t.Errorf("expected res.Changed == true")
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "d3d9.dll")); err != nil {
+		t.Errorf("expected d3d9.dll deployed for DX9 x86 game: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "d3dcompiler_47.dll")); err != nil {
+		t.Errorf("expected d3dcompiler_47.dll deployed for ReShade: %v", err)
+	}
+
+	restRes, err := mgr.Restore("22380")
+	if err != nil || !restRes.Restored {
+		t.Fatalf("Restore x86 = (%+v, %v), want Restored=true", restRes, err)
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "d3d9.dll")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected d3d9.dll removed after restore, err=%v", err)
+	}
+}

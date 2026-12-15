@@ -114,7 +114,7 @@ func extractReaderAtomic(r io.Reader, entryName, destPath string, limit int64, v
 		pf, peErr := pe.NewFile(tmp)
 		if peErr != nil {
 			_ = tmp.Close()
-			return "", fmt.Errorf("invalid PE binary: %w", peErr)
+			return "", fmt.Errorf("%w: %w", ErrInvalidPE, peErr)
 		}
 		if archErr := checkPEMachine(pf.FileHeader.Machine, *verifyArch); archErr != nil {
 			_ = tmp.Close()
@@ -182,7 +182,7 @@ func urlPathBase(rawURL string) string {
 func verifyPEArchFile(path string, want inspect.Arch) error {
 	f, err := pe.Open(path)
 	if err != nil {
-		return fmt.Errorf("invalid PE binary %s: %w", path, err)
+		return fmt.Errorf("%w %s: %w", ErrInvalidPE, path, err)
 	}
 	defer f.Close()
 	return checkPEMachine(f.FileHeader.Machine, want)

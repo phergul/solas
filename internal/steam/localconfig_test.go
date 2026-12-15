@@ -171,7 +171,7 @@ func TestHookLocalConfigRefusesWhenSteamRunningAndBacksUpFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Refuse while Steam is running — file must remain untouched and no backup created.
+	// Refuse while Steam is running: file must remain untouched and no backup created.
 	_, err := HookLocalConfigWithOptions(vdfPath, "1245620", "solas", HookOptions{
 		SteamRunningCheck: func() bool { return true },
 	})
@@ -186,7 +186,7 @@ func TestHookLocalConfigRefusesWhenSteamRunningAndBacksUpFirst(t *testing.T) {
 		t.Fatalf("localconfig.vdf was modified despite Steam running")
 	}
 
-	// Succeed when Steam is stopped — backup must contain exact original bytes.
+	// Succeed when Steam is stopped: backup must contain exact original bytes.
 	fixedTime := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
 	res, err := HookLocalConfigWithOptions(vdfPath, "1245620", "solas", HookOptions{
 		SteamRunningCheck: func() bool { return false },
@@ -368,5 +368,41 @@ func TestHookLocalConfigBackupPermissionsCollisionAndSymlink(t *testing.T) {
 	origBackup, err := os.ReadFile(res1.BackupPath)
 	if err != nil || string(origBackup) != sampleLocalConfig {
 		t.Fatalf("first backup was corrupted or overwritten")
+	}
+}
+
+func TestHookLaunchOptionsUpdatesMovedBinaryAndMultiAccountPrecedence(t *testing.T) {
+	// Moved solas binary path should be updated cleanly to the new binary path.
+	updated := HookLaunchOptions("/old/bin/solas run -- %command%", "/new/bin/solas")
+	if updated != "/new/bin/solas run -- %command%" {
+		t.Fatalf("HookLaunchOptions moved binary = %q", updated)
+	}
+
+	// Multi-account userdata: skip userdata/0 and userdata/anonymous, prefer newest valid account.
+	steamRoot := t.TempDir()
+	for _, acct := range []string{"0", "anonymous", "111111", "222222"} {
+		dir := filepath.Join(steamRoot, "userdata", acct, "config")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "localconfig.vdf")
+		if err := os.WriteFile(p, []byte(sampleLocalConfig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	older := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	_ = os.Chtimes(filepath.Join(steamRoot, "userdata", "111111", "config", "localconfig.vdf"), older, older)
+	_ = os.Chtimes(filepath.Join(steamRoot, "userdata", "222222", "config", "localconfig.vdf"), newer, newer)
+
+	paths, err := FindLocalConfigPaths(steamRoot)
+	if err != nil {
+		t.Fatalf("FindLocalConfigPaths failed: %v", err)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("FindLocalConfigPaths returned %d paths (%v), want 2 (excluding 0 and anonymous)", len(paths), paths)
+	}
+	if !strings.Contains(paths[0], filepath.Join("userdata", "222222")) {
+		t.Errorf("expected newest account 222222 first, got %v", paths)
 	}
 }

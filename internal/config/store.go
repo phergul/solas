@@ -48,7 +48,7 @@ func (s *Store) GamesDir() string {
 
 // GamePath returns the validated config file path for appID.
 func (s *Store) GamePath(appID string) (string, error) {
-	id, err := validateAppID(appID)
+	id, err := ValidateAppID(appID)
 	if err != nil {
 		return "", err
 	}
@@ -58,7 +58,7 @@ func (s *Store) GamePath(appID string) (string, error) {
 // Load reads a game's configuration from disk.
 // When no config file exists, it returns (DefaultGameConfig(appID), false, nil).
 func (s *Store) Load(appID string) (GameConfig, bool, error) {
-	id, err := validateAppID(appID)
+	id, err := ValidateAppID(appID)
 	if err != nil {
 		return GameConfig{}, false, err
 	}
@@ -143,7 +143,8 @@ func Delete(appID string) error {
 	return s.Delete(appID)
 }
 
-func validateAppID(appID string) (string, error) {
+// ValidateAppID validates and trims a Steam AppID or config key, allowing only ASCII alphanumeric, '-', and '_'.
+func ValidateAppID(appID string) (string, error) {
 	id := strings.TrimSpace(appID)
 	if id == "" {
 		return "", fmt.Errorf("%w: must not be empty", ErrInvalidAppID)

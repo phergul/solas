@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -12,7 +11,6 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/pango"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/inspect"
-	"golang.org/x/sync/errgroup"
 )
 
 type sidebarRowItem struct {
@@ -21,13 +19,6 @@ type sidebarRowItem struct {
 	capsule    string
 	lowerName  string
 	lowerAppID string
-}
-
-type capsuleDecodeResult struct {
-	gen   uint64
-	index int
-	path  string
-	img   decodedRGBA
 }
 
 // Sidebar owns the searchable read-only Steam game list and retains its GTK signal callbacks.
@@ -43,7 +34,7 @@ type Sidebar struct {
 	rows        []sidebarRowItem
 	selectedID  string
 	forceNotify bool
-	capsules    *textureCache
+	capsules    *fifoCache[cachedTexture]
 
 	thumbMu      sync.Mutex
 	thumbGen     uint64
@@ -249,11 +240,7 @@ func (s *Sidebar) rebuildRows() {
 	clear(s.rows)
 	s.rows = make([]sidebarRowItem, len(s.allEntries))
 
-	type decodeJob struct {
-		index int
-		path  string
-	}
-	var jobs []decodeJob
+	var jobs []capsuleDecodeJob
 
 	for i, entry := range s.allEntries {
 		row, pic := buildSidebarRow(entry, s.capsules)
@@ -267,97 +254,12 @@ func (s *Sidebar) rebuildRows() {
 		}
 		if pic != nil && entry.Game.Artwork.Capsule != "" {
 			if _, cached := s.capsules.get(entry.Game.Artwork.Capsule); !cached {
-				jobs = append(jobs, decodeJob{index: i, path: entry.Game.Artwork.Capsule})
+				jobs = append(jobs, capsuleDecodeJob{index: i, path: entry.Game.Artwork.Capsule})
 			}
 		}
 	}
 
-	if len(jobs) == 0 {
-		return
-	}
-
-	baseCtx := s.appCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-
-	s.thumbMu.Lock()
-	s.thumbGen++
-	gen := s.thumbGen
-	ctx, cancel := context.WithCancel(baseCtx)
-	s.thumbCancel = cancel
-	s.thumbMu.Unlock()
-
-	go func() {
-		defer cancel()
-		g, gctx := errgroup.WithContext(ctx)
-		g.SetLimit(min(max(runtime.NumCPU(), 2), 4))
-
-		for _, job := range jobs {
-			g.Go(func() error {
-				if gctx.Err() != nil {
-					return nil
-				}
-				img := decodeScaledCapsule(job.path, capsuleThumbTargetW, capsuleThumbTargetH)
-				if gctx.Err() != nil {
-					return nil
-				}
-				s.thumbMu.Lock()
-				if gen != s.thumbGen {
-					s.thumbMu.Unlock()
-					return nil
-				}
-				s.thumbPending = append(s.thumbPending, capsuleDecodeResult{
-					gen:   gen,
-					index: job.index,
-					path:  job.path,
-					img:   img,
-				})
-				schedule := !s.thumbIdle
-				s.thumbIdle = true
-				s.thumbMu.Unlock()
-				if schedule {
-					glib.IdleAdd(&s.onThumbReady, 0)
-				}
-				return nil
-			})
-		}
-		_ = g.Wait()
-	}()
-}
-
-func (s *Sidebar) applyPendingCapsules() {
-	s.thumbMu.Lock()
-	batch := s.thumbPending
-	s.thumbPending = nil
-	s.thumbIdle = false
-	curGen := s.thumbGen
-	s.thumbMu.Unlock()
-
-	for _, res := range batch {
-		if res.gen != curGen || res.index < 0 || res.index >= len(s.rows) {
-			continue
-		}
-		item := s.rows[res.index]
-		if item.pic == nil || item.capsule != res.path {
-			continue
-		}
-		if cached, ok := s.capsules.get(res.path); ok {
-			if cached.texture != nil {
-				item.pic.SetPaintable(cached.texture)
-			} else {
-				item.pic.SetFilename(res.path)
-			}
-			continue
-		}
-		if tex := buildMemoryTexture(res.img); tex != nil {
-			s.capsules.put(res.path, cachedTexture{texture: tex})
-			item.pic.SetPaintable(tex)
-		} else {
-			s.capsules.put(res.path, cachedTexture{failed: true})
-			item.pic.SetFilename(res.path)
-		}
-	}
+	s.startCapsuleDecode(jobs)
 }
 
 func (s *Sidebar) applyFilter() {
@@ -445,7 +347,7 @@ func (s *Sidebar) applyFilter() {
 	}
 }
 
-func buildSidebarRow(entry GameEntry, capsules *textureCache) (*gtk.ListBoxRow, *gtk.Picture) {
+func buildSidebarRow(entry GameEntry, capsules *fifoCache[cachedTexture]) (*gtk.ListBoxRow, *gtk.Picture) {
 	row := gtk.NewListBoxRow()
 
 	outer := gtk.NewBox(gtk.OrientationHorizontalValue, 10)

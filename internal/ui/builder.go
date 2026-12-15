@@ -168,6 +168,21 @@ func copyToClipboard(text string) bool {
 	return false
 }
 
+func connectPropNotify(obj *gobject.Object, propName string, guard *bool, handler func()) *func(gobject.Object, uintptr) {
+	cb := func(_ gobject.Object, pspecPtr uintptr) {
+		if (guard != nil && *guard) || pspecPtr == 0 {
+			return
+		}
+		pspec := gobject.ParamSpecNewFromInternalPtr(pspecPtr)
+		if pspec == nil || pspec.GetName() != propName {
+			return
+		}
+		handler()
+	}
+	obj.ConnectNotify(&cb)
+	return &cb
+}
+
 func clearBoxChildren(box *gtk.Box) {
 	for {
 		child := box.GetFirstChild()

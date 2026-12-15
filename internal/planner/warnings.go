@@ -20,13 +20,13 @@ const (
 
 // Warning codes emitted by Build.
 const (
-	WarnAntiCheatDLLInjection  = "anti_cheat_dll_injection"
-	WarnNativeLinuxDLLMods     = "native_linux_dll_mods"
-	WarnWaylandWithGamescope   = "wayland_with_gamescope"
-	WarnRenoDXNoMatch          = "renodx_no_match"
-	WarnOptiScalerX86          = "optiscaler_x86_unsupported"
-	WarnFSR4NonDX12            = "fsr4_non_dx12"
-	WarnProxyDLLCollision      = "proxy_dll_collision"
+	WarnAntiCheatDLLInjection = "anti_cheat_dll_injection"
+	WarnNativeLinuxDLLMods    = "native_linux_dll_mods"
+	WarnWaylandWithGamescope  = "wayland_with_gamescope"
+	WarnRenoDXNoMatch         = "renodx_no_match"
+	WarnOptiScalerX86         = "optiscaler_x86_unsupported"
+	WarnFSR4NonDX12           = "fsr4_non_dx12"
+	WarnProxyDLLCollision     = "proxy_dll_collision"
 )
 
 // Warning describes a safety or compatibility notice computed for a Plan.

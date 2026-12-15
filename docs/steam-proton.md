@@ -35,7 +35,7 @@ Primary proxy defaults to `dxgi.dll` (`d3d9.dll` for DX9, `opengl32.dll` for Ope
 | :--- | :--- | :--- | :--- | :--- |
 | ReShade | `dxgi.dll` | `d3dcompiler_47.dll` | `ReShade.ini` shader paths | `dxgi=n,b;d3dcompiler_47=n` |
 | RenoDX | `dxgi.dll` (ReShade Addon) | `d3dcompiler_47.dll`, `renodx-*.addon64` | `ReShade.ini` addons enabled | `dxgi=n,b;d3dcompiler_47=n` |
-| OptiScaler | `dxgi.dll` (or `winmm.dll`) | — | `OptiScaler.ini` backend | `dxgi=n,b` (or `winmm=n,b`) |
+| OptiScaler | `dxgi.dll` (or `winmm.dll`) | - | `OptiScaler.ini` backend | `dxgi=n,b` (or `winmm=n,b`) |
 | OptiScaler + ReShade / RenoDX | `dxgi.dll` (OptiScaler) | `ReShade64.dll` (Addon), `d3dcompiler_47.dll`, optional `renodx-*.addon64` | `OptiScaler.ini`: `LoadReshade=true` | `dxgi=n,b;d3dcompiler_47=n` |
 | Alt proxy fallback + ReShade / RenoDX | `dxgi.dll` (ReShade Addon) | `winmm.dll` (OptiScaler), `d3dcompiler_47.dll`, optional `renodx-*.addon64` | `OptiScaler.ini` backend | `dxgi=n,b;winmm=n,b;d3dcompiler_47=n` |
 
@@ -50,13 +50,13 @@ Primary proxy defaults to `dxgi.dll` (`d3d9.dll` for DX9, `opengl32.dll` for Ope
 
 | Feature | Env Vars | Command Wrapper |
 | :--- | :--- | :--- |
-| HDR — Wayland Native | `PROTON_ENABLE_WAYLAND=1 PROTON_ENABLE_HDR=1 DXVK_HDR=1` | — |
-| HDR — Gamescope | `DXVK_HDR=1` | `gamescope -W <w> -H <h> -r <hz> -f --hdr-enabled [--adaptive-sync] --` |
-| Native Wayland Driver | `PROTON_ENABLE_WAYLAND=1` | — |
-| Proton NTSync | `PROTON_USE_NTSYNC=1` | — |
-| FSR 4 Upgrade (FSR 3.1+ DX12 games) | `PROTON_FSR4_UPGRADE=1` | — |
-| Lossless Scaling (`lsfg-vk`) | `ENABLE_LSFG=1` | — |
-| GameMode | — | `gamemoderun` |
-| MangoHud | — | `mangohud` |
+| HDR (Wayland Native) | `PROTON_ENABLE_WAYLAND=1 PROTON_ENABLE_HDR=1 DXVK_HDR=1` | - |
+| HDR (Gamescope) | `DXVK_HDR=1` | `gamescope -W <w> -H <h> -r <hz> -f --hdr-enabled [--adaptive-sync] --` |
+| Native Wayland Driver | `PROTON_ENABLE_WAYLAND=1` | - |
+| Proton NTSync | `PROTON_USE_NTSYNC=1` | - |
+| FSR 4 Upgrade (FSR 3.1+ DX12 games) | `PROTON_FSR4_UPGRADE=1` | - |
+| Lossless Scaling (`lsfg-vk`) | `ENABLE_LSFG=1` | - |
+| GameMode | - | `gamemoderun` |
+| MangoHud | - | `mangohud` |
 
 Launch wrapper resolves AppID from `STEAM_COMPAT_APP_ID`, `SteamAppId`, or `SteamGameId`, merges `WINEDLLOVERRIDES` by `;`-appending instead of clobbering, and executes via `syscall.Exec`.

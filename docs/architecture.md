@@ -3,8 +3,8 @@
 ## Binary Modes
 
 One `CGO_ENABLED=0` Go binary serves three entrypoints:
-- `solas` — GTK4 / Libadwaita GUI
-- `solas run -- %command%` — Steam launch wrapper (`syscall.Exec`, `<2ms`)
+- `solas`: GTK4 / Libadwaita GUI
+- `solas run -- %command%`: Steam launch wrapper (`syscall.Exec`, `<2ms`)
 - `solas scan` / `solas preview <appid>` / `solas apply <appid>` / `solas restore <appid>` / `solas shaders <subcommand>` - CLI
 
 ## Domains
@@ -55,10 +55,10 @@ internal/
 
 ## Approved Dependencies
 
-- `codeberg.org/puregotk/puregotk` — GTK4 / Libadwaita bindings (`CGO_ENABLED=0`)
-- `github.com/bodgit/sevenzip` — Pure-Go `.7z` extraction (OptiScaler)
-- `github.com/andygrunwald/vdf` — Read-only Steam VDF/ACF parsing
-- `golang.org/x/sync/errgroup` — Bounded concurrent scans and downloads
+- `codeberg.org/puregotk/puregotk`: GTK4 / Libadwaita bindings (`CGO_ENABLED=0`)
+- `github.com/bodgit/sevenzip`: Pure-Go `.7z` extraction (OptiScaler)
+- `github.com/andygrunwald/vdf`: Read-only Steam VDF/ACF parsing
+- `golang.org/x/sync/errgroup`: Bounded concurrent scans and downloads
 
 Stdlib-only by rule:
 - `debug/pe` (binary inspection), `archive/zip` (ReShade `.exe` zip extraction), `net/http`, `crypto/sha256`, `encoding/json`, `flag`, `log/slog`, `syscall`.
