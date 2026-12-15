@@ -113,10 +113,10 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 			descSize   = 20
 			maxEntries = 1024
 		)
-		if baseOff, ok := rvaToFileOffset(f.Sections, importDir.VirtualAddress); ok {
-			maxBytes := maxEntries * descSize
-			if importDir.Size > 0 && int(importDir.Size) < maxBytes {
-				maxBytes = int(importDir.Size)
+		if baseOff, avail, ok := rvaToFileOffset(f.Sections, importDir.VirtualAddress); ok && avail >= descSize {
+			maxBytes := min(int64(maxEntries*descSize), avail)
+			if importDir.Size > 0 && int64(importDir.Size) < maxBytes {
+				maxBytes = int64(importDir.Size)
 			}
 			table := make([]byte, maxBytes)
 			n, _ := ra.ReadAt(table, baseOff)
@@ -143,10 +143,10 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 			descSize   = 32
 			maxEntries = 512
 		)
-		if baseOff, ok := rvaToFileOffset(f.Sections, delayDir.VirtualAddress); ok {
-			maxBytes := maxEntries * descSize
-			if delayDir.Size > 0 && int(delayDir.Size) < maxBytes {
-				maxBytes = int(delayDir.Size)
+		if baseOff, avail, ok := rvaToFileOffset(f.Sections, delayDir.VirtualAddress); ok && avail >= descSize {
+			maxBytes := min(int64(maxEntries*descSize), avail)
+			if delayDir.Size > 0 && int64(delayDir.Size) < maxBytes {
+				maxBytes = int64(delayDir.Size)
 			}
 			table := make([]byte, maxBytes)
 			n, _ := ra.ReadAt(table, baseOff)
@@ -159,7 +159,11 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 				}
 				nameRVA := dllNameAddr
 				if attrs&1 == 0 && uint64(dllNameAddr) > imageBase {
-					nameRVA = uint32(uint64(dllNameAddr) - imageBase)
+					diff := uint64(dllNameAddr) - imageBase
+					if diff > 0xffffffff {
+						continue
+					}
+					nameRVA = uint32(diff)
 				}
 				if name := readCStringAtRVA(f.Sections, ra, nameRVA); name != "" {
 					addDLL(name)
@@ -174,27 +178,35 @@ func readPEImportedDLLs(f *pe.File, ra io.ReaderAt) []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-func rvaToFileOffset(sections []*pe.Section, rva uint32) (int64, bool) {
+func rvaToFileOffset(sections []*pe.Section, rva uint32) (off, avail int64, ok bool) {
+	rva64 := uint64(rva)
 	for _, s := range sections {
-		span := max(s.Size, s.VirtualSize)
-		if rva >= s.VirtualAddress && rva < s.VirtualAddress+span {
-			rel := rva - s.VirtualAddress
-			if rel >= s.Size {
-				return 0, false
+		va := uint64(s.VirtualAddress)
+		span := uint64(max(s.Size, s.VirtualSize))
+		if rva64 >= va && rva64 < va+span {
+			rel := rva64 - va
+			if rel >= uint64(s.Size) {
+				return 0, 0, false
 			}
-			return int64(s.Offset) + int64(rel), true
+			fileOff := uint64(s.Offset) + rel
+			remaining := uint64(s.Size) - rel
+			if fileOff > 1<<62 || remaining > 1<<62 {
+				return 0, 0, false
+			}
+			return int64(fileOff), int64(remaining), true
 		}
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 func readCStringAtRVA(sections []*pe.Section, ra io.ReaderAt, rva uint32) string {
-	off, ok := rvaToFileOffset(sections, rva)
-	if !ok {
+	off, avail, ok := rvaToFileOffset(sections, rva)
+	if !ok || avail <= 0 {
 		return ""
 	}
 	var buf [256]byte
-	n, err := ra.ReadAt(buf[:], off)
+	readLen := min(int64(len(buf)), avail)
+	n, err := ra.ReadAt(buf[:readLen], off)
 	if n == 0 && err != nil {
 		return ""
 	}

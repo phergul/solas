@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -62,6 +61,9 @@ func runPreview(args []string) int {
 		return 1
 	}
 
+	ctx, stop := cliContext()
+	defer stop()
+
 	var (
 		foundGame   *steam.Game
 		analysis    inspect.Analysis
@@ -70,6 +72,8 @@ func runPreview(args []string) int {
 	if g, a, findErr := findInstalledGame(*steamRoot, appID); findErr == nil {
 		foundGame = &g
 		analysis = a
+	} else if !errors.Is(findErr, errGameNotFound) {
+		fmt.Fprintf(os.Stderr, "solas preview: warning: failed to inspect installed game %s: %v\n", appID, findErr)
 	}
 
 	if foundGame == nil && !configured {
@@ -78,7 +82,7 @@ func runPreview(args []string) int {
 	}
 
 	if foundGame != nil {
-		catIdx := loadRenoDXCatalog(context.Background())
+		catIdx := loadRenoDXCatalog(ctx)
 		renodxMatch = catIdx.MatchGame(foundGame.AppID, foundGame.Name, foundGame.InstallDir, analysis)
 		if renodxMatch != nil {
 			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)

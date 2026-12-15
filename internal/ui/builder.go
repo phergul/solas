@@ -5,7 +5,9 @@ import (
 	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/glib"
+	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 )
 
@@ -143,6 +145,27 @@ func getEntryRow(builder *gtk.Builder, id string) *adw.EntryRow {
 
 func isDialogPresented(w *gtk.Widget) bool {
 	return w != nil && (w.GetMapped() || w.GetParent() != nil)
+}
+
+func setAccessibleLabel(w *gtk.Widget, label string) {
+	if w == nil {
+		return
+	}
+	var val gobject.Value
+	val.Init(gobject.TypeStringVal)
+	val.SetString(label)
+	defer val.Unset()
+	w.UpdatePropertyValue(1, []gtk.AccessibleProperty{gtk.AccessiblePropertyLabelValue}, []gobject.Value{val})
+}
+
+func copyToClipboard(text string) bool {
+	if display := gdk.DisplayGetDefault(); display != nil {
+		if clip := display.GetClipboard(); clip != nil {
+			clip.SetText(text)
+			return true
+		}
+	}
+	return false
 }
 
 func clearBoxChildren(box *gtk.Box) {

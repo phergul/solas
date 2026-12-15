@@ -98,8 +98,13 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	}
 
 	optiLatest, err := client.ResolveOptiScalerRelease(t.Context(), "", nil)
-	if err != nil || optiLatest.Version != "v0.7.7-pre11" || optiLatest.AssetURL != "https://example.invalid/opti.7z" {
-		t.Fatalf("ResolveOptiScalerRelease(latest) = (%+v, %v), want v0.7.7-pre11 with .7z URL", optiLatest, err)
+	if err != nil || optiLatest.Version != "v0.7.6" || optiLatest.AssetURL != "https://example.invalid/opti76.7z" {
+		t.Fatalf("ResolveOptiScalerRelease(latest) = (%+v, %v), want stable v0.7.6", optiLatest, err)
+	}
+
+	optiPre, err := client.ResolveOptiScalerRelease(t.Context(), "0.7.7-pre11", nil)
+	if err != nil || optiPre.Version != "v0.7.7-pre11" || optiPre.AssetURL != "https://example.invalid/opti.7z" {
+		t.Fatalf("ResolveOptiScalerRelease(pinned prerelease) = (%+v, %v), want v0.7.7-pre11 with .7z URL", optiPre, err)
 	}
 
 	optiPinned, err := client.ResolveOptiScalerRelease(t.Context(), "0.7.6", nil)
@@ -169,5 +174,80 @@ func TestOptiScalerReleaseParsesDigestAndRejectsInsecureHTTP(t *testing.T) {
 	}
 	if err := validateCatalogURL("file:///etc/passwd"); err == nil {
 		t.Fatalf("expected non-HTTP scheme URL to be rejected")
+	}
+}
+
+func TestCompareVersionsDescAndOptiScalerAssetScoring(t *testing.T) {
+	if CompareVersionsDesc("v0.7.7", "v0.7.7-pre11") >= 0 {
+		t.Fatalf("expected stable v0.7.7 to sort newer than v0.7.7-pre11")
+	}
+	if CompareVersionsDesc("v0.7.7-pre11", "v0.7.7-pre9") >= 0 {
+		t.Fatalf("expected v0.7.7-pre11 to sort newer than v0.7.7-pre9")
+	}
+	if scoreOptiScalerAsset("OptiScaler_v0.7.7.7z") <= scoreOptiScalerAsset("OptiScaler_v0.7.7_PDB.7z") {
+		t.Fatalf("expected main archive to score higher than PDB archive")
+	}
+	if scoreOptiScalerAsset("OptiScaler_v0.7.7.7z") <= scoreOptiScalerAsset("OptiScaler_v0.7.7_Debug.7z") {
+		t.Fatalf("expected main archive to score higher than Debug archive")
+	}
+}
+
+func TestCatalogETag304RateLimitAndNoRefreshAmplification(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Header.Get("If-None-Match") == `"etag-1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"etag-1"`)
+		switch r.URL.Path {
+		case "/reshade":
+			_, _ = w.Write([]byte(`[{"name": "v6.4.1"}]`))
+		case "/optiscaler":
+			_, _ = w.Write([]byte(`[{"tag_name": "v0.7.6", "assets": [{"name": "OptiScaler_v0.7.6.7z", "browser_download_url": "https://example.invalid/opti76.7z"}]}]`))
+		case "/renodx-mods":
+			_, _ = w.Write([]byte(`| Name | Snapshot |` + "\n" + `| --- | --- |` + "\n" + `| Test | [dl](https://example.invalid/renodx-test.addon64) |`))
+		case "/renodx-snapshot":
+			_, _ = w.Write([]byte(`{"tag_name":"snapshot","assets":[]}`))
+		case "/shaders":
+			_, _ = w.Write([]byte(sampleEffectPackagesINI))
+		case "/ratelimit":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", "1700000000")
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(filepath.Join(t.TempDir(), "catalog.json"))
+	client.HTTPClient = srv.Client()
+	client.ReShadeTagsURL = srv.URL + "/reshade"
+	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.RenoDXModsURL = srv.URL + "/renodx-mods"
+	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.ShaderPacksURL = srv.URL + "/shaders"
+
+	if _, err := client.Refresh(t.Context()); err != nil {
+		t.Fatalf("first Refresh failed: %v", err)
+	}
+	if _, err := client.Refresh(t.Context()); err != nil {
+		t.Fatalf("second Refresh (304) failed: %v", err)
+	}
+	hitsBefore := hits
+	if _, err := client.ResolveOptiScalerRelease(t.Context(), "v0.1.0-missing", nil); err == nil {
+		t.Fatalf("expected error for missing pinned OptiScaler version")
+	}
+	if hits != hitsBefore {
+		t.Fatalf("expected fresh index not to trigger refresh for missing pinned OptiScaler version (hits %d -> %d)", hitsBefore, hits)
+	}
+
+	// Verify rate-limit detection.
+	client.ReShadeTagsURL = srv.URL + "/ratelimit"
+	_, _, _, err := client.doGetConditional(t.Context(), srv.URL+"/ratelimit", "application/json", "")
+	if err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
+		t.Fatalf("expected rate-limit error mentioning GITHUB_TOKEN, got %v", err)
 	}
 }

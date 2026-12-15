@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
-	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/glib"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
@@ -54,6 +53,7 @@ type Detail struct {
 
 	artMu      sync.Mutex
 	artGen     uint64
+	artCancel  context.CancelFunc
 	pendingArt *heroArtResult
 
 	controls *detailControls
@@ -63,6 +63,7 @@ type Detail struct {
 	hostInfo          host.Info
 	actions           Actions
 	notifyToast       func(string)
+	notifyToastAction func(title, buttonLabel, actionName string)
 	showError         errorDialogPresenter
 	onEntryUpdated    func(GameEntry)
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis)
@@ -78,14 +79,19 @@ type Detail struct {
 	hasPendingSave bool
 	pendingSaveCfg config.GameConfig
 
+	playWarnDialog *adw.AlertDialog
+	resetDialog    *adw.AlertDialog
+
 	// Retained GTK/GLib signal closures.
-	cbInfoClicked     func(gtk.Button)
-	cbPlayClicked     func(gtk.Button)
-	cbResetClicked    func(gtk.Button)
-	cbCopyHookClicked func(gtk.Button)
-	cbAutoHookClicked func(gtk.Button)
-	onHeroArtReady    glib.SourceFunc
-	onSaveTimer       glib.SourceFunc
+	cbInfoClicked      func(gtk.Button)
+	cbPlayClicked      func(gtk.Button)
+	cbResetClicked     func(gtk.Button)
+	cbCopyHookClicked  func(gtk.Button)
+	cbAutoHookClicked  func(gtk.Button)
+	cbPlayWarnResponse func(adw.AlertDialog, string)
+	cbResetResponse    func(adw.AlertDialog, string)
+	onHeroArtReady     glib.SourceFunc
+	onSaveTimer        glib.SourceFunc
 }
 
 func newDetail(
@@ -95,6 +101,7 @@ func newDetail(
 	hostInfo host.Info,
 	actions Actions,
 	notifyToast func(string),
+	notifyToastAction func(title, buttonLabel, actionName string),
 	showError errorDialogPresenter,
 	onEntryUpdated func(GameEntry),
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis),
@@ -108,6 +115,7 @@ func newDetail(
 		hostInfo:          hostInfo,
 		actions:           actions,
 		notifyToast:       notifyToast,
+		notifyToastAction: notifyToastAction,
 		showError:         showError,
 		onEntryUpdated:    onEntryUpdated,
 		onAnalysisUpdated: onAnalysisUpdated,
@@ -173,6 +181,8 @@ func newDetail(
 		showError,
 		d.currentState,
 		d.handleAnalysisRefreshed,
+		d.handleModBusyChanged,
+		d.handleModsRestored,
 	)
 	d.wireActionButtons()
 
@@ -190,36 +200,48 @@ func (d *Detail) wireActionButtons() {
 		d.titleButton.ConnectClicked(&d.cbInfoClicked)
 	}
 
+	d.cbPlayWarnResponse = func(_ adw.AlertDialog, response string) {
+		d.playWarnDialog = nil
+		if response == "launch" {
+			d.launchCurrentGame()
+		}
+	}
+	d.cbResetResponse = func(_ adw.AlertDialog, response string) {
+		d.resetDialog = nil
+		if response == "reset" {
+			d.performReset()
+		}
+	}
+
 	if d.btnPlay != nil {
 		d.cbPlayClicked = func(_ gtk.Button) {
 			if !d.hasCurrent || d.actions.PlayGame == nil {
 				return
 			}
-			if err := d.actions.PlayGame(d.current.Game.AppID); err != nil {
-				d.toast("Failed to launch game: " + err.Error())
+			d.controls.commitPendingEntries()
+			d.FlushPendingSave()
+
+			hasPendingMods := d.modOps != nil && d.modOps.hasPendingChanges()
+			needsSteamLink := !d.currentCfg.IsDefault() && !steam.IsHooked(d.current.Game.LaunchOptions)
+			if (hasPendingMods || needsSteamLink) && d.parentWindow != nil {
+				d.confirmPlayWithWarnings(hasPendingMods, needsSteamLink)
 				return
 			}
-			d.toast("Launching " + d.current.Game.Name + " via Steam")
+			d.launchCurrentGame()
 		}
 		d.btnPlay.ConnectClicked(&d.cbPlayClicked)
 	}
 
 	if d.btnReset != nil {
 		d.cbResetClicked = func(_ gtk.Button) {
-			if !d.hasCurrent {
+			if !d.hasCurrent || (d.modOps != nil && d.modOps.busy) {
 				return
 			}
-			d.cancelPendingSave()
-			if d.actions.ResetConfig != nil {
-				if err := d.actions.ResetConfig(d.current.Game.AppID); err != nil {
-					d.toast("Reset failed: " + err.Error())
-					return
-				}
+			if d.parentWindow != nil {
+				d.confirmReset()
+				return
 			}
-			d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
-			d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
-			d.refreshPreview()
-			d.toast("Reset preferences for " + d.current.Game.Name)
+			d.performReset()
 		}
 		d.btnReset.ConnectClicked(&d.cbResetClicked)
 	}
@@ -229,18 +251,7 @@ func (d *Detail) wireActionButtons() {
 			d.btnCopyHook.SetTooltipText(fmt.Sprintf("Copy '%s' to clipboard", d.actions.HookCommand()))
 		}
 		d.cbCopyHookClicked = func(_ gtk.Button) {
-			hookCmd := "solas run -- %command%"
-			if d.actions.HookCommand != nil {
-				hookCmd = d.actions.HookCommand()
-			}
-			if display := gdk.DisplayGetDefault(); display != nil {
-				if clip := display.GetClipboard(); clip != nil {
-					clip.SetText(hookCmd)
-					d.toast("Copied launch option to clipboard")
-					return
-				}
-			}
-			d.toast("Launch option: " + hookCmd)
+			d.CopyHookCommand()
 		}
 		d.btnCopyHook.ConnectClicked(&d.cbCopyHookClicked)
 	}
@@ -279,7 +290,11 @@ func (d *Detail) handlePendingAutoHook(out autoHookResult) {
 	if out.err != nil {
 		d.updateHookStatus()
 		if errors.Is(out.err, steam.ErrSteamRunning) {
-			d.toast("Close Steam before updating Steam launch options")
+			if d.notifyToastAction != nil {
+				d.notifyToastAction("Close Steam before updating Steam launch options", "Copy", "app.copy-hook")
+			} else {
+				d.toast("Close Steam before updating Steam launch options")
+			}
 		} else if d.showError != nil {
 			d.showError("Steam Update Failed", "Could not update Steam launch options for "+out.entry.Game.Name+".", out.err.Error())
 		} else {
@@ -306,6 +321,106 @@ func (d *Detail) handlePendingAutoHook(out autoHookResult) {
 	} else {
 		d.toast("Updated Steam launch options (backup created)")
 	}
+}
+
+func (d *Detail) CopyHookCommand() {
+	hookCmd := "solas run -- %command%"
+	if d.actions.HookCommand != nil {
+		hookCmd = d.actions.HookCommand()
+	}
+	if copyToClipboard(hookCmd) {
+		d.toast("Copied launch option to clipboard")
+		return
+	}
+	d.toast("Launch option: " + hookCmd)
+}
+
+func (d *Detail) launchCurrentGame() {
+	if !d.hasCurrent || d.actions.PlayGame == nil {
+		return
+	}
+	if err := d.actions.PlayGame(d.current.Game.AppID); err != nil {
+		d.toast("Failed to launch game: " + err.Error())
+		return
+	}
+	d.toast("Launching " + d.current.Game.Name + " via Steam")
+}
+
+func (d *Detail) confirmPlayWithWarnings(hasPendingMods, needsSteamLink bool) {
+	if d.playWarnDialog != nil {
+		return
+	}
+	var heading, body string
+	switch {
+	case hasPendingMods && needsSteamLink:
+		heading = "Unapplied Changes and Steam Not Linked"
+		body = fmt.Sprintf(
+			"%s has unapplied mod changes and Steam launch options are not linked to Solas. Your mod and runtime settings will not take effect until you apply mods and link Steam.",
+			d.current.Game.Name,
+		)
+	case hasPendingMods:
+		heading = "Unapplied Mod Changes"
+		body = fmt.Sprintf(
+			"%s has unapplied graphics mod changes. Launch anyway without applying them?",
+			d.current.Game.Name,
+		)
+	default:
+		heading = "Steam Launch Options Not Linked"
+		body = fmt.Sprintf(
+			"Steam is not linked to Solas for %s. Your HDR and runtime settings will not take effect until you set the Steam launch option.",
+			d.current.Game.Name,
+		)
+	}
+
+	dlg := adw.NewAlertDialog(heading, body)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("launch", "Launch Anyway")
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+
+	d.playWarnDialog = dlg
+	dlg.ConnectResponse(&d.cbPlayWarnResponse)
+	dlg.Present(&d.parentWindow.Widget)
+}
+
+func (d *Detail) confirmReset() {
+	if d.resetDialog != nil || !d.hasCurrent {
+		return
+	}
+	body := fmt.Sprintf("Reset all HDR, runtime, and mod preferences for %s back to defaults?", d.current.Game.Name)
+	if d.modOps != nil && d.modOps.currentStatus.Applied {
+		body = fmt.Sprintf(
+			"Reset all HDR, runtime, and mod toggles for %s back to defaults? Deployed mod files on disk will remain until you click Restore.",
+			d.current.Game.Name,
+		)
+	}
+	dlg := adw.NewAlertDialog("Reset Preferences?", body)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("reset", "Reset")
+	dlg.SetResponseAppearance("reset", adw.ResponseDestructiveValue)
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+
+	d.resetDialog = dlg
+	dlg.ConnectResponse(&d.cbResetResponse)
+	dlg.Present(&d.parentWindow.Widget)
+}
+
+func (d *Detail) performReset() {
+	if !d.hasCurrent {
+		return
+	}
+	d.cancelPendingSave()
+	if d.actions.ResetConfig != nil {
+		if err := d.actions.ResetConfig(d.current.Game.AppID); err != nil {
+			d.toast("Reset failed: " + err.Error())
+			return
+		}
+	}
+	d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
+	d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+	d.refreshPreview()
+	d.toast("Reset preferences for " + d.current.Game.Name)
 }
 
 func (d *Detail) toast(msg string) {
@@ -342,6 +457,9 @@ func (d *Detail) ShowEmpty(title, description string) {
 }
 
 func (d *Detail) ShowGame(entry GameEntry) {
+	if d.hasCurrent && d.controls != nil {
+		d.controls.commitPendingEntries()
+	}
 	d.FlushPendingSave()
 
 	d.hasCurrent = true
@@ -353,6 +471,8 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		d.titleLabel.SetText(game.Name)
 	}
 	if d.titleButton != nil {
+		d.titleButton.SetTooltipText("Game Details: " + game.Name)
+		setAccessibleLabel(&d.titleButton.Widget, "Game Details for "+game.Name)
 		d.titleButton.SetVisible(true)
 	}
 	if d.headerActions != nil {
@@ -422,6 +542,9 @@ func (d *Detail) cancelPendingSave() {
 
 // FlushPendingSave commits any debounced config write immediately.
 func (d *Detail) FlushPendingSave() {
+	if d.hasCurrent && d.controls != nil {
+		d.controls.commitPendingEntries()
+	}
 	if d.saveTimer != 0 {
 		glib.SourceRemove(d.saveTimer)
 		d.saveTimer = 0
@@ -485,14 +608,51 @@ func (d *Detail) refreshPreview() {
 	d.preview.renderPlan(plan)
 
 	if d.btnReset != nil {
-		d.btnReset.SetSensitive(!d.currentCfg.IsDefault())
+		busy := d.modOps != nil && d.modOps.busy
+		d.btnReset.SetSensitive(!d.currentCfg.IsDefault() && !busy)
 	}
 	if d.modOps != nil {
 		d.modOps.syncState(plan)
 	}
+	d.updateHookStatus()
+}
+
+func (d *Detail) handleModBusyChanged(_ bool) {
+	if d.btnReset != nil && d.hasCurrent {
+		busy := d.modOps != nil && d.modOps.busy
+		d.btnReset.SetSensitive(!d.currentCfg.IsDefault() && !busy)
+	}
+}
+
+func (d *Detail) handleModsRestored(appID string) {
+	clearMods := func(cfg *config.GameConfig) {
+		cfg.Mods.ReShade = config.ReShadeOff
+		cfg.Mods.RenoDX = false
+		cfg.Mods.OptiScaler = false
+		cfg.Mods.ProxyDLL = ""
+		cfg.Mods.ProxyDLLAuto = false
+		cfg.Normalize()
+	}
+	if d.hasCurrent && d.current.Game.AppID == appID {
+		clearMods(&d.currentCfg)
+		d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+		d.scheduleSave(d.currentCfg)
+		d.FlushPendingSave()
+		d.refreshPreview()
+		return
+	}
+	if d.actions.LoadConfig != nil && d.actions.SaveConfig != nil {
+		if cfg, exists, err := d.actions.LoadConfig(appID); err == nil && exists {
+			clearMods(&cfg)
+			_ = d.actions.SaveConfig(cfg)
+		}
+	}
 }
 
 func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
+	if d.hasCurrent && d.controls != nil {
+		d.controls.commitPendingEntries()
+	}
 	d.FlushPendingSave()
 	if !d.hasCurrent {
 		return GameEntry{}, config.GameConfig{}, false
@@ -516,7 +676,8 @@ func (d *Detail) updateHookStatus() {
 	if !d.hasCurrent {
 		return
 	}
-	d.preview.renderHookStatus(d.current.Game.LaunchOptions)
+	hasOverrides := !d.currentCfg.IsDefault()
+	d.preview.renderHookStatus(d.current.Game.LaunchOptions, hasOverrides)
 
 	if d.btnAutoHook != nil {
 		canAutoHook := !d.hookBusy &&

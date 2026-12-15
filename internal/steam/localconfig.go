@@ -53,11 +53,18 @@ func FindLocalConfigPaths(steamRoot string) ([]string, error) {
 	}
 	items := make([]timedPath, 0, len(matches))
 	for _, p := range matches {
+		accountDir := filepath.Base(filepath.Dir(filepath.Dir(p)))
+		if accountDir == "0" || strings.EqualFold(accountDir, "anonymous") {
+			continue
+		}
 		var mt time.Time
 		if fi, statErr := os.Stat(p); statErr == nil {
 			mt = fi.ModTime()
 		}
 		items = append(items, timedPath{path: p, modTime: mt})
+	}
+	if len(items) == 0 {
+		return nil, nil
 	}
 
 	slices.SortFunc(items, func(a, b timedPath) int {
@@ -79,8 +86,8 @@ type launchOptEntry struct {
 	vdfPath string
 }
 
-// readAllLaunchOptions loads LaunchOptions for all apps under steamRoot in one pass per localconfig.vdf,
-// preserving first-file-wins precedence (most recently modified first) and returning the primary VDF path.
+// readAllLaunchOptions loads LaunchOptions from the active (most recently modified readable)
+// localconfig.vdf under steamRoot so games are never bound to a different Steam account's file.
 func readAllLaunchOptions(steamRoot string) (map[string]launchOptEntry, string) {
 	paths, err := FindLocalConfigPaths(steamRoot)
 	if err != nil || len(paths) == 0 {
@@ -88,26 +95,22 @@ func readAllLaunchOptions(steamRoot string) (map[string]launchOptEntry, string) 
 	}
 
 	firstPath := paths[0]
-	var out map[string]launchOptEntry
 	for _, p := range paths {
 		raw, readErr := os.ReadFile(p)
 		if readErr != nil {
 			continue
 		}
 		parsed, parseErr := readAllLaunchOptionsContent(string(raw))
-		if parseErr != nil || len(parsed) == 0 {
+		if parseErr != nil {
 			continue
 		}
-		if out == nil {
-			out = make(map[string]launchOptEntry, len(parsed))
-		}
+		out := make(map[string]launchOptEntry, len(parsed))
 		for appID, opts := range parsed {
-			if _, exists := out[appID]; !exists {
-				out[appID] = launchOptEntry{options: opts, vdfPath: p}
-			}
+			out[appID] = launchOptEntry{options: opts, vdfPath: p}
 		}
+		return out, p
 	}
-	return out, firstPath
+	return nil, firstPath
 }
 
 // ReadLaunchOptions finds the active localconfig.vdf under steamRoot and reads LaunchOptions for appID.
@@ -127,6 +130,7 @@ func ReadLaunchOptions(steamRoot, appID string) (string, string, error) {
 		if found {
 			return opts, p, nil
 		}
+		return "", p, nil
 	}
 	return "", firstPath, nil
 }
@@ -177,12 +181,16 @@ func IsHooked(launchOptions string) bool {
 }
 
 // HookLaunchOptions replaces existing Steam LaunchOptions with a clean `<solas> run -- %command%` hook,
-// leaving an already-clean Solas hook unchanged.
+// updating the binary path when an explicit solasBin path differs from the existing hook.
 func HookLaunchOptions(existing, solasBin string) string {
+	bin := strings.TrimSpace(solasBin)
+	want := HookCommand(bin)
 	if IsHooked(existing) {
-		return existing
+		if bin == "" || strings.EqualFold(bin, "solas") || strings.TrimSpace(existing) == want {
+			return existing
+		}
 	}
-	return HookCommand(solasBin)
+	return want
 }
 
 // HookLocalConfig backs up vdfPath and surgically hooks appID's LaunchOptions.

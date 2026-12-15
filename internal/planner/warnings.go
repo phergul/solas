@@ -26,6 +26,7 @@ const (
 	WarnRenoDXNoMatch          = "renodx_no_match"
 	WarnOptiScalerX86          = "optiscaler_x86_unsupported"
 	WarnFSR4NonDX12            = "fsr4_non_dx12"
+	WarnProxyDLLCollision      = "proxy_dll_collision"
 )
 
 // Warning describes a safety or compatibility notice computed for a Plan.
@@ -86,6 +87,16 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 				Code:     WarnFSR4NonDX12,
 				Severity: SeverityInfo,
 				Message:  "FSR 4 upgrade targets DirectX 12 games with FSR 3.1+, but DX12 was not detected.",
+			})
+		}
+	}
+
+	if cfg.Mods.AnyEnabled() {
+		if p := normalizeProxyDLL(cfg.Mods.ProxyDLL); p != "" && proxyCollidesWithChain(p, cfg.Mods) {
+			plan.Warnings = append(plan.Warnings, Warning{
+				Code:     WarnProxyDLLCollision,
+				Severity: SeverityWarning,
+				Message:  fmt.Sprintf("Configured proxy DLL %q collides with a chained mod DLL; using %s instead.", p, plan.PrimaryProxy.Filename),
 			})
 		}
 	}

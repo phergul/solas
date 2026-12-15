@@ -686,3 +686,42 @@ func TestListRenoDXAddonsDoesNotAttachSnapshotSHA256ToCustomURL(t *testing.T) {
 		t.Fatalf("expected empty SHA256 for non-snapshot URL, got %q", opts[0].SHA256)
 	}
 }
+
+func TestRenoDXStrictSlugGodotNFDAndMarkdownIgnores(t *testing.T) {
+	md := "# Mods\n\n" +
+		"```markdown\n" +
+		"| Name | Snapshot |\n" +
+		"| --- | --- |\n" +
+		"| Fake Code Block Game | [dl](https://example.invalid/renodx-fake.addon64) |\n" +
+		"```\n\n" +
+		"<!--\n" +
+		"| Commented Game | [dl](https://example.invalid/renodx-commented.addon64) |\n" +
+		"-->\n\n" +
+		"| Name | Snapshot |\n" +
+		"| --- | --- |\n" +
+		"| V Rising | [dl](https://example.invalid/renodx-vrising.addon64) |\n" +
+		"| X-Men Origins | [dl](https://example.invalid/renodx-xmenorigins.addon64) |\n" +
+		"| Pokémon Legends | [dl](https://example.invalid/renodx-pokemonlegends.addon64) |\n" +
+		"| Godot | [dl](https://example.invalid/renodx-godot.addon64) |\n"
+
+	mods := ParseRenoDXModsMarkdown(md)
+	if len(mods) != 4 {
+		t.Fatalf("expected 4 mods (skipping code fence and HTML comment), got %d: %+v", len(mods), mods)
+	}
+
+	idx := Index{RenoDX: mods}
+	if m, ok := idx.MatchRenoDX("", "V Rising", inspect.ArchX64); !ok || m.AddonName != "renodx-vrising.addon64" {
+		t.Errorf("V Rising match = (%+v, %v)", m, ok)
+	}
+	if m, ok := idx.MatchRenoDX("", "X-Men Origins", inspect.ArchX64); !ok || m.AddonName != "renodx-xmenorigins.addon64" {
+		t.Errorf("X-Men Origins match = (%+v, %v)", m, ok)
+	}
+	// NFD decomposed 'e' + combining acute accent U+0301.
+	if m, ok := idx.MatchRenoDX("", "Poke\u0301mon Legends", inspect.ArchX64); !ok || m.AddonName != "renodx-pokemonlegends.addon64" {
+		t.Errorf("NFD Pokemon match = (%+v, %v)", m, ok)
+	}
+	// Generic Godot fallback.
+	if m, ok := idx.MatchRenoDXForGame(MatchQuery{GameName: "Unknown Indie", Engine: inspect.EngineGodot, Arch: inspect.ArchX64}); !ok || !m.Generic || m.AddonName != "renodx-godot.addon64" {
+		t.Errorf("Godot generic fallback = (%+v, %v)", m, ok)
+	}
+}

@@ -30,17 +30,12 @@ Adw.ApplicationWindow main_window {
           [top]
           Adw.HeaderBar sidebar_header_bar {
             [start]
-            MenuButton sidebar_menu_button {
-              icon-name: "open-menu-symbolic";
-              tooltip-text: "Main Menu";
-              popover: PopoverMenu {
-                menu-model: primary_menu;
-                halign: start;
-                has-arrow: false;
-              };
+            Button rescan_button {
+              icon-name: "view-refresh-symbolic";
+              tooltip-text: "Rescan Steam libraries (Ctrl+R)";
 
               accessibility {
-                label: "Main Menu";
+                label: "Rescan Steam libraries";
               }
             }
 
@@ -49,12 +44,17 @@ Adw.ApplicationWindow main_window {
             };
 
             [end]
-            Button rescan_button {
-              icon-name: "view-refresh-symbolic";
-              tooltip-text: "Rescan Steam libraries";
+            MenuButton sidebar_menu_button {
+              icon-name: "open-menu-symbolic";
+              tooltip-text: "Main Menu";
+              popover: PopoverMenu {
+                menu-model: primary_menu;
+                halign: end;
+                has-arrow: false;
+              };
 
               accessibility {
-                label: "Rescan Steam libraries";
+                label: "Main Menu";
               }
             }
           }
@@ -70,6 +70,7 @@ Adw.ApplicationWindow main_window {
 
               SearchEntry sidebar_search {
                 placeholder-text: "Filter games…";
+                tooltip-text: "Filter games (Ctrl+F)";
                 hexpand: true;
 
                 accessibility {
@@ -146,10 +147,22 @@ Adw.ApplicationWindow main_window {
                 label: "Open Game Details";
               }
 
-              child: Label detail_title_label {
-                label: "";
-                ellipsize: end;
-                styles ["heading"]
+              child: Box {
+                orientation: horizontal;
+                spacing: 6;
+                valign: center;
+
+                Label detail_title_label {
+                  label: "";
+                  ellipsize: end;
+                  styles ["heading"]
+                }
+
+                Image {
+                  icon-name: "info-outline-symbolic";
+                  valign: center;
+                  styles ["dimmed"]
+                }
               };
             };
 
@@ -205,9 +218,20 @@ Adw.ApplicationWindow main_window {
                   condition ("min-width: 940sp")
 
                   setters {
+                    detail_clamp.maximum-size: 1440;
+                    detail_clamp.tightening-threshold: 1100;
                     detail_columns.orientation: horizontal;
                     detail_columns.homogeneous: true;
                     detail_columns.spacing: 24;
+                  }
+                }
+
+                Adw.Breakpoint {
+                  condition ("max-width: 500sp")
+
+                  setters {
+                    detail_clamp.margin-start: 12;
+                    detail_clamp.margin-end: 12;
                   }
                 }
 
@@ -215,9 +239,9 @@ Adw.ApplicationWindow main_window {
                   hscrollbar-policy: never;
                   vexpand: true;
 
-                  child: Adw.Clamp {
-                    maximum-size: 1440;
-                    tightening-threshold: 1100;
+                  child: Adw.Clamp detail_clamp {
+                    maximum-size: 660;
+                    tightening-threshold: 540;
                     margin-start: 24;
                     margin-end: 24;
                     margin-top: 4;
@@ -267,7 +291,7 @@ Adw.ApplicationWindow main_window {
                             visible: false;
 
                             child: Box hero_logo_spacer {
-                              width-request: 360;
+                              width-request: 240;
                               height-request: 84;
                             };
 
@@ -284,7 +308,12 @@ Adw.ApplicationWindow main_window {
                             label: "";
                             xalign: 0;
                             wrap: true;
+                            accessible-role: heading;
                             styles ["title-1", "hero-title"]
+
+                            accessibility {
+                              level: 1;
+                            }
                           }
 
                           Adw.WrapBox hero_badges_box {
@@ -303,7 +332,7 @@ Adw.ApplicationWindow main_window {
                           valign: center;
 
                           Button btn_copy_hook {
-                            label: "_Copy Launch Option";
+                            label: "_Copy";
                             use-underline: true;
                             tooltip-text: "Copy 'solas run -- %command%' to clipboard";
                           }
@@ -321,6 +350,14 @@ Adw.ApplicationWindow main_window {
                           subtitle-selectable: true;
                           use-markup: false;
                           styles ["property"]
+
+                          [suffix]
+                          Label lbl_hook_badge {
+                            label: "Action Needed";
+                            visible: false;
+                            valign: center;
+                            styles ["caption", "status-pill", "status-pill-pending"]
+                          }
                         }
 
                         Adw.ExpanderRow row_launch_preview {
@@ -437,9 +474,9 @@ Adw.ApplicationWindow main_window {
                             orientation: vertical;
                             spacing: 6;
 
-                            Box {
-                              orientation: horizontal;
-                              spacing: 8;
+                            Adw.WrapBox {
+                              child-spacing: 8;
+                              line-spacing: 6;
 
                               Box {
                                 orientation: horizontal;
@@ -464,6 +501,7 @@ Adw.ApplicationWindow main_window {
                               Box {
                                 orientation: horizontal;
                                 spacing: 6;
+                                halign: end;
                                 valign: center;
 
                                 Button btn_restore_mods {
@@ -520,6 +558,19 @@ Adw.ApplicationWindow main_window {
                                 subtitle: "Native HDR tone-mapping addon";
                                 show-enable-switch: true;
                                 use-markup: false;
+
+                                [suffix]
+                                Button btn_renodx_browse {
+                                  icon-name: "system-search-symbolic";
+                                  tooltip-text: "Browse RenoDX addons…";
+                                  valign: center;
+                                  visible: false;
+                                  styles ["flat"]
+
+                                  accessibility {
+                                    label: "Browse RenoDX addons";
+                                  }
+                                }
 
                                 Adw.ActionRow row_mod_renodx_addon {
                                   title: "Addon";
@@ -643,17 +694,25 @@ Adw.ApplicationWindow main_window {
 
             Separator {}
 
-            Adw.Clamp {
-              maximum-size: 1440;
-              tightening-threshold: 1100;
-              margin-start: 24;
-              margin-end: 24;
-              margin-top: 10;
-              margin-bottom: 12;
+            ScrolledWindow {
+              hscrollbar-policy: never;
+              vscrollbar-policy: automatic;
+              propagate-natural-height: true;
+              max-content-height: 150;
 
-              child: Box plan_warnings_box {
-                orientation: vertical;
-                spacing: 8;
+              child: Adw.Clamp {
+                maximum-size: 1440;
+                tightening-threshold: 1100;
+                margin-start: 24;
+                margin-end: 24;
+                margin-top: 10;
+                margin-bottom: 12;
+
+                child: Box plan_warnings_box {
+                  orientation: vertical;
+                  spacing: 8;
+                  accessible-role: status;
+                };
               };
             }
           }
@@ -666,6 +725,7 @@ Adw.ApplicationWindow main_window {
 menu primary_menu {
   section {
     item ("_Preferences", "app.preferences")
+    item ("_Keyboard Shortcuts", "app.shortcuts")
     item ("_About", "app.about")
   }
 }

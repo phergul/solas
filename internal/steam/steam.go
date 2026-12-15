@@ -142,6 +142,10 @@ func ScanRoots(roots []Root) ([]Game, error) {
 				if err != nil {
 					continue
 				}
+				// Steam StateFlags bit 4 (StateFullyInstalled) marks an installed game.
+				if manifest.HasStateFlags && manifest.StateFlags&4 == 0 {
+					continue
+				}
 				if isSteamTool(manifest.AppID, manifest.Name, manifest.InstallDir) {
 					continue
 				}
@@ -251,11 +255,7 @@ func isSteamTool(appID, name, installDir string) bool {
 	lowerDir := strings.ToLower(strings.TrimSpace(installDir))
 
 	switch {
-	case strings.HasPrefix(lowerName, "proton "),
-		strings.HasPrefix(lowerName, "proton-"),
-		lowerName == "proton",
-		strings.HasPrefix(lowerDir, "proton "),
-		strings.HasPrefix(lowerDir, "proton-"):
+	case isProtonRuntimeName(lowerName), isProtonRuntimeName(lowerDir):
 		return true
 	case strings.HasPrefix(lowerName, "steam linux runtime"):
 		return true
@@ -263,6 +263,25 @@ func isSteamTool(appID, name, installDir string) bool {
 		return true
 	}
 
+	return false
+}
+
+func isProtonRuntimeName(lower string) bool {
+	if lower == "proton" || strings.HasPrefix(lower, "proton-") || strings.HasPrefix(lower, "proton -") || strings.HasPrefix(lower, "ge-proton") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(lower, "proton ")
+	if !ok || rest == "" {
+		return false
+	}
+	if rest[0] >= '0' && rest[0] <= '9' {
+		return true
+	}
+	firstWord, _, _ := strings.Cut(rest, " ")
+	switch firstWord {
+	case "experimental", "hotfix", "next", "easyanticheat", "battleye", "ge", "cachyos", "sniper":
+		return true
+	}
 	return false
 }
 

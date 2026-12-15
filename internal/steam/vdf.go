@@ -16,12 +16,13 @@ import (
 
 // AppManifest holds the read-only metadata parsed from an appmanifest_<appid>.acf file.
 type AppManifest struct {
-	AppID       string
-	Name        string
-	InstallDir  string
-	SizeOnDisk  int64
-	StateFlags  int
-	LastUpdated int64
+	AppID         string
+	Name          string
+	InstallDir    string
+	SizeOnDisk    int64
+	StateFlags    int
+	HasStateFlags bool
+	LastUpdated   int64
 }
 
 // ParseLibraryFolders reads a Steam libraryfolders.vdf file and returns the configured library paths.
@@ -111,13 +112,15 @@ func ParseAppManifestReader(r io.Reader) (AppManifest, error) {
 		return AppManifest{}, fmt.Errorf("AppState section not found")
 	}
 
+	stateFlagsRaw := strings.TrimSpace(lookupStringCI(state, "StateFlags"))
 	manifest := AppManifest{
-		AppID:       strings.TrimSpace(lookupStringCI(state, "appid")),
-		Name:        strings.TrimSpace(lookupStringCI(state, "name")),
-		InstallDir:  strings.TrimSpace(lookupStringCI(state, "installdir")),
-		SizeOnDisk:  parseInt64(lookupStringCI(state, "SizeOnDisk")),
-		StateFlags:  int(parseInt64(lookupStringCI(state, "StateFlags"))),
-		LastUpdated: parseInt64(lookupStringCI(state, "LastUpdated")),
+		AppID:         strings.TrimSpace(lookupStringCI(state, "appid")),
+		Name:          strings.TrimSpace(lookupStringCI(state, "name")),
+		InstallDir:    strings.TrimSpace(lookupStringCI(state, "installdir")),
+		SizeOnDisk:    parseInt64(lookupStringCI(state, "SizeOnDisk")),
+		StateFlags:    int(parseInt64(stateFlagsRaw)),
+		HasStateFlags: stateFlagsRaw != "",
+		LastUpdated:   parseInt64(lookupStringCI(state, "LastUpdated")),
 	}
 
 	if manifest.AppID == "" {

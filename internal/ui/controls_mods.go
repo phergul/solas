@@ -39,12 +39,17 @@ func (c *detailControls) updateRenoDXAddonRow() {
 		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("Automatic (%s)", c.currentRenoDX.AddonName))
 	case hasOptions:
 		c.rowModRenoDXAddon.SetSubtitle("None selected")
+	case !c.catalogIdx.HasRenoDXData():
+		c.rowModRenoDXAddon.SetSubtitle("Open Preferences -> Check for Updates to fetch addons")
 	default:
 		c.rowModRenoDXAddon.SetSubtitle("No catalog addons available")
 	}
 
 	if c.btnRenoDXAddonReset != nil {
 		c.btnRenoDXAddonReset.SetVisible(c.userRenoDXOverride != "")
+	}
+	if c.btnRenoDXBrowse != nil {
+		c.btnRenoDXBrowse.SetVisible(len(c.renodxOptions) > 0)
 	}
 }
 
@@ -53,6 +58,7 @@ func (c *detailControls) updateRenoDXRowSubtitle(enabled bool) {
 		return
 	}
 	hasCatalogOptions := len(c.renodxOptions) > 0
+	catalogLoaded := c.catalogIdx.HasRenoDXData()
 	switch {
 	case c.userRenoDXOverride != "":
 		c.rowModRenoDX.SetSubtitle(fmt.Sprintf("%s (Override)", c.userRenoDXOverride))
@@ -70,6 +76,9 @@ func (c *detailControls) updateRenoDXRowSubtitle(enabled bool) {
 	case hasCatalogOptions:
 		c.rowModRenoDX.SetSubtitle("No automatic match")
 		c.rowModRenoDX.SetSensitive(true)
+	case !catalogLoaded:
+		c.rowModRenoDX.SetSubtitle("Catalog not loaded (check Preferences -> Check for Updates)")
+		c.rowModRenoDX.SetSensitive(enabled)
 	case enabled:
 		c.rowModRenoDX.SetSubtitle("No matching addon in catalog")
 		c.rowModRenoDX.SetSensitive(true)

@@ -44,7 +44,7 @@ func TestPatchINIContentPreservationAndIdempotency(t *testing.T) {
 		"; ReShade user configuration\r\n",
 		"# Keep this comment intact\r\n",
 		"PresetPath = .\\MyPreset.ini\r\n",
-		`EffectSearchPaths = .\,Z:\home\user\.local\share\solas\shaders\Shaders\**` + "\r\n",
+		`EffectSearchPaths = .\OldShaders,.\,Z:\home\user\.local\share\solas\shaders\Shaders\**` + "\r\n",
 		`TextureSearchPaths=.\,Z:\home\user\.local\share\solas\shaders\Textures\**` + "\r\n",
 		"[INPUT]\r\nKeyOverlay=36,0,0,0\r\n",
 		"[ADDON]\r\nAddonPath=.\\\r\n",
@@ -246,5 +246,21 @@ func TestOptiScalerINISettingsSurgicalPatchAndIdempotency(t *testing.T) {
 		if !strings.Contains(patched2, want) {
 			t.Errorf("transitioned OptiScaler.ini missing %q:\n%s", want, patched2)
 		}
+	}
+}
+
+func TestPatchINIContentPreservesInlineComments(t *testing.T) {
+	original := "[Plugins]\nLoadReshade = false  ; toggle reshade chaining\n"
+	patched, changed := PatchINIContent(original, OptiScalerINISettings(true))
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	want := "[Plugins]\nLoadReshade = true  ; toggle reshade chaining\n"
+	if patched != want {
+		t.Fatalf("patched = %q, want %q", patched, want)
+	}
+	patched2, changed2 := PatchINIContent(patched, OptiScalerINISettings(true))
+	if changed2 || patched2 != patched {
+		t.Fatalf("expected idempotent re-patch with inline comment (changed=%v, got=%q)", changed2, patched2)
 	}
 }

@@ -42,12 +42,16 @@ var (
 
 // InstalledShaderPack records a shader pack installed under ~/.local/share/solas/shaders/.
 type InstalledShaderPack struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	DownloadURL   string    `json:"download_url"`
-	InstalledAt   time.Time `json:"installed_at,omitzero"`
-	ArchiveSHA256 string    `json:"archive_sha256,omitempty"`
-	Files         []string  `json:"files,omitempty"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	DownloadURL        string    `json:"download_url"`
+	InstallPath        string    `json:"install_path,omitempty"`
+	TextureInstallPath string    `json:"texture_install_path,omitempty"`
+	EffectFiles        []string  `json:"effect_files,omitempty"`
+	DenyEffectFiles    []string  `json:"deny_effect_files,omitempty"`
+	InstalledAt        time.Time `json:"installed_at,omitzero"`
+	ArchiveSHA256      string    `json:"archive_sha256,omitempty"`
+	Files              []string  `json:"files,omitempty"`
 }
 
 // ShaderManifest persists installed shader pack metadata and file ownership in installed.json.
@@ -175,43 +179,57 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 		}
 	}
 
-	// Skip extraction when the exact same archive is already installed and all owned files exist.
-	if prev != nil && prev.ArchiveSHA256 != "" && prev.ArchiveSHA256 == archiveSHA && s.allFilesPresent(prev.Files) {
+	normInstallPath := catalog.NormalizeShaderSubdir(pack.InstallPath, "shaders")
+	normTexPath := catalog.NormalizeShaderSubdir(pack.TextureInstallPath, "textures")
+
+	// Skip extraction when the exact same archive and layout filters are already installed
+	// and all owned files exist.
+	if prev != nil && prev.ArchiveSHA256 != "" && prev.ArchiveSHA256 == archiveSHA &&
+		prev.InstallPath == normInstallPath &&
+		prev.TextureInstallPath == normTexPath &&
+		slices.Equal(prev.EffectFiles, pack.EffectFiles) &&
+		slices.Equal(prev.DenyEffectFiles, pack.DenyEffectFiles) &&
+		s.allFilesPresent(prev.Files) {
 		return ShaderInstallResult{
 			Pack:    *prev,
 			Changed: false,
 		}, nil
 	}
 
-	extractedFiles, err := s.extractShaderZip(tmpZip, pack)
+	extractedFiles, rollbackCommit, cleanupBackup, err := s.extractShaderZipAtomic(tmpZip, pack)
 	if err != nil {
 		return ShaderInstallResult{}, err
 	}
+	defer cleanupBackup()
 
 	name := strings.TrimSpace(pack.Name)
 	if name == "" {
 		name = packID
 	}
 	installed := InstalledShaderPack{
-		ID:            packID,
-		Name:          name,
-		DownloadURL:   dlURL,
-		InstalledAt:   s.now().UTC(),
-		ArchiveSHA256: archiveSHA,
-		Files:         extractedFiles,
+		ID:                 packID,
+		Name:               name,
+		DownloadURL:        dlURL,
+		InstallPath:        normInstallPath,
+		TextureInstallPath: normTexPath,
+		EffectFiles:        slices.Clone(pack.EffectFiles),
+		DenyEffectFiles:    slices.Clone(pack.DenyEffectFiles),
+		InstalledAt:        s.now().UTC(),
+		ArchiveSHA256:      archiveSHA,
+		Files:              extractedFiles,
 	}
 
 	// Compute obsolete files from prior version that are no longer in this pack or any other pack.
+	// Use exact path casing on Linux so case-only renames remove the old file cleanly.
 	var obsolete []string
 	if prev != nil {
 		newSet := make(map[string]bool, len(extractedFiles))
 		for _, f := range extractedFiles {
-			newSet[strings.ToLower(f)] = true
+			newSet[f] = true
 		}
 		otherOwned := ownedByOtherPacks(manifest.Packs, packID)
 		for _, oldFile := range prev.Files {
-			key := strings.ToLower(oldFile)
-			if !newSet[key] && !otherOwned[key] {
+			if !newSet[oldFile] && !otherOwned[oldFile] {
 				obsolete = append(obsolete, oldFile)
 			}
 		}
@@ -223,6 +241,7 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 		manifest.Packs = append(manifest.Packs, installed)
 	}
 	if err := s.saveManifestLocked(manifest); err != nil {
+		rollbackCommit()
 		return ShaderInstallResult{}, err
 	}
 
@@ -322,7 +341,7 @@ func (s *ShaderStore) Remove(packID string) (int, error) {
 
 	var toRemove []string
 	for _, f := range target.Files {
-		if !otherOwned[strings.ToLower(f)] {
+		if !otherOwned[f] {
 			toRemove = append(toRemove, f)
 		}
 	}
@@ -358,9 +377,13 @@ func (s *ShaderStore) UpdateAll(ctx context.Context, catalogPacks []catalog.Shad
 		pack, ok := byID[strings.ToLower(inst.ID)]
 		if !ok {
 			pack = catalog.ShaderPack{
-				ID:          inst.ID,
-				Name:        inst.Name,
-				DownloadURL: inst.DownloadURL,
+				ID:                 inst.ID,
+				Name:               inst.Name,
+				DownloadURL:        inst.DownloadURL,
+				InstallPath:        inst.InstallPath,
+				TextureInstallPath: inst.TextureInstallPath,
+				EffectFiles:        slices.Clone(inst.EffectFiles),
+				DenyEffectFiles:    slices.Clone(inst.DenyEffectFiles),
 			}
 		}
 		res, err := s.Install(ctx, pack)
@@ -478,10 +501,10 @@ func (s *ShaderStore) downloadArchiveTemp(ctx context.Context, rawURL string) (s
 	return tmpName, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func (s *ShaderStore) extractShaderZip(zipPath string, pack catalog.ShaderPack) ([]string, error) {
+func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.ShaderPack) (files []string, rollback func(), cleanup func(), err error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open zip: %w", ErrInvalidShaderArchive, err)
+		return nil, nil, nil, fmt.Errorf("%w: open zip: %w", ErrInvalidShaderArchive, err)
 	}
 	defer zr.Close()
 
@@ -506,12 +529,12 @@ func (s *ShaderStore) extractShaderZip(zipPath string, pack catalog.ShaderPack) 
 			continue
 		}
 		if f.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%w: archive contains disallowed symlink %q", ErrInvalidShaderArchive, f.Name)
+			return nil, nil, nil, fmt.Errorf("%w: archive contains disallowed symlink %q", ErrInvalidShaderArchive, f.Name)
 		}
 
 		cleanEntry, ok := sanitizeZipEntryPath(f.Name)
 		if !ok {
-			return nil, fmt.Errorf("%w: unsafe archive entry path %q", ErrInvalidShaderArchive, f.Name)
+			return nil, nil, nil, fmt.Errorf("%w: unsafe archive entry path %q", ErrInvalidShaderArchive, f.Name)
 		}
 
 		rel := cleanEntry
@@ -557,47 +580,138 @@ func (s *ShaderStore) extractShaderZip(zipPath string, pack catalog.ShaderPack) 
 		}
 
 		if !isSafeUnderDir(s.Dir, targetRel) {
-			return nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, targetRel)
+			return nil, nil, nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, targetRel)
 		}
 
-		targetKey := strings.ToLower(targetRel)
-		if seenTargets[targetKey] {
+		if seenTargets[targetRel] {
 			continue
 		}
-		seenTargets[targetKey] = true
+		seenTargets[targetRel] = true
 
 		planned = append(planned, plannedExtract{file: f, relPath: targetRel})
 		if len(planned) > maxShaderExtractFiles {
-			return nil, fmt.Errorf("%w: archive exceeds file limit of %d", ErrInvalidShaderArchive, maxShaderExtractFiles)
+			return nil, nil, nil, fmt.Errorf("%w: archive exceeds file limit of %d", ErrInvalidShaderArchive, maxShaderExtractFiles)
 		}
 	}
 
 	if len(planned) == 0 {
-		return nil, fmt.Errorf("%w: no shader or texture files found in archive for %s", ErrInvalidShaderArchive, pack.Name)
+		return nil, nil, nil, fmt.Errorf("%w: no shader or texture files found in archive for %s", ErrInvalidShaderArchive, pack.Name)
 	}
 
+	// Stage all extracted files in a temporary directory first so any mid-archive error
+	// or size-limit breach leaves s.Dir completely untouched.
+	stageDir, err := os.MkdirTemp(s.Dir, ".solas-stage-*")
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create shader staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
 	var totalWritten int64
-	extracted := make([]string, 0, len(planned))
 	for _, item := range planned {
-		destPath := filepath.Join(s.Dir, filepath.FromSlash(item.relPath))
-		rc, err := item.file.Open()
-		if err != nil {
-			return nil, fmt.Errorf("read %s from archive: %w", item.file.Name, err)
+		stagePath := filepath.Join(stageDir, filepath.FromSlash(item.relPath))
+		rc, openErr := item.file.Open()
+		if openErr != nil {
+			return nil, nil, nil, fmt.Errorf("read %s from archive: %w", item.file.Name, openErr)
 		}
-		n, err := writeFileStreamAtomic(rc, destPath, maxShaderFileBytes)
+		n, writeErr := writeFileStreamAtomic(rc, stagePath, maxShaderFileBytes)
 		_ = rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("extract %s: %w", item.relPath, err)
+		if writeErr != nil {
+			return nil, nil, nil, fmt.Errorf("extract %s: %w", item.relPath, writeErr)
 		}
 		totalWritten += n
 		if totalWritten > maxShaderTotalExtractBytes {
-			return nil, fmt.Errorf("%w: extracted size exceeded %d bytes", ErrInvalidShaderArchive, maxShaderTotalExtractBytes)
+			return nil, nil, nil, fmt.Errorf("%w: extracted size exceeded %d bytes", ErrInvalidShaderArchive, maxShaderTotalExtractBytes)
 		}
+	}
+
+	// Commit staged files into s.Dir while backing up any pre-existing files so we can
+	// roll back on rename or manifest persistence failure.
+	backupDir, err := os.MkdirTemp(s.Dir, ".solas-backup-*")
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create shader backup directory: %w", err)
+	}
+
+	type committedEntry struct {
+		relPath    string
+		destPath   string
+		backupPath string // non-empty if destPath previously existed
+	}
+	committed := make([]committedEntry, 0, len(planned))
+	shadersRoot := filepath.Clean(filepath.Join(s.Dir, "Shaders"))
+	texturesRoot := filepath.Clean(filepath.Join(s.Dir, "Textures"))
+
+	rollbackFn := func() {
+		for _, c := range slices.Backward(committed) {
+			if c.backupPath != "" {
+				_ = os.Rename(c.backupPath, c.destPath)
+			} else {
+				_ = os.Remove(c.destPath)
+				pruneEmptyParents(filepath.Dir(c.destPath), shadersRoot, texturesRoot)
+			}
+		}
+	}
+	cleanupFn := func() {
+		_ = os.RemoveAll(backupDir)
+	}
+
+	extracted := make([]string, 0, len(planned))
+	for _, item := range planned {
+		if !isSafeUnderDir(s.Dir, item.relPath) {
+			rollbackFn()
+			cleanupFn()
+			return nil, nil, nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, item.relPath)
+		}
+		stagePath := filepath.Join(stageDir, filepath.FromSlash(item.relPath))
+		destPath := filepath.Join(s.Dir, filepath.FromSlash(item.relPath))
+		if mkErr := os.MkdirAll(filepath.Dir(destPath), 0o755); mkErr != nil {
+			rollbackFn()
+			cleanupFn()
+			return nil, nil, nil, fmt.Errorf("create directory for %s: %w", item.relPath, mkErr)
+		}
+		// Re-verify symlinks after MkdirAll.
+		if !isSafeUnderDir(s.Dir, item.relPath) {
+			rollbackFn()
+			cleanupFn()
+			return nil, nil, nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, item.relPath)
+		}
+
+		var backupPath string
+		if fi, statErr := os.Lstat(destPath); statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				rollbackFn()
+				cleanupFn()
+				return nil, nil, nil, fmt.Errorf("%w: refusing to overwrite symlink at %q", ErrInvalidShaderArchive, item.relPath)
+			}
+			backupPath = filepath.Join(backupDir, filepath.FromSlash(item.relPath))
+			if mkErr := os.MkdirAll(filepath.Dir(backupPath), 0o755); mkErr != nil {
+				rollbackFn()
+				cleanupFn()
+				return nil, nil, nil, fmt.Errorf("create backup directory for %s: %w", item.relPath, mkErr)
+			}
+			if renErr := os.Rename(destPath, backupPath); renErr != nil {
+				rollbackFn()
+				cleanupFn()
+				return nil, nil, nil, fmt.Errorf("backup existing %s: %w", item.relPath, renErr)
+			}
+		}
+		if renErr := os.Rename(stagePath, destPath); renErr != nil {
+			if backupPath != "" {
+				_ = os.Rename(backupPath, destPath)
+			}
+			rollbackFn()
+			cleanupFn()
+			return nil, nil, nil, fmt.Errorf("commit %s: %w", item.relPath, renErr)
+		}
+		committed = append(committed, committedEntry{
+			relPath:    item.relPath,
+			destPath:   destPath,
+			backupPath: backupPath,
+		})
 		extracted = append(extracted, item.relPath)
 	}
 
 	slices.Sort(extracted)
-	return extracted, nil
+	return extracted, rollbackFn, cleanupFn, nil
 }
 
 func (s *ShaderStore) allFilesPresent(files []string) bool {
@@ -648,7 +762,7 @@ func ownedByOtherPacks(packs []InstalledShaderPack, excludeID string) map[string
 			continue
 		}
 		for _, f := range p.Files {
-			owned[strings.ToLower(f)] = true
+			owned[f] = true
 		}
 	}
 	return owned
@@ -767,7 +881,41 @@ func isSafeUnderDir(baseDir, relSlash string) bool {
 	if err != nil {
 		return false
 	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+
+	// Verify symlinks on baseDir and every existing ancestor of full do not escape baseDir.
+	realBase, err := filepath.EvalSymlinks(cleanBase)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		return false
+	}
+	realBase = filepath.Clean(realBase)
+
+	// Walk up from full to find the deepest existing path component and evaluate symlinks there.
+	checkPath := full
+	for {
+		if _, statErr := os.Lstat(checkPath); statErr == nil {
+			realCheck, evalErr := filepath.EvalSymlinks(checkPath)
+			if evalErr != nil {
+				return false
+			}
+			realRel, relErr := filepath.Rel(realBase, filepath.Clean(realCheck))
+			if relErr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) {
+				return false
+			}
+			break
+		}
+		parent := filepath.Dir(checkPath)
+		if parent == checkPath || parent == cleanBase {
+			break
+		}
+		checkPath = parent
+	}
+	return true
 }
 
 func toLowerNameSet(items []string) map[string]bool {

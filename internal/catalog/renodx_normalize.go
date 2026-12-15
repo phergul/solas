@@ -127,6 +127,10 @@ func normalizeStrictTitle(s string) string {
 	}
 
 	for _, r := range s {
+		if unicode.Is(unicode.Mn, r) {
+			// Drop NFD combining diacritical marks so "Poke\u0301mon" normalizes to "pokemon".
+			continue
+		}
 		switch r {
 		case '™', '®', '©':
 			continue

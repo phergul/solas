@@ -22,13 +22,15 @@ type modOpResult struct {
 
 // detailModOps manages async Apply/Restore buttons, deployment status display, and anti-cheat confirmation.
 type detailModOps struct {
-	parentWindow *adw.ApplicationWindow
-	appCtx       context.Context
-	actions      Actions
-	notifyToast  func(string)
-	showError    errorDialogPresenter
-	getState     func() (GameEntry, config.GameConfig, bool)
-	onAnalysis   func(appID string, analysis inspect.Analysis)
+	parentWindow  *adw.ApplicationWindow
+	appCtx        context.Context
+	actions       Actions
+	notifyToast   func(string)
+	showError     errorDialogPresenter
+	getState      func() (GameEntry, config.GameConfig, bool)
+	onAnalysis    func(appID string, analysis inspect.Analysis)
+	onBusyChanged func(busy bool)
+	onRestored    func(appID string)
 
 	btnPlay      *gtk.Button
 	btnApply     *gtk.Button
@@ -37,6 +39,7 @@ type detailModOps struct {
 
 	busy          bool
 	busyAppID     string
+	busyGameName  string
 	busyLabel     string
 	lastPlan      planner.Plan
 	currentAppID  string
@@ -62,15 +65,19 @@ func newDetailModOps(
 	showError errorDialogPresenter,
 	getState func() (GameEntry, config.GameConfig, bool),
 	onAnalysis func(appID string, analysis inspect.Analysis),
+	onBusyChanged func(busy bool),
+	onRestored func(appID string),
 ) *detailModOps {
 	m := &detailModOps{
-		parentWindow: parentWindow,
-		appCtx:       appCtx,
-		actions:      actions,
-		notifyToast:  notifyToast,
-		showError:    showError,
-		getState:     getState,
-		onAnalysis:   onAnalysis,
+		parentWindow:  parentWindow,
+		appCtx:        appCtx,
+		actions:       actions,
+		notifyToast:   notifyToast,
+		showError:     showError,
+		getState:      getState,
+		onAnalysis:    onAnalysis,
+		onBusyChanged: onBusyChanged,
+		onRestored:    onRestored,
 	}
 
 	m.btnPlay = getButton(builder, "btn_play")
@@ -184,12 +191,22 @@ func (m *detailModOps) syncState(plan planner.Plan) {
 
 	pending := m.hasPendingChanges()
 	canApply := !m.busy && m.actions.ApplyMods != nil && pending
+	busyOther := m.busy && m.busyAppID != m.currentAppID
+	busyTip := ""
+	if busyOther {
+		busyTip = fmt.Sprintf("Waiting for %s (%s) to finish", strings.TrimSuffix(m.busyLabel, "…"), m.busyGameName)
+	}
 	if m.btnApply != nil {
 		m.btnApply.SetSensitive(canApply)
 		if canApply {
 			m.btnApply.AddCssClass("suggested-action")
 		} else {
 			m.btnApply.RemoveCssClass("suggested-action")
+		}
+		if busyOther {
+			m.btnApply.SetTooltipText(busyTip)
+		} else {
+			m.btnApply.SetTooltipText("Download, verify, and deploy planned mod files with automatic backups")
 		}
 	}
 	if m.btnPlay != nil {
@@ -203,6 +220,11 @@ func (m *detailModOps) syncState(plan planner.Plan) {
 		m.btnRestore.SetVisible(m.currentStatus.Applied)
 		canRestore := !m.busy && m.actions.RestoreMods != nil && m.currentStatus.Applied
 		m.btnRestore.SetSensitive(canRestore)
+		if busyOther {
+			m.btnRestore.SetTooltipText(busyTip)
+		} else {
+			m.btnRestore.SetTooltipText("Remove deployed mods and restore original game files from backup")
+		}
 	}
 }
 
@@ -213,13 +235,18 @@ func (m *detailModOps) renderStatus() {
 	m.lblModStatus.RemoveCssClass("status-pill-pending")
 	m.lblModStatus.RemoveCssClass("status-pill-applied")
 
-	if m.busy && m.busyAppID == m.currentAppID {
-		label := m.busyLabel
-		if label == "" {
-			label = "Working…"
+	if m.busy {
+		if m.busyAppID == m.currentAppID {
+			label := m.busyLabel
+			if label == "" {
+				label = "Working…"
+			}
+			m.lblModStatus.SetText(label)
+			m.lblModStatus.SetTooltipText("")
+		} else {
+			m.lblModStatus.SetText("Busy")
+			m.lblModStatus.SetTooltipText(fmt.Sprintf("%s %s in progress", strings.TrimSuffix(m.busyLabel, "…"), m.busyGameName))
 		}
-		m.lblModStatus.SetText(label)
-		m.lblModStatus.SetTooltipText("")
 		m.lblModStatus.SetVisible(true)
 		return
 	}
@@ -273,7 +300,11 @@ func (m *detailModOps) startRestore(entry GameEntry) {
 func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn func(context.Context) (ApplyOutcome, error)) {
 	m.busy = true
 	m.busyAppID = appID
+	m.busyGameName = gameName
 	m.busyLabel = label
+	if m.onBusyChanged != nil {
+		m.onBusyChanged(true)
+	}
 	m.syncState(m.lastPlan)
 
 	gen := m.opSlot.nextGen()
@@ -298,7 +329,11 @@ func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn 
 func (m *detailModOps) handlePendingOp(res modOpResult) {
 	m.busy = false
 	m.busyAppID = ""
+	m.busyGameName = ""
 	m.busyLabel = ""
+	if m.onBusyChanged != nil {
+		m.onBusyChanged(false)
+	}
 
 	if res.err != nil {
 		if m.showError != nil {
@@ -329,6 +364,9 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 	}
 	if res.outcome.RefreshedAnalysis != nil && m.onAnalysis != nil {
 		m.onAnalysis(res.appID, *res.outcome.RefreshedAnalysis)
+	}
+	if res.wasRestore && m.onRestored != nil {
+		m.onRestored(res.appID)
 	}
 	m.syncState(m.lastPlan)
 

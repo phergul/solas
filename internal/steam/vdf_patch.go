@@ -360,6 +360,8 @@ func (l *vdfLexer) scanNext() (vdfToken, bool, error) {
 						buf.WriteByte('\\')
 					case 'n':
 						buf.WriteByte('\n')
+					case 'r':
+						buf.WriteByte('\r')
 					case 't':
 						buf.WriteByte('\t')
 					default:
@@ -411,6 +413,8 @@ func quoteVDFString(s string) string {
 			b.WriteString(`\"`)
 		case '\n':
 			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
 		case '\t':
 			b.WriteString(`\t`)
 		default:

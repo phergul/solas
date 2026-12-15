@@ -2,7 +2,9 @@ package apply
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/phergul/solas/internal/catalog"
@@ -50,7 +52,9 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		arch = inspect.ArchX64
 	}
 
-	if path, ok := r.lookupOverride(file); ok {
+	if path, ok, err := r.lookupOverrideStrict(file); err != nil {
+		return "", err
+	} else if ok {
 		return path, nil
 	}
 
@@ -62,7 +66,7 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 		spec := r.d3dCompilerSpec(arch)
 		res, err := r.Client.EnsureD3DCompiler47(ctx, spec, arch)
 		if err != nil {
-			return "", fmt.Errorf("resolve d3dcompiler_47.dll (%s): %w", arch, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve d3dcompiler_47.dll (%s)", arch), err)
 		}
 		return res.Path, nil
 	}
@@ -71,33 +75,33 @@ func (r *FetchResolver) Resolve(ctx context.Context, file planner.PlannedFile, a
 	case strings.ToLower(planner.ProviderReShade):
 		spec, err := r.resolveReShadeSpec(ctx, false)
 		if err != nil {
-			return "", fmt.Errorf("resolve ReShade (%s): %w", arch, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve ReShade (%s)", arch), err)
 		}
 		res, err := r.Client.EnsureReShade(ctx, spec, arch)
 		if err != nil {
-			return "", fmt.Errorf("resolve ReShade (%s): %w", arch, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve ReShade (%s)", arch), err)
 		}
 		return res.Path, nil
 
 	case strings.ToLower(planner.ProviderReShadeAddon):
 		spec, err := r.resolveReShadeSpec(ctx, true)
 		if err != nil {
-			return "", fmt.Errorf("resolve ReShade Addon (%s): %w", arch, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve ReShade Addon (%s)", arch), err)
 		}
 		res, err := r.Client.EnsureReShade(ctx, spec, arch)
 		if err != nil {
-			return "", fmt.Errorf("resolve ReShade Addon (%s): %w", arch, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve ReShade Addon (%s)", arch), err)
 		}
 		return res.Path, nil
 
 	case strings.ToLower(planner.ProviderRenoDX):
 		spec, err := r.resolveRenoDXSpec(ctx, file)
 		if err != nil {
-			return "", fmt.Errorf("resolve RenoDX (%s): %w", file.Filename, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve RenoDX (%s)", file.Filename), err)
 		}
 		res, err := r.Client.EnsureRenoDX(ctx, spec, arch)
 		if err != nil {
-			return "", fmt.Errorf("resolve RenoDX (%s): %w", file.Filename, err)
+			return "", wrapResolveErr(fmt.Sprintf("resolve RenoDX (%s)", file.Filename), err)
 		}
 		return res.Path, nil
 
@@ -118,7 +122,9 @@ func (r *FetchResolver) ResolveOptiScalerBundle(ctx context.Context, arch inspec
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
-	if path, ok := r.lookupOverride(planner.PlannedFile{Provider: "OptiScaler"}); ok {
+	if path, ok, err := r.lookupOverrideStrict(planner.PlannedFile{Filename: "OptiScaler.dll", Provider: planner.ProviderOptiScaler}); err != nil {
+		return fetch.OptiScalerBundle{}, err
+	} else if ok {
 		return fetch.OptiScalerBundle{MainDLL: fetch.Result{Path: path, FromCache: true}}, nil
 	}
 	if r.Client == nil {
@@ -126,11 +132,11 @@ func (r *FetchResolver) ResolveOptiScalerBundle(ctx context.Context, arch inspec
 	}
 	spec, err := r.resolveOptiScalerSpec(ctx)
 	if err != nil {
-		return fetch.OptiScalerBundle{}, fmt.Errorf("resolve OptiScaler (%s): %w", arch, err)
+		return fetch.OptiScalerBundle{}, wrapResolveErr(fmt.Sprintf("resolve OptiScaler (%s)", arch), err)
 	}
 	bundle, err := r.Client.EnsureOptiScalerBundle(ctx, spec, arch)
 	if err != nil {
-		return fetch.OptiScalerBundle{}, fmt.Errorf("resolve OptiScaler (%s): %w", arch, err)
+		return fetch.OptiScalerBundle{}, wrapResolveErr(fmt.Sprintf("resolve OptiScaler (%s)", arch), err)
 	}
 	return bundle, nil
 }
@@ -272,19 +278,40 @@ func (r *FetchResolver) d3dCompilerSpec(arch inspect.Arch) fetch.ArtifactSpec {
 	return fetch.DefaultD3DCompiler47Spec(inspect.ArchX64)
 }
 
-func (r *FetchResolver) lookupOverride(file planner.PlannedFile) (string, bool) {
+func (r *FetchResolver) lookupOverrideStrict(file planner.PlannedFile) (string, bool, error) {
 	if len(r.LocalOverrides) == 0 {
-		return "", false
+		return "", false, nil
 	}
-	for _, key := range []string{
+	candidates := []string{
 		file.Filename,
 		strings.ToLower(file.Filename),
 		file.Provider,
 		strings.ToLower(file.Provider),
-	} {
+	}
+	for _, key := range candidates {
+		if key == "" {
+			continue
+		}
 		if p := strings.TrimSpace(r.LocalOverrides[key]); p != "" {
-			return p, true
+			fi, err := os.Stat(p)
+			if err != nil || fi.IsDir() {
+				return "", true, fmt.Errorf("%w: local override %q for %s is missing or not a file", ErrArtifactUnavailable, p, key)
+			}
+			return p, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
+}
+
+func wrapResolveErr(label string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrArtifactUnavailable) {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	if errors.Is(err, fetch.ErrMissingSource) || errors.Is(err, catalog.ErrNoVersionAvailable) {
+		return fmt.Errorf("%w: %s: %w", ErrArtifactUnavailable, label, err)
+	}
+	return fmt.Errorf("%s: %w", label, err)
 }

@@ -53,6 +53,7 @@ type Sidebar struct {
 
 	onSelect   func(GameEntry)
 	onActivate func(GameEntry)
+	onEmpty    func(hasGames bool)
 	onRescan   func()
 
 	// Retained GTK/GLib signal closures.
@@ -63,12 +64,13 @@ type Sidebar struct {
 	onThumbReady    glib.SourceFunc
 }
 
-func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(GameEntry), onActivate func(GameEntry), onRescan func()) *Sidebar {
+func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(GameEntry), onActivate func(GameEntry), onEmpty func(hasGames bool), onRescan func()) *Sidebar {
 	s := &Sidebar{
 		appCtx:     appCtx,
 		capsules:   newTextureCache(maxCachedCapsules),
 		onSelect:   onSelect,
 		onActivate: onActivate,
+		onEmpty:    onEmpty,
 		onRescan:   onRescan,
 	}
 
@@ -403,6 +405,22 @@ func (s *Sidebar) applyFilter() {
 			}
 		}
 		s.stack.SetVisibleChildName("empty")
+		if s.forceNotify {
+			s.forceNotify = false
+			stillPresent := false
+			for _, e := range s.allEntries {
+				if e.Game.AppID == s.selectedID {
+					stillPresent = true
+					break
+				}
+			}
+			if !stillPresent {
+				s.selectedID = ""
+				if s.onEmpty != nil {
+					s.onEmpty(len(s.allEntries) > 0)
+				}
+			}
+		}
 		return
 	}
 

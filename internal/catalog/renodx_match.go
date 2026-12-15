@@ -99,6 +99,7 @@ func (idx Index) NewRenoDXMatcher() *RenoDXMatcher {
 			appendIdx(m.byStrict, strict, i)
 			appendIdx(m.byCanonical, canon, i)
 			appendIdx(m.byEdition, edition, i)
+			appendIdx(m.byModSlug, compactSlug(strict), i)
 			appendIdx(m.byModSlug, compactSlug(canon), i)
 			appendIdx(m.byModSlug, compactSlug(edition), i)
 		}
@@ -242,12 +243,13 @@ func (m *RenoDXMatcher) Match(q MatchQuery) (RenoDXMatch, bool) {
 
 		// Tier 5: Exact compact alphanumeric slug match against Mods.md titles/addon stems,
 		// then snapshot release asset stems (minimum 4 chars to prevent short-slug collisions).
-		querySlugs := make([]string, 0, 2)
-		if s := compactSlug(canonQuery); len(s) >= 4 {
-			querySlugs = append(querySlugs, s)
-		}
-		if s := compactSlug(baseQuery); len(s) >= 4 && (len(querySlugs) == 0 || querySlugs[0] != s) {
-			querySlugs = append(querySlugs, s)
+		// Include compactSlug(strictQuery) so titles like "V Rising" and "X-Men" are not
+		// broken by Roman numeral folding ("v" -> "5", "x" -> "10").
+		querySlugs := make([]string, 0, 3)
+		for _, raw := range []string{strictQuery, canonQuery, baseQuery} {
+			if s := compactSlug(raw); len(s) >= 4 && !slices.Contains(querySlugs, s) {
+				querySlugs = append(querySlugs, s)
+			}
 		}
 
 		if match, ok := m.matchBySlugs(querySlugs, gameName, arch, "slug", buildModMatch); ok {
@@ -350,6 +352,9 @@ func (m *RenoDXMatcher) matchGenericEngine(
 	case inspect.EngineUnity:
 		preferredStems = unityFallbackStems
 		fallbackLabel = "Unity"
+	case inspect.EngineGodot:
+		preferredStems = godotFallbackStems
+		fallbackLabel = "Godot"
 	default:
 		return RenoDXMatch{}, false
 	}

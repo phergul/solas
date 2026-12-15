@@ -86,9 +86,11 @@ func TestParseEffectPackagesINI(t *testing.T) {
 	if trav.InstallPath != "" {
 		t.Fatalf("expected traversal InstallPath to normalize to empty root, got %q", trav.InstallPath)
 	}
-	if trav.TextureInstallPath != "etc/passwd" {
-		// Note: TextureInstallPath is always relative to Textures/ (leading slash stripped).
-		t.Fatalf("unexpected TextureInstallPath normalization: %q", trav.TextureInstallPath)
+	if trav.TextureInstallPath != "" {
+		t.Fatalf("expected absolute TextureInstallPath to be rejected as empty root, got %q", trav.TextureInstallPath)
+	}
+	if got := NormalizeShaderSubdir(`C:\Windows\System32`, "shaders"); got != "" {
+		t.Fatalf("expected Windows drive prefix to be rejected, got %q", got)
 	}
 
 	idx := Index{ShaderPacks: packs}

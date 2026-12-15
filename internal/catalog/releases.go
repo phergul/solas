@@ -14,7 +14,11 @@ import (
 // from upstream when stale or missing, and falls back to the cached Index when offline.
 func (c *Client) LoadOrRefreshRenoDX(ctx context.Context) (Index, error) {
 	idx, loadErr := c.Load()
-	if idx.HasRenoDXData() && idx.IsFresh(time.Now().UTC(), c.freshnessTTL()) {
+	now := time.Now().UTC()
+	ttl := c.freshnessTTL()
+	if idx.HasRenoDXData() &&
+		idx.IsSourceFresh(sourceRenoDXMods, now, ttl) &&
+		idx.IsSourceFresh(sourceRenoDXAssets, now, ttl) {
 		return idx, nil
 	}
 
@@ -39,7 +43,7 @@ func (c *Client) ResolveReShadeVersion(ctx context.Context, preferred string, ca
 	}
 
 	idx, _ := c.Load()
-	if len(idx.ReShade) > 0 && idx.IsFresh(time.Now().UTC(), c.freshnessTTL()) {
+	if len(idx.ReShade) > 0 && idx.IsSourceFresh(sourceReShade, time.Now().UTC(), c.freshnessTTL()) {
 		return idx.ReShade[0].Version, nil
 	}
 
@@ -62,15 +66,26 @@ func (c *Client) ResolveReShadeVersion(ctx context.Context, preferred string, ca
 	return "", fmt.Errorf("%w: no ReShade version found in catalog or local cache", ErrNoVersionAvailable)
 }
 
-// ResolveOptiScalerRelease resolves the requested OptiScaler release (or the latest release when
+// ResolveOptiScalerRelease resolves the requested OptiScaler release (or the latest stable release when
 // preferred is empty) from the fresh catalog, an online refresh, a stale catalog, or locally cached versions.
 func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string, cachedVersions []string) (Release, error) {
 	want := strings.TrimSpace(preferred)
 
 	idx, _ := c.Load()
-	if idx.IsFresh(time.Now().UTC(), c.freshnessTTL()) {
+	optiFresh := len(idx.OptiScaler) > 0 && idx.IsSourceFresh(sourceOptiScaler, time.Now().UTC(), c.freshnessTTL())
+	if optiFresh {
 		if rel, ok := findOptiScalerRelease(idx.OptiScaler, want); ok {
 			return rel, nil
+		}
+		// Avoid triggering a full 5-endpoint refresh when the OptiScaler index is already fresh
+		// and a pinned version is simply outside the recent release window.
+		if want != "" {
+			for _, cv := range cachedVersions {
+				if versionsMatch(cv, want) {
+					return Release{Version: cv}, nil
+				}
+			}
+			return Release{}, fmt.Errorf("%w: OptiScaler version %q not found in catalog or local cache", ErrNoVersionAvailable, want)
 		}
 	}
 
@@ -91,6 +106,11 @@ func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string,
 	} else if len(cachedVersions) > 0 {
 		sorted := slices.Clone(cachedVersions)
 		slices.SortFunc(sorted, CompareVersionsDesc)
+		for _, cv := range sorted {
+			if !isPrereleaseVersion(cv) {
+				return Release{Version: cv}, nil
+			}
+		}
 		return Release{Version: sorted[0]}, nil
 	}
 
@@ -108,6 +128,18 @@ func findOptiScalerRelease(releases []Release, preferred string) (Release, bool)
 		return Release{}, false
 	}
 	if preferred == "" {
+		// Prefer stable releases with a downloadable asset.
+		for _, r := range releases {
+			if !r.Prerelease && !isPrereleaseVersion(r.Version) && strings.TrimSpace(r.AssetURL) != "" {
+				return r, true
+			}
+		}
+		for _, r := range releases {
+			if !r.Prerelease && !isPrereleaseVersion(r.Version) {
+				return r, true
+			}
+		}
+		// Fall back to prereleases only if no stable release exists in the catalog.
 		for _, r := range releases {
 			if strings.TrimSpace(r.AssetURL) != "" {
 				return r, true
@@ -129,7 +161,7 @@ func versionsMatch(a, b string) bool {
 	return na != "" && na == nb
 }
 
-func (c *Client) fetchReShadeReleases(ctx context.Context) ([]Release, error) {
+func (c *Client) fetchReShadeReleasesConditional(ctx context.Context, etag string) ([]Release, string, bool, error) {
 	url := c.ReShadeTagsURL
 	if url == "" {
 		url = defaultReShadeTagsURL
@@ -138,8 +170,9 @@ func (c *Client) fetchReShadeReleases(ctx context.Context) ([]Release, error) {
 	var tags []struct {
 		Name string `json:"name"`
 	}
-	if err := c.getJSON(ctx, url, &tags); err != nil {
-		return nil, err
+	newETag, notModified, err := c.getJSONConditional(ctx, url, etag, &tags)
+	if err != nil || notModified {
+		return nil, newETag, notModified, err
 	}
 
 	seen := make(map[string]struct{}, len(tags))
@@ -159,10 +192,15 @@ func (c *Client) fetchReShadeReleases(ctx context.Context) ([]Release, error) {
 	slices.SortFunc(out, func(a, b Release) int {
 		return CompareVersionsDesc(a.Version, b.Version)
 	})
-	return out, nil
+	return out, newETag, false, nil
 }
 
 func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error) {
+	rels, _, _, err := c.fetchOptiScalerReleasesConditional(ctx, "")
+	return rels, err
+}
+
+func (c *Client) fetchOptiScalerReleasesConditional(ctx context.Context, etag string) ([]Release, string, bool, error) {
 	url := c.OptiScalerReleasesURL
 	if url == "" {
 		url = defaultOptiScalerReleasesURL
@@ -179,8 +217,9 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
-	if err := c.getJSON(ctx, url, &releases); err != nil {
-		return nil, err
+	newETag, notModified, err := c.getJSONConditional(ctx, url, etag, &releases)
+	if err != nil || notModified {
+		return nil, newETag, notModified, err
 	}
 
 	var out []Release
@@ -188,26 +227,21 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 		if r.Draft || strings.TrimSpace(r.TagName) == "" {
 			continue
 		}
-		var assetURL, assetSHA, zipFallback, zipFallbackSHA string
+		var (
+			bestScore = -1
+			assetURL  string
+			assetSHA  string
+		)
 		for _, a := range r.Assets {
-			lower := strings.ToLower(a.Name)
-			sha := parseGitHubSHA256Digest(a.Digest)
-			switch {
-			case strings.HasSuffix(lower, ".7z"):
-				if assetURL == "" || strings.Contains(lower, "optiscaler") {
-					assetURL = a.BrowserDownloadURL
-					assetSHA = sha
-				}
-			case strings.HasSuffix(lower, ".zip"):
-				if zipFallback == "" || strings.Contains(lower, "optiscaler") {
-					zipFallback = a.BrowserDownloadURL
-					zipFallbackSHA = sha
-				}
+			score := scoreOptiScalerAsset(a.Name)
+			if score < 0 {
+				continue
 			}
-		}
-		if assetURL == "" {
-			assetURL = zipFallback
-			assetSHA = zipFallbackSHA
+			if score > bestScore {
+				bestScore = score
+				assetURL = a.BrowserDownloadURL
+				assetSHA = parseGitHubSHA256Digest(a.Digest)
+			}
 		}
 		out = append(out, Release{
 			Version:     strings.TrimSpace(r.TagName),
@@ -217,7 +251,30 @@ func (c *Client) fetchOptiScalerReleases(ctx context.Context) ([]Release, error)
 			SHA256:      assetSHA,
 		})
 	}
-	return out, nil
+	return out, newETag, false, nil
+}
+
+func scoreOptiScalerAsset(name string) int {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	var score int
+	switch {
+	case strings.HasSuffix(lower, ".7z"):
+		score = 20
+	case strings.HasSuffix(lower, ".zip"):
+		score = 10
+	default:
+		return -1
+	}
+	if strings.Contains(lower, "optiscaler") {
+		score += 10
+	}
+	for _, penalty := range []string{"pdb", "debug", "symbol", "source", "src"} {
+		if strings.Contains(lower, penalty) {
+			score -= 25
+			break
+		}
+	}
+	return score
 }
 
 // normalizeReShadeTag parses a crosire/reshade tag like "v6.4.1" into "6.4.1".
@@ -243,9 +300,14 @@ func normalizeReShadeTag(tag string) string {
 }
 
 // CompareVersionsDesc orders semantic-like version strings newest-first.
+// Stable versions sort newer than prereleases of the same numeric core (e.g. v0.7.7 > v0.7.7-pre11),
+// and numeric runs inside prerelease suffixes compare numerically (e.g. pre11 > pre9).
 func CompareVersionsDesc(a, b string) int {
-	pa := splitNumericPrefix(strings.TrimPrefix(strings.TrimSpace(a), "v"))
-	pb := splitNumericPrefix(strings.TrimPrefix(strings.TrimSpace(b), "v"))
+	coreA, preA := splitVersionCoreAndPre(a)
+	coreB, preB := splitVersionCoreAndPre(b)
+
+	pa := splitNumericPrefix(coreA)
+	pb := splitNumericPrefix(coreB)
 	n := max(len(pa), len(pb))
 	for i := range n {
 		var va, vb int
@@ -259,20 +321,98 @@ func CompareVersionsDesc(a, b string) int {
 			return cmp.Compare(vb, va)
 		}
 	}
+
+	// Stable (no prerelease) sorts newer than prerelease.
+	if (preA == "") != (preB == "") {
+		if preA == "" {
+			return -1
+		}
+		return 1
+	}
+	if preA != "" && preB != "" {
+		if c := compareNaturalDesc(preA, preB); c != 0 {
+			return c
+		}
+	}
+
 	return cmp.Compare(b, a)
 }
 
-func splitNumericPrefix(v string) []int {
-	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
-		v = v[:idx]
+func isPrereleaseVersion(v string) bool {
+	_, pre := splitVersionCoreAndPre(v)
+	return pre != ""
+}
+
+func splitVersionCoreAndPre(v string) (core, pre string) {
+	s := strings.TrimSpace(v)
+	if len(s) > 0 && (s[0] == 'v' || s[0] == 'V') {
+		s = s[1:]
 	}
+	// Strip build metadata (+...)
+	if plusIdx := strings.IndexByte(s, '+'); plusIdx >= 0 {
+		s = s[:plusIdx]
+	}
+	if dashIdx := strings.IndexByte(s, '-'); dashIdx >= 0 {
+		return s[:dashIdx], s[dashIdx+1:]
+	}
+	return s, ""
+}
+
+func compareNaturalDesc(a, b string) int {
+	la := strings.ToLower(a)
+	lb := strings.ToLower(b)
+	ia, ib := 0, 0
+	for ia < len(la) && ib < len(lb) {
+		da := la[ia] >= '0' && la[ia] <= '9'
+		db := lb[ib] >= '0' && lb[ib] <= '9'
+		if da && db {
+			ea := ia
+			for ea < len(la) && la[ea] >= '0' && la[ea] <= '9' {
+				ea++
+			}
+			eb := ib
+			for eb < len(lb) && lb[eb] >= '0' && lb[eb] <= '9' {
+				eb++
+			}
+			na, errA := strconv.Atoi(la[ia:ea])
+			nb, errB := strconv.Atoi(lb[ib:eb])
+			if errA == nil && errB == nil {
+				if na != nb {
+					return cmp.Compare(nb, na)
+				}
+			} else if c := cmp.Compare(lb[ib:eb], la[ia:ea]); c != 0 {
+				return c
+			}
+			ia, ib = ea, eb
+			continue
+		}
+		if la[ia] != lb[ib] {
+			return cmp.Compare(lb[ib], la[ia])
+		}
+		ia++
+		ib++
+	}
+	return cmp.Compare(len(lb), len(la))
+}
+
+func splitNumericPrefix(v string) []int {
 	var nums []int
 	for p := range strings.SplitSeq(v, ".") {
-		n, err := strconv.Atoi(p)
+		end := 0
+		for end < len(p) && p[end] >= '0' && p[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			break
+		}
+		n, err := strconv.Atoi(p[:end])
 		if err != nil {
 			break
 		}
 		nums = append(nums, n)
+		if end < len(p) {
+			break
+		}
 	}
 	return nums
 }

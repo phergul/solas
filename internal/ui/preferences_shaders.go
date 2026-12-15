@@ -26,6 +26,8 @@ type shaderOpResult struct {
 	packID        string
 	packName      string
 	installed     []fetch.InstalledShaderPack
+	hasInstalled  bool
+	listErr       error
 	installRes    []fetch.ShaderInstallResult
 	removedFiles  int
 	updateSummary fetch.ShaderUpdateSummary
@@ -62,7 +64,16 @@ func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 	}
 
 	p.shaderRowActions = make(map[uintptr]shaderRowAction)
+	p.shaderRowButtons = make(map[string]*gtk.Button)
 	p.shaderOpSlot.init(p.handleShaderOpResult)
+	p.cbRemoveRequiredResponse = func(_ adw.AlertDialog, response string) {
+		pack := p.pendingRemoveRequiredPack
+		p.removeRequiredDialog = nil
+		p.pendingRemoveRequiredPack = catalog.ShaderPack{}
+		if response == "remove" && pack.ID != "" {
+			p.startShaderRemove(pack.ID, pack.Name)
+		}
+	}
 }
 
 func (p *PreferencesDialog) wireShaderSignals() {
@@ -105,11 +116,36 @@ func (p *PreferencesDialog) wireShaderSignals() {
 			return
 		}
 		if act.remove {
+			if act.pack.Required && p.dialog != nil {
+				p.confirmRemoveRequiredShader(act.pack)
+				return
+			}
 			p.startShaderRemove(act.pack.ID, act.pack.Name)
 		} else {
 			p.startShaderInstall(act.pack)
 		}
 	}
+}
+
+func (p *PreferencesDialog) confirmRemoveRequiredShader(pack catalog.ShaderPack) {
+	if p.removeRequiredDialog != nil || p.dialog == nil {
+		return
+	}
+	body := fmt.Sprintf(
+		"%s provides core headers required by other ReShade shader packs. Removing it may cause other installed shaders to fail to compile. Remove anyway?",
+		pack.Name,
+	)
+	dlg := adw.NewAlertDialog("Remove Required Shader Pack?", body)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("remove", "Remove")
+	dlg.SetResponseAppearance("remove", adw.ResponseDestructiveValue)
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+
+	p.removeRequiredDialog = dlg
+	p.pendingRemoveRequiredPack = pack
+	dlg.ConnectResponse(&p.cbRemoveRequiredResponse)
+	dlg.Present(&p.dialog.Widget)
 }
 
 func (p *PreferencesDialog) reloadShaders() {
@@ -139,18 +175,18 @@ func (p *PreferencesDialog) renderShaders() {
 		canUpdate := !p.shaderBusy && len(p.installedShaders) > 0 && p.actions.UpdateShaderPacks != nil
 		p.btnUpdateShaders.SetSensitive(canUpdate)
 		if p.shaderBusy && p.shaderBusyPackID == "" {
-			p.btnUpdateShaders.SetLabel("Updating...")
+			p.btnUpdateShaders.SetLabel("Updating…")
 		} else {
 			p.btnUpdateShaders.SetLabel("_Update Installed")
 		}
 	}
 
 	p.shaderItems = buildShaderDisplayItems(p.currentCatalog.ShaderPacks, p.installedShaders)
-	p.rebuildShaderRows()
+	p.rebuildShaderRows("")
 	p.applyShaderFilter()
 }
 
-func (p *PreferencesDialog) rebuildShaderRows() {
+func (p *PreferencesDialog) rebuildShaderRows(focusPackID string) {
 	if p.shadersList == nil {
 		return
 	}
@@ -160,6 +196,11 @@ func (p *PreferencesDialog) rebuildShaderRows() {
 		p.shaderRowActions = make(map[uintptr]shaderRowAction, len(p.shaderItems))
 	} else {
 		clear(p.shaderRowActions)
+	}
+	if p.shaderRowButtons == nil {
+		p.shaderRowButtons = make(map[string]*gtk.Button, len(p.shaderItems))
+	} else {
+		clear(p.shaderRowButtons)
 	}
 	p.shaderRows = make([]*adw.ActionRow, len(p.shaderItems))
 
@@ -187,6 +228,7 @@ func (p *PreferencesDialog) rebuildShaderRows() {
 			btn.SetSensitive(!p.shaderBusy && p.actions.RemoveShaderPack != nil)
 			btn.SetTooltipText("Remove installed files for " + item.pack.Name)
 			p.shaderRowActions[btn.GoPointer()] = shaderRowAction{remove: true, pack: item.pack}
+			p.shaderRowButtons[strings.ToLower(item.pack.ID)] = btn
 			btn.ConnectClicked(&p.cbShaderRowClicked)
 			row.AddSuffix(&btn.Widget)
 		} else {
@@ -195,6 +237,7 @@ func (p *PreferencesDialog) rebuildShaderRows() {
 			btn.SetSensitive(!p.shaderBusy && p.actions.InstallShaderPack != nil && item.pack.DownloadURL != "")
 			btn.SetTooltipText("Download and install " + item.pack.Name)
 			p.shaderRowActions[btn.GoPointer()] = shaderRowAction{remove: false, pack: item.pack}
+			p.shaderRowButtons[strings.ToLower(item.pack.ID)] = btn
 			btn.ConnectClicked(&p.cbShaderRowClicked)
 			row.AddSuffix(&btn.Widget)
 		}
@@ -202,10 +245,20 @@ func (p *PreferencesDialog) rebuildShaderRows() {
 		p.shadersList.Append(&row.Widget)
 		p.shaderRows[i] = row
 	}
+
+	if focusPackID != "" {
+		if btn := p.shaderRowButtons[strings.ToLower(focusPackID)]; btn != nil {
+			btn.GrabFocus()
+		}
+	}
 }
 
 func (p *PreferencesDialog) applyShaderFilter() {
 	if p.shadersStack == nil {
+		return
+	}
+	if p.refreshing && len(p.shaderItems) == 0 {
+		p.shadersStack.SetVisibleChildName("loading")
 		return
 	}
 	query := ""
@@ -260,17 +313,24 @@ func (p *PreferencesDialog) startShaderInstall(pack catalog.ShaderPack) {
 		if ctx.Err() != nil {
 			return
 		}
-		var installed []fetch.InstalledShaderPack
+		var (
+			installed    []fetch.InstalledShaderPack
+			hasInstalled bool
+			listErr      error
+		)
 		if p.actions.ListInstalledShaders != nil {
-			installed, _ = p.actions.ListInstalledShaders()
+			installed, listErr = p.actions.ListInstalledShaders()
+			hasInstalled = listErr == nil
 		}
 		p.shaderOpSlot.deliver(gen, shaderOpResult{
-			kind:       shaderOpInstall,
-			packID:     pack.ID,
-			packName:   pack.Name,
-			installed:  installed,
-			installRes: installRes,
-			err:        err,
+			kind:         shaderOpInstall,
+			packID:       pack.ID,
+			packName:     pack.Name,
+			installed:    installed,
+			hasInstalled: hasInstalled,
+			listErr:      listErr,
+			installRes:   installRes,
+			err:          err,
 		})
 	}()
 }
@@ -294,15 +354,22 @@ func (p *PreferencesDialog) startShaderRemove(packID, packName string) {
 		if ctx.Err() != nil {
 			return
 		}
-		var installed []fetch.InstalledShaderPack
+		var (
+			installed    []fetch.InstalledShaderPack
+			hasInstalled bool
+			listErr      error
+		)
 		if p.actions.ListInstalledShaders != nil {
-			installed, _ = p.actions.ListInstalledShaders()
+			installed, listErr = p.actions.ListInstalledShaders()
+			hasInstalled = listErr == nil
 		}
 		p.shaderOpSlot.deliver(gen, shaderOpResult{
 			kind:         shaderOpRemove,
 			packID:       packID,
 			packName:     packName,
 			installed:    installed,
+			hasInstalled: hasInstalled,
+			listErr:      listErr,
 			removedFiles: removedFiles,
 			err:          err,
 		})
@@ -329,13 +396,20 @@ func (p *PreferencesDialog) startShaderUpdateAll() {
 		if ctx.Err() != nil {
 			return
 		}
-		var installed []fetch.InstalledShaderPack
+		var (
+			installed    []fetch.InstalledShaderPack
+			hasInstalled bool
+			listErr      error
+		)
 		if p.actions.ListInstalledShaders != nil {
-			installed, _ = p.actions.ListInstalledShaders()
+			installed, listErr = p.actions.ListInstalledShaders()
+			hasInstalled = listErr == nil
 		}
 		p.shaderOpSlot.deliver(gen, shaderOpResult{
 			kind:          shaderOpUpdateAll,
 			installed:     installed,
+			hasInstalled:  hasInstalled,
+			listErr:       listErr,
 			updateSummary: summary,
 			err:           err,
 		})
@@ -345,13 +419,20 @@ func (p *PreferencesDialog) startShaderUpdateAll() {
 func (p *PreferencesDialog) handleShaderOpResult(res shaderOpResult) {
 	p.shaderBusy = false
 	p.shaderBusyPackID = ""
-	if res.installed != nil || res.err == nil {
+	if res.hasInstalled {
 		p.installedShaders = res.installed
 		if p.onShadersChanged != nil {
 			p.onShadersChanged(res.installed)
 		}
 	}
-	p.renderShaders()
+	p.shaderItems = buildShaderDisplayItems(p.currentCatalog.ShaderPacks, p.installedShaders)
+	if p.btnUpdateShaders != nil {
+		canUpdate := !p.shaderBusy && len(p.installedShaders) > 0 && p.actions.UpdateShaderPacks != nil
+		p.btnUpdateShaders.SetSensitive(canUpdate)
+		p.btnUpdateShaders.SetLabel("_Update Installed")
+	}
+	p.rebuildShaderRows(res.packID)
+	p.applyShaderFilter()
 
 	if res.err != nil {
 		heading := "Shader Pack Operation Failed"

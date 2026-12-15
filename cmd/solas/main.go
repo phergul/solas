@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/host"
@@ -92,6 +95,10 @@ func writeJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
+func cliContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 func reorderFlagsFirst(args []string, fs *flag.FlagSet) []string {
 	type boolFlag interface {
 		IsBoolFlag() bool
@@ -109,8 +116,13 @@ func reorderFlagsFirst(args []string, fs *flag.FlagSet) []string {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
-			positional = append(positional, args[i+1:]...)
-			break
+			// Preserve "--" so arguments after it (including "-..." tokens) remain positional.
+			out := make([]string, 0, len(flags)+1+len(positional)+len(args)-i-1)
+			out = append(out, flags...)
+			out = append(out, "--")
+			out = append(out, positional...)
+			out = append(out, args[i+1:]...)
+			return out
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
 			flags = append(flags, arg)

@@ -260,6 +260,43 @@ func TestScanRootsRejectsTraversalInstallDir(t *testing.T) {
 	}
 }
 
+func TestStateFlagsAndProtonToolFilter(t *testing.T) {
+	if isSteamTool("999999", "Proton Pulse", "Proton Pulse") {
+		t.Errorf("real game 'Proton Pulse' must not be filtered as a Steam Proton tool")
+	}
+	for _, tool := range []string{"Proton Experimental", "Proton 9.0", "Proton Hotfix", "Proton - Experimental", "GE-Proton9-20"} {
+		if !isSteamTool("999999", tool, tool) {
+			t.Errorf("expected %q to be detected as a Steam tool", tool)
+		}
+	}
+
+	root := t.TempDir()
+	mustMkdirAll(t, filepath.Join(root, "steamapps", "common", "InstalledGame"))
+	mustMkdirAll(t, filepath.Join(root, "steamapps", "common", "UninstalledGame"))
+	writeTestFile(t, filepath.Join(root, "steamapps", "appmanifest_100.acf"), `"AppState" { "appid" "100" "name" "InstalledGame" "installdir" "InstalledGame" "StateFlags" "4" }`)
+	writeTestFile(t, filepath.Join(root, "steamapps", "appmanifest_200.acf"), `"AppState" { "appid" "200" "name" "UninstalledGame" "installdir" "UninstalledGame" "StateFlags" "2" }`)
+
+	games, err := ScanRoots([]Root{{Path: root, Type: InstallNative}})
+	if err != nil {
+		t.Fatalf("ScanRoots failed: %v", err)
+	}
+	if len(games) != 1 || games[0].AppID != "100" {
+		t.Fatalf("expected only installed game 100, got %+v", games)
+	}
+
+	// Exclude userdata/0 and userdata/anonymous from FindLocalConfigPaths.
+	writeTestFile(t, filepath.Join(root, "userdata", "0", "config", "localconfig.vdf"), `"UserLocalConfigStore" {}`)
+	writeTestFile(t, filepath.Join(root, "userdata", "anonymous", "config", "localconfig.vdf"), `"UserLocalConfigStore" {}`)
+	writeTestFile(t, filepath.Join(root, "userdata", "123456", "config", "localconfig.vdf"), `"UserLocalConfigStore" {}`)
+	paths, err := FindLocalConfigPaths(root)
+	if err != nil {
+		t.Fatalf("FindLocalConfigPaths failed: %v", err)
+	}
+	if len(paths) != 1 || !strings.Contains(paths[0], filepath.Join("userdata", "123456")) {
+		t.Fatalf("expected only account 123456 localconfig.vdf, got %v", paths)
+	}
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {

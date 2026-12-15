@@ -20,6 +20,7 @@ type detailPreview struct {
 	warningsBox *gtk.Box
 
 	rowHookStatus      *adw.ActionRow
+	lblHookBadge       *gtk.Label
 	rowLaunchPreview   *adw.ExpanderRow
 	rowPreviewDLLChain *adw.ActionRow
 	rowPreviewCommand  *adw.ActionRow
@@ -69,6 +70,9 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detail
 	}
 
 	p.rowHookStatus = getActionRow(builder, "row_hook_status")
+	if obj := builder.GetObject("lbl_hook_badge"); obj != nil {
+		p.lblHookBadge = gtk.LabelNewFromInternalPtr(obj.GoPointer())
+	}
 	p.rowLaunchPreview = getExpanderRow(builder, "row_launch_preview")
 	p.rowPreviewDLLChain = getActionRow(builder, "row_preview_dll_chain")
 	p.rowPreviewCommand = getActionRow(builder, "row_preview_command")
@@ -141,13 +145,21 @@ func (p *detailPreview) renderPlan(plan planner.Plan) {
 	p.renderWarnings(plan.Warnings)
 }
 
-func (p *detailPreview) renderHookStatus(launchOptions string) {
+func (p *detailPreview) renderHookStatus(launchOptions string, hasOverrides bool) {
 	opts := strings.TrimSpace(launchOptions)
+	hooked := steam.IsHooked(opts)
+	if p.lblHookBadge != nil {
+		p.lblHookBadge.SetVisible(!hooked && hasOverrides)
+	}
 	switch {
-	case steam.IsHooked(opts):
+	case hooked:
 		setRowSubtitle(p.rowHookStatus, "Linked: "+opts)
+	case opts != "" && hasOverrides:
+		setRowSubtitle(p.rowHookStatus, "Not linked (current: "+opts+") - link Steam to apply launch overrides")
 	case opts != "":
 		setRowSubtitle(p.rowHookStatus, "Not linked (current: "+opts+")")
+	case hasOverrides:
+		setRowSubtitle(p.rowHookStatus, "Not linked - link Steam so HDR and runtime overrides take effect")
 	default:
 		setRowSubtitle(p.rowHookStatus, "Not linked")
 	}

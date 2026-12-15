@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -44,6 +45,7 @@ type ModsConfig struct {
 	AltProxyFallback bool        `json:"alt_proxy_fallback,omitempty"`
 	DLSSSpoofing     bool        `json:"dlss_spoofing,omitempty"`
 	ProxyDLL         string      `json:"proxy_dll,omitempty"`
+	ProxyDLLAuto     bool        `json:"proxy_dll_auto,omitempty"`
 	RenoDXAddon      string      `json:"renodx_addon,omitempty"`
 }
 
@@ -103,6 +105,10 @@ func (c *GameConfig) Normalize() {
 	c.Mods.ProxyDLL = strings.ToLower(strings.TrimSpace(c.Mods.ProxyDLL))
 	if c.Mods.ProxyDLL != "" && !IsValidFilename(c.Mods.ProxyDLL) {
 		c.Mods.ProxyDLL = ""
+		c.Mods.ProxyDLLAuto = false
+	}
+	if c.Mods.ProxyDLL == "" {
+		c.Mods.ProxyDLLAuto = false
 	}
 	c.Mods.RenoDXAddon = strings.TrimSpace(c.Mods.RenoDXAddon)
 	if c.Mods.RenoDXAddon != "" && !IsValidFilename(c.Mods.RenoDXAddon) {
@@ -112,19 +118,21 @@ func (c *GameConfig) Normalize() {
 	if len(c.ExtraEnv) > 0 {
 		needsClean := false
 		for k := range c.ExtraEnv {
-			if strings.TrimSpace(k) != k || k == "" {
+			if strings.TrimSpace(k) != k || !isValidEnvKey(k) {
 				needsClean = true
 				break
 			}
 		}
 		if needsClean {
 			clean := make(map[string]string, len(c.ExtraEnv))
-			for k, v := range c.ExtraEnv {
-				k = strings.TrimSpace(k)
-				if k == "" {
+			for _, rawKey := range slices.Sorted(maps.Keys(c.ExtraEnv)) {
+				k := strings.TrimSpace(rawKey)
+				if !isValidEnvKey(k) {
 					continue
 				}
-				clean[k] = v
+				if _, exists := clean[k]; !exists || rawKey == k {
+					clean[k] = c.ExtraEnv[rawKey]
+				}
 			}
 			if len(clean) == 0 {
 				c.ExtraEnv = nil
@@ -138,12 +146,7 @@ func (c *GameConfig) Normalize() {
 
 	if len(c.ExtraArgs) > 0 {
 		if slices.Contains(c.ExtraArgs, "") {
-			clean := make([]string, 0, len(c.ExtraArgs))
-			for _, a := range c.ExtraArgs {
-				if a != "" {
-					clean = append(clean, a)
-				}
-			}
+			clean := slices.DeleteFunc(slices.Clone(c.ExtraArgs), func(a string) bool { return a == "" })
 			if len(clean) == 0 {
 				c.ExtraArgs = nil
 			} else {
@@ -185,18 +188,22 @@ func IsValidFilename(name string) bool {
 	return true
 }
 
+func isValidEnvKey(k string) bool {
+	return k != "" && !strings.ContainsAny(k, "=\x00\r\n")
+}
+
 // IsDefault reports whether no options, mods, env vars, or args are active.
 func (c GameConfig) IsDefault() bool {
 	hdrActive := c.HDRMode == HDRWayland || c.HDRMode == HDRGamescope
 	return !hdrActive &&
 		!c.WaylandDriver &&
-		!c.Gamescope.Enabled &&
+		c.Gamescope == (GamescopeConfig{}) &&
 		!c.MangoHud &&
 		!c.GameMode &&
 		!c.LSFGVK &&
 		!c.NTSync &&
 		!c.FSR4Upgrade &&
-		!c.Mods.AnyEnabled() &&
+		c.Mods == (ModsConfig{}) &&
 		len(c.ExtraEnv) == 0 &&
 		len(c.ExtraArgs) == 0
 }

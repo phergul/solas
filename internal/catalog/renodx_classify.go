@@ -68,6 +68,9 @@ var (
 	unityFallbackStems = []string{
 		"unityengine", "unity",
 	}
+	godotFallbackStems = []string{
+		"godot",
+	}
 )
 
 func pickModAddonForArch(

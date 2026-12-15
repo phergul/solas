@@ -73,30 +73,38 @@ func (d *Detail) renderHero(entry GameEntry) {
 	}
 
 	d.artMu.Lock()
+	if d.artCancel != nil {
+		d.artCancel()
+		d.artCancel = nil
+	}
 	d.artGen++
 	gen := d.artGen
 	d.pendingArt = nil
+	var reqCtx context.Context
+	if needHeroAsync || needLogoAsync {
+		parentCtx := d.appCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		reqCtx, d.artCancel = context.WithCancel(parentCtx)
+	}
 	d.artMu.Unlock()
 
 	if needHeroAsync || needLogoAsync {
 		appID := game.AppID
-		ctx := d.appCtx
-		if ctx == nil {
-			ctx = context.Background()
-		}
 		go func() {
 			var res heroArtResult
 			res.gen = gen
 			res.appID = appID
-			if needHeroAsync && ctx.Err() == nil {
+			if needHeroAsync && reqCtx.Err() == nil {
 				res.heroPath = heroPath
 				res.heroImg = decodeImageRGBA(heroPath)
 			}
-			if needLogoAsync && ctx.Err() == nil {
+			if needLogoAsync && reqCtx.Err() == nil {
 				res.logoPath = logoPath
 				res.logoImg = decodeTrimmedLogo(logoPath)
 			}
-			if ctx.Err() != nil {
+			if reqCtx.Err() != nil {
 				return
 			}
 			d.artMu.Lock()
@@ -113,15 +121,26 @@ func (d *Detail) renderHero(entry GameEntry) {
 	d.populateHeroBadges(entry)
 }
 
+func (d *Detail) cancelHeroArt() {
+	d.artMu.Lock()
+	if d.artCancel != nil {
+		d.artCancel()
+		d.artCancel = nil
+	}
+	d.artGen++
+	d.pendingArt = nil
+	d.artMu.Unlock()
+}
+
 func (d *Detail) applyCachedLogo(logoPath string, cached cachedLogo) {
 	if cached.texture != nil {
 		if d.heroLogoSpacer != nil {
-			d.heroLogoSpacer.SetSizeRequest(cached.dispW, cached.dispH)
+			d.heroLogoSpacer.SetSizeRequest(min(cached.dispW, 260), cached.dispH)
 		}
 		d.heroLogo.SetPaintable(cached.texture)
 	} else {
 		if d.heroLogoSpacer != nil {
-			d.heroLogoSpacer.SetSizeRequest(heroLogoMaxWidth, heroLogoMaxHeight)
+			d.heroLogoSpacer.SetSizeRequest(min(heroLogoMaxWidth, 260), heroLogoMaxHeight)
 		}
 		d.heroLogo.SetFilename(logoPath)
 	}

@@ -42,6 +42,9 @@ func ParseRenoDXModsMarkdown(markdown string) []RenoDXMod {
 		byKey            = make(map[string]int)
 		inGenericSection bool
 		inTable          bool
+		inCodeFence      bool
+		codeFenceMarker  string
+		inHTMLComment    bool
 		cols             modsTableColumns
 	)
 
@@ -86,9 +89,38 @@ func ParseRenoDXModsMarkdown(markdown string) []RenoDXMod {
 	}
 
 	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
+		rawLine := lines[i]
+		trimmed := strings.TrimSpace(rawLine)
+
+		// Skip fenced code blocks (``` or ~~~).
+		if inCodeFence {
+			if strings.HasPrefix(trimmed, codeFenceMarker) {
+				inCodeFence = false
+				codeFenceMarker = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") {
 			inTable = false
+			inCodeFence = true
+			codeFenceMarker = "```"
+			continue
+		}
+		if strings.HasPrefix(trimmed, "~~~") {
+			inTable = false
+			inCodeFence = true
+			codeFenceMarker = "~~~"
+			continue
+		}
+
+		// Strip / skip HTML comments (<!-- ... -->), including multi-line blocks.
+		line, stillInComment := stripHTMLCommentsLine(rawLine, inHTMLComment)
+		inHTMLComment = stillInComment
+		trimmed = strings.TrimSpace(line)
+		if trimmed == "" {
+			if !inHTMLComment {
+				inTable = false
+			}
 			continue
 		}
 
@@ -398,4 +430,32 @@ func NormalizeRenoDXStatus(raw string) string {
 		}
 	}
 	return ""
+}
+
+func stripHTMLCommentsLine(line string, inComment bool) (string, bool) {
+	if !inComment && !strings.Contains(line, "<!--") {
+		return line, false
+	}
+	var out strings.Builder
+	s := line
+	for len(s) > 0 {
+		if inComment {
+			_, after, ok := strings.Cut(s, "-->")
+			if !ok {
+				return out.String(), true
+			}
+			inComment = false
+			s = after
+			continue
+		}
+		before, after, ok := strings.Cut(s, "<!--")
+		if !ok {
+			out.WriteString(s)
+			break
+		}
+		out.WriteString(before)
+		inComment = true
+		s = after
+	}
+	return out.String(), inComment
 }

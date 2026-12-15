@@ -10,12 +10,12 @@ import (
 )
 
 // MergeWineDLLOverrides merges two semicolon-separated WINEDLLOVERRIDES strings by
-// appending additions after existing entries without clobbering existing entries or
-// repeating identical segments.
+// deduplicating by DLL name so additions replace conflicting earlier overrides for the
+// same DLL while preserving unrelated entries in order.
 func MergeWineDLLOverrides(existing, additions string) string {
 	var (
-		out  []string
-		seen = make(map[string]struct{})
+		out      []string
+		idxByKey = make(map[string]int)
 	)
 
 	addParts := func(raw string) {
@@ -24,12 +24,32 @@ func MergeWineDLLOverrides(existing, additions string) string {
 			if part == "" {
 				continue
 			}
-			key := strings.ToLower(part)
-			if _, exists := seen[key]; exists {
+			lhs, rhs, hasEq := strings.Cut(part, "=")
+			if !hasEq {
+				key := strings.ToLower(part)
+				if idx, exists := idxByKey[key]; exists {
+					out[idx] = part
+				} else {
+					idxByKey[key] = len(out)
+					out = append(out, part)
+				}
 				continue
 			}
-			seen[key] = struct{}{}
-			out = append(out, part)
+			mode := strings.TrimSpace(rhs)
+			for dll := range strings.SplitSeq(lhs, ",") {
+				dll = strings.TrimSpace(dll)
+				if dll == "" {
+					continue
+				}
+				key := dllOverrideName(dll)
+				entry := dll + "=" + mode
+				if idx, exists := idxByKey[key]; exists {
+					out[idx] = entry
+				} else {
+					idxByKey[key] = len(out)
+					out = append(out, entry)
+				}
+			}
 		}
 	}
 
@@ -102,7 +122,7 @@ func (p Plan) Summary() string {
 	if p.PrimaryProxy.Filename != "" {
 		providers := []string{p.PrimaryProxy.Provider}
 		for _, f := range p.ChainedFiles {
-			if f.Role != RoleDependency && f.Provider != "" {
+			if f.Role != RoleDependency && f.Role != RoleSpoofing && f.Provider != "" {
 				providers = append(providers, f.Provider)
 			}
 		}
@@ -143,20 +163,43 @@ func (p Plan) DLLChainSummary() string {
 	return primary + " → " + strings.Join(chained, " + ")
 }
 
-// ApplySignature returns a deterministic fingerprint of deployed files and INI parameters
-// so status checks detect pending changes when chaining or spoofing options change.
+// ApplySignature returns a deterministic structured machine fingerprint of deployed files,
+// target architecture, and INI parameters so status checks detect pending changes reliably.
 func (p Plan) ApplySignature() string {
+	return p.ApplySignatureWithVersions("", "")
+}
+
+// ApplySignatureWithVersions returns a deterministic structured machine fingerprint including
+// optional pinned ReShade and OptiScaler version strings.
+func (p Plan) ApplySignatureWithVersions(reShadeVersion, optiScalerVersion string) string {
 	if p.PrimaryProxy.Filename == "" {
 		return ""
 	}
-	parts := []string{p.DLLChainSummary()}
+	parts := []string{
+		"v2",
+		"arch=" + string(p.Arch),
+		fmt.Sprintf("primary=%s:%s:%s", strings.ToLower(p.PrimaryProxy.Filename), p.PrimaryProxy.Provider, p.PrimaryProxy.Role),
+	}
+	if len(p.ChainedFiles) > 0 {
+		chained := make([]string, len(p.ChainedFiles))
+		for i, f := range p.ChainedFiles {
+			chained[i] = fmt.Sprintf("%s:%s:%s", strings.ToLower(f.Filename), f.Provider, f.Role)
+		}
+		parts = append(parts, "chained="+strings.Join(chained, ","))
+	}
 	if p.OptiScalerLoadReShade {
 		parts = append(parts, "load_reshade=true")
 	}
 	if p.OptiScalerDLSSSpoof {
 		parts = append(parts, "dlss_spoof=true")
 	}
-	return strings.Join(parts, ";")
+	if v := strings.TrimSpace(reShadeVersion); v != "" {
+		parts = append(parts, "reshade_ver="+v)
+	}
+	if v := strings.TrimSpace(optiScalerVersion); v != "" {
+		parts = append(parts, "optiscaler_ver="+v)
+	}
+	return strings.Join(parts, "|")
 }
 
 // HasPendingChanges reports whether the planned mod deployment differs from the currently applied state.

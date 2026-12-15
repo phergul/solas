@@ -19,7 +19,7 @@ func ParseExtraEnv(input string) map[string]string {
 			continue
 		}
 		k = strings.TrimSpace(k)
-		if k == "" {
+		if k == "" || strings.ContainsAny(k, "=\x00\r\n") {
 			continue
 		}
 		out[k] = v
@@ -94,7 +94,7 @@ func SplitShellWords(s string) []string {
 			case '"':
 				inDouble = false
 			case '\\':
-				if i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\' || s[i+1] == '$') {
+				if i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\' || s[i+1] == '$' || s[i+1] == '`') {
 					escaped = true
 				} else {
 					cur.WriteByte(ch)
@@ -139,10 +139,13 @@ func QuoteShellWord(s string) string {
 	if s == "" {
 		return `""`
 	}
+	if strings.ContainsAny(s, "\n\r") {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
 	needsQuote := false
 	for i := range len(s) {
 		c := s[i]
-		if c <= ' ' || strings.IndexByte(`"'\$&|<>()*?[]{}!;`, c) >= 0 {
+		if c <= ' ' || strings.IndexByte("\"'\\$&|<>()*?[]{}!;`~", c) >= 0 {
 			needsQuote = true
 			break
 		}
@@ -152,5 +155,7 @@ func QuoteShellWord(s string) string {
 	}
 	escaped := strings.ReplaceAll(s, `\`, `\\`)
 	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	escaped = strings.ReplaceAll(escaped, `$`, `\$`)
+	escaped = strings.ReplaceAll(escaped, "`", "\\`")
 	return `"` + escaped + `"`
 }

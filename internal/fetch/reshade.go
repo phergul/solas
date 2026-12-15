@@ -27,6 +27,9 @@ func ReShadeSpec(version string, addon bool) (ArtifactSpec, error) {
 	if ver == "" && localPath == "" && customURL == "" {
 		return ArtifactSpec{}, fmt.Errorf("%w: ReShade version is not specified", ErrMissingSource)
 	}
+	if ver != "" && !isSafeVersionToken(ver) {
+		return ArtifactSpec{}, fmt.Errorf("invalid ReShade version %q", version)
+	}
 
 	var name string
 	if ver != "" {

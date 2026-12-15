@@ -152,7 +152,7 @@ Adw.PreferencesDialog preferences_dialog {
         spacing: 12;
 
         SearchEntry shaders_search {
-          placeholder-text: "Filter shader packs...";
+          placeholder-text: "Filter shader packs…";
           hexpand: true;
 
           accessibility {
@@ -161,6 +161,28 @@ Adw.PreferencesDialog preferences_dialog {
         }
 
         Stack shaders_stack {
+          StackPage {
+            name: "loading";
+            child: Box {
+              orientation: vertical;
+              spacing: 12;
+              valign: center;
+              halign: center;
+              margin-top: 24;
+              margin-bottom: 24;
+
+              Adw.Spinner {
+                width-request: 28;
+                height-request: 28;
+              }
+
+              Label {
+                label: "Fetching shader packs…";
+                styles ["dimmed"]
+              }
+            };
+          }
+
           StackPage {
             name: "list";
             child: ListBox shaders_list {

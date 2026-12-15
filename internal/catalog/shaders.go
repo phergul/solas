@@ -35,7 +35,6 @@ func (idx Index) FindShaderPack(query string) (ShaderPack, bool) {
 	if q == "" {
 		return ShaderPack{}, false
 	}
-	qLower := strings.ToLower(q)
 	qSlug := slugifyPackID(q)
 
 	for _, p := range idx.ShaderPacks {
@@ -48,11 +47,6 @@ func (idx Index) FindShaderPack(query string) (ShaderPack, bool) {
 			if strings.ToLower(p.ID) == qSlug || slugifyPackID(p.Name) == qSlug {
 				return p, true
 			}
-		}
-	}
-	for _, p := range idx.ShaderPacks {
-		if strings.ToLower(p.Name) == qLower {
-			return p, true
 		}
 	}
 	return ShaderPack{}, false
@@ -73,7 +67,7 @@ func (idx Index) RequiredShaderPacks() []ShaderPack {
 // refreshes from upstream when stale or missing, and falls back to the cached Index when offline.
 func (c *Client) LoadOrRefreshShaderPacks(ctx context.Context) (Index, error) {
 	idx, loadErr := c.Load()
-	if idx.HasShaderPacksData() && idx.IsFresh(time.Now().UTC(), c.freshnessTTL()) {
+	if idx.HasShaderPacksData() && idx.IsSourceFresh(sourceShaderPacks, time.Now().UTC(), c.freshnessTTL()) {
 		return idx, nil
 	}
 
@@ -90,20 +84,20 @@ func (c *Client) LoadOrRefreshShaderPacks(ctx context.Context) (Index, error) {
 	return idx, loadErr
 }
 
-func (c *Client) fetchShaderPacks(ctx context.Context) ([]ShaderPack, error) {
+func (c *Client) fetchShaderPacksConditional(ctx context.Context, etag string) ([]ShaderPack, string, bool, error) {
 	url := strings.TrimSpace(c.ShaderPacksURL)
 	if url == "" {
 		url = defaultShaderPacksURL
 	}
-	raw, err := c.getText(ctx, url)
-	if err != nil {
-		return nil, err
+	raw, newETag, notModified, err := c.getTextConditional(ctx, url, etag)
+	if err != nil || notModified {
+		return nil, newETag, notModified, err
 	}
 	packs := ParseEffectPackagesINI(raw)
 	if len(packs) == 0 {
-		return nil, fmt.Errorf("no valid shader packs found in %s", url)
+		return nil, "", false, fmt.Errorf("no valid shader packs found in %s", url)
 	}
-	return packs, nil
+	return packs, newETag, false, nil
 }
 
 // ParseEffectPackagesINI parses ReShade's EffectPackages.ini into normalized ShaderPack entries.
@@ -148,7 +142,7 @@ func ParseEffectPackagesINI(content string) []ShaderPack {
 		current.kv[key] = strings.TrimSpace(v)
 	}
 
-	usedIDs := make(map[string]int, len(sections))
+	usedIDs := make(map[string]bool, len(sections))
 	packs := make([]ShaderPack, 0, len(sections))
 
 	for _, sec := range sections {
@@ -164,10 +158,10 @@ func ParseEffectPackagesINI(content string) []ShaderPack {
 
 		baseID := deriveShaderPackID(sec.header, name)
 		id := baseID
-		if n := usedIDs[baseID]; n > 0 {
-			id = fmt.Sprintf("%s-%d", baseID, n+1)
+		for n := 2; usedIDs[id]; n++ {
+			id = fmt.Sprintf("%s-%d", baseID, n)
 		}
-		usedIDs[baseID]++
+		usedIDs[id] = true
 
 		packs = append(packs, ShaderPack{
 			ID:                 id,
@@ -191,14 +185,23 @@ func ParseEffectPackagesINI(content string) []ShaderPack {
 // a safe relative subdirectory under Shaders/ or Textures/ (empty string means root).
 func NormalizeShaderSubdir(raw, rootKind string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if s == "" || strings.ContainsRune(s, 0) {
 		return ""
 	}
 	s = strings.ReplaceAll(s, `\`, "/")
+	// Reject absolute paths (POSIX or UNC) and Windows drive prefixes (e.g. C:/...).
+	if strings.HasPrefix(s, "/") {
+		return ""
+	}
+	if len(s) >= 2 && s[1] == ':' {
+		return ""
+	}
 	for strings.HasPrefix(s, "./") {
 		s = strings.TrimPrefix(s, "./")
 	}
-	s = strings.TrimLeft(s, "/")
+	if strings.HasPrefix(s, "/") || (len(s) >= 2 && s[1] == ':') {
+		return ""
+	}
 
 	s = stripLeadingSegmentFold(s, "reshade-shaders")
 	if rootKind != "" {
@@ -210,7 +213,7 @@ func NormalizeShaderSubdir(raw, rootKind string) string {
 		return ""
 	}
 	cleaned := path.Clean(s)
-	if cleaned == "." || cleaned == "/" || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+	if cleaned == "." || cleaned == "/" || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
 		return ""
 	}
 	return cleaned

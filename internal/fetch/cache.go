@@ -67,7 +67,7 @@ type Client struct {
 
 // DefaultCacheDir returns ~/.cache/solas (respecting XDG_CACHE_HOME).
 func DefaultCacheDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "solas"), nil
 	}
 	home, err := os.UserHomeDir()
@@ -88,7 +88,7 @@ func DefaultDownloadsDir() (string, error) {
 
 // DefaultShadersDir returns ~/.local/share/solas/shaders (respecting XDG_DATA_HOME).
 func DefaultShadersDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "solas", "shaders"), nil
 	}
 	home, err := os.UserHomeDir()
@@ -436,6 +436,23 @@ func validateCacheFilename(name string) (string, error) {
 		return "", fmt.Errorf("artifact cache name %q must not contain path separators", name)
 	}
 	return trimmed, nil
+}
+
+func isSafeVersionToken(v string) bool {
+	if v == "" || v == "." || v == ".." || strings.Contains(v, "..") {
+		return false
+	}
+	for i := range len(v) {
+		c := v[i]
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+		switch c {
+		case '/', '\\', '?', '#', ' ', '\t', '\r', '\n':
+			return false
+		}
+	}
+	return true
 }
 
 func sidecarPath(path string) string {

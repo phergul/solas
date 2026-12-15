@@ -61,12 +61,15 @@ type detailControls struct {
 	rowGameMode  *adw.SwitchRow
 	rowMangoHud  *adw.SwitchRow
 	rowLSFGVK    *adw.SwitchRow
-	rowExtraEnv  *adw.EntryRow
-	rowExtraArgs *adw.EntryRow
+	rowExtraEnv      *adw.EntryRow
+	rowExtraArgs     *adw.EntryRow
+	appliedExtraEnv  string
+	appliedExtraArgs string
 
 	rowModReShade         *adw.ComboRow
 	rowModReShadeShaders  *adw.ActionRow
 	rowModRenoDX          *adw.ExpanderRow
+	btnRenoDXBrowse       *gtk.Button
 	rowModRenoDXAddon     *adw.ActionRow
 	btnRenoDXAddonReset   *gtk.Button
 	rowModOptiScaler      *adw.ExpanderRow
@@ -74,11 +77,14 @@ type detailControls struct {
 	rowModOptiScalerNVAPI *adw.SwitchRow
 
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
-	notifyCallbacks   []*func(gobject.Object, uintptr)
-	entryCallbacks    []*func(adw.EntryRow)
-	cbOpenShaders     func(adw.ActionRow)
-	cbRenoDXPick      func(adw.ActionRow)
-	cbRenoDXResetPick func(gtk.Button)
+	notifyCallbacks     []*func(gobject.Object, uintptr)
+	entryCallbacks      []*func(adw.EntryRow)
+	focusControllers    []*gtk.EventControllerFocus
+	focusLeaveCallbacks []*func(gtk.EventControllerFocus)
+	cbOpenShaders       func(adw.ActionRow)
+	cbRenoDXPick        func(adw.ActionRow)
+	cbRenoDXBrowse      func(gtk.Button)
+	cbRenoDXResetPick   func(gtk.Button)
 }
 
 func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow, hostInfo host.Info, onChanged func(), onOpenShaders func()) *detailControls {
@@ -108,6 +114,7 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 	c.rowModReShade = getComboRow(builder, "row_mod_reshade")
 	c.rowModReShadeShaders = getActionRow(builder, "row_mod_reshade_shaders")
 	c.rowModRenoDX = getExpanderRow(builder, "row_mod_renodx")
+	c.btnRenoDXBrowse = getButton(builder, "btn_renodx_browse")
 	c.rowModRenoDXAddon = getActionRow(builder, "row_mod_renodx_addon")
 	c.btnRenoDXAddonReset = getButton(builder, "btn_renodx_addon_reset")
 	c.rowModOptiScaler = getExpanderRow(builder, "row_mod_optiscaler")
@@ -190,23 +197,32 @@ func (c *detailControls) wireSignals() {
 			c.emitChanged()
 		})
 	}
-	if c.rowModRenoDXAddon != nil {
-		c.cbRenoDXPick = func(_ adw.ActionRow) {
-			if c.picker == nil {
+	openRenoDXPicker := func() {
+		if c.picker == nil {
+			return
+		}
+		expectedAppID := c.currentAppID
+		c.picker.Present(c.renodxOptions, c.currentRenoDX, c.userRenoDXOverride, func(chosen string) {
+			if expectedAppID == "" || c.currentAppID != expectedAppID {
 				return
 			}
-			expectedAppID := c.currentAppID
-			c.picker.Present(c.renodxOptions, c.currentRenoDX, c.userRenoDXOverride, func(chosen string) {
-				if expectedAppID == "" || c.currentAppID != expectedAppID {
-					return
-				}
-				c.userRenoDXOverride = strings.TrimSpace(chosen)
-				c.updateRenoDXAddonRow()
-				c.syncDependentSensitivity()
-				c.emitChanged()
-			})
+			c.userRenoDXOverride = strings.TrimSpace(chosen)
+			c.updateRenoDXAddonRow()
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		})
+	}
+	if c.rowModRenoDXAddon != nil {
+		c.cbRenoDXPick = func(_ adw.ActionRow) {
+			openRenoDXPicker()
 		}
 		c.rowModRenoDXAddon.ConnectActivated(&c.cbRenoDXPick)
+	}
+	if c.btnRenoDXBrowse != nil {
+		c.cbRenoDXBrowse = func(_ gtk.Button) {
+			openRenoDXPicker()
+		}
+		c.btnRenoDXBrowse.ConnectClicked(&c.cbRenoDXBrowse)
 	}
 	if c.btnRenoDXAddonReset != nil {
 		c.cbRenoDXResetPick = func(_ gtk.Button) {
@@ -236,15 +252,65 @@ func (c *detailControls) wireSignals() {
 		})
 	}
 
-	for _, er := range []*adw.EntryRow{c.rowExtraEnv, c.rowExtraArgs} {
+	wireEntry := func(er *adw.EntryRow, target *string) {
 		if er == nil {
-			continue
+			return
 		}
 		cb := func(_ adw.EntryRow) {
+			*target = er.GetText()
 			c.emitChanged()
 		}
 		c.entryCallbacks = append(c.entryCallbacks, &cb)
 		er.ConnectApply(&cb)
+
+		fc := gtk.NewEventControllerFocus()
+		leaveCb := func(_ gtk.EventControllerFocus) {
+			if c.populating {
+				return
+			}
+			cur := er.GetText()
+			if cur != *target {
+				*target = cur
+				// Re-setting text clears AdwEntryRow's unapplied state indicator.
+				prevPop := c.populating
+				c.populating = true
+				er.SetText(cur)
+				c.populating = prevPop
+				c.emitChanged()
+			}
+		}
+		c.focusControllers = append(c.focusControllers, fc)
+		c.focusLeaveCallbacks = append(c.focusLeaveCallbacks, &leaveCb)
+		fc.ConnectLeave(&leaveCb)
+		er.AddController(&fc.EventController)
+	}
+	wireEntry(c.rowExtraEnv, &c.appliedExtraEnv)
+	wireEntry(c.rowExtraArgs, &c.appliedExtraArgs)
+}
+
+func (c *detailControls) commitPendingEntries() {
+	if c.populating {
+		return
+	}
+	changed := false
+	commit := func(er *adw.EntryRow, target *string) {
+		if er == nil {
+			return
+		}
+		cur := er.GetText()
+		if cur != *target {
+			*target = cur
+			prevPop := c.populating
+			c.populating = true
+			er.SetText(cur)
+			c.populating = prevPop
+			changed = true
+		}
+	}
+	commit(c.rowExtraEnv, &c.appliedExtraEnv)
+	commit(c.rowExtraArgs, &c.appliedExtraArgs)
+	if changed {
+		c.emitChanged()
 	}
 }
 
@@ -331,11 +397,13 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	if c.rowLSFGVK != nil {
 		c.rowLSFGVK.SetActive(cfg.LSFGVK)
 	}
+	c.appliedExtraEnv = config.FormatExtraEnv(cfg.ExtraEnv)
 	if c.rowExtraEnv != nil {
-		c.rowExtraEnv.SetText(config.FormatExtraEnv(cfg.ExtraEnv))
+		c.rowExtraEnv.SetText(c.appliedExtraEnv)
 	}
+	c.appliedExtraArgs = config.FormatExtraArgs(cfg.ExtraArgs)
 	if c.rowExtraArgs != nil {
-		c.rowExtraArgs.SetText(config.FormatExtraArgs(cfg.ExtraArgs))
+		c.rowExtraArgs.SetText(c.appliedExtraArgs)
 	}
 
 	if c.rowModReShade != nil {
@@ -403,10 +471,10 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 		cfg.LSFGVK = c.rowLSFGVK.GetActive()
 	}
 	if c.rowExtraEnv != nil {
-		cfg.ExtraEnv = config.ParseExtraEnv(c.rowExtraEnv.GetText())
+		cfg.ExtraEnv = config.ParseExtraEnv(c.appliedExtraEnv)
 	}
 	if c.rowExtraArgs != nil {
-		cfg.ExtraArgs = config.ParseExtraArgs(c.rowExtraArgs.GetText())
+		cfg.ExtraArgs = config.ParseExtraArgs(c.appliedExtraArgs)
 	}
 
 	cfg.Mods.ReShade = c.userReShadeMode
@@ -424,7 +492,7 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 		cfg = cfg.WithRenoDXFallback(renodx.AddonName)
 	}
 
-	cfg.Mods.ProxyDLL = planner.ResolvePersistedProxy(cfg, prev.Mods.ProxyDLL, analysis)
+	cfg.Mods.ProxyDLL, cfg.Mods.ProxyDLLAuto = planner.ResolvePersistedProxyState(cfg, prev.Mods, analysis)
 
 	cfg.Normalize()
 	return cfg

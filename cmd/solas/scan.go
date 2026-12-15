@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -28,14 +29,21 @@ func runScan(args []string) int {
 	asJSON := fs.Bool("json", false, "output scan results as JSON")
 	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlagsFirst(args, fs)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "solas scan: unexpected argument %q\nusage: solas scan [flags]\n", fs.Arg(0))
+		return 2
+	}
 
-	entries, err := scanLibrary(context.Background(), *steamRoot)
+	ctx, stop := cliContext()
+	defer stop()
+
+	entries, err := scanLibrary(ctx, *steamRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas scan: %v\n", err)
 		return 1
@@ -97,11 +105,15 @@ func scanLibrary(ctx context.Context, steamRoot string) ([]scanOutputEntry, erro
 func loadRenoDXCatalog(ctx context.Context) catalog.Index {
 	c, err := catalog.DefaultClient()
 	if err != nil {
+		slog.Warn("failed to open catalog client", "err", err)
 		return catalog.Index{}
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	idx, _ := c.LoadOrRefreshRenoDX(refreshCtx)
+	idx, err := c.LoadOrRefreshRenoDX(refreshCtx)
+	if err != nil {
+		slog.Warn("failed to refresh RenoDX catalog", "err", err)
+	}
 	return idx
 }
 

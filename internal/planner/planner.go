@@ -16,6 +16,7 @@ const (
 	RoleChained      = "chained"
 	RoleDependency   = "dependency"
 	RoleAddon        = "addon"
+	RoleSpoofing     = "spoofing"
 )
 
 // PlannedFile providers.
@@ -54,6 +55,7 @@ func (o DLLOverride) String() string {
 // Plan is the pure, deterministic output shared by UI preview, runner, and apply.
 type Plan struct {
 	AppID                 string            `json:"app_id"`
+	Arch                  inspect.Arch      `json:"arch,omitempty"`
 	PrimaryProxy          PlannedFile       `json:"primary_proxy"`
 	ChainedFiles          []PlannedFile     `json:"chained_files,omitempty"`
 	INIEdits              []INIEdit         `json:"ini_edits,omitempty"`
@@ -74,6 +76,7 @@ func Build(cfg config.GameConfig, analysis inspect.Analysis) Plan {
 
 	plan := Plan{
 		AppID: cfg.AppID,
+		Arch:  analysis.Arch,
 		Env:   make(map[string]string),
 	}
 
@@ -91,13 +94,15 @@ func Build(cfg config.GameConfig, analysis inspect.Analysis) Plan {
 
 // ResolvePrimaryProxy selects the primary proxy DLL based on explicit override or API priority:
 // DX12 / DX11 / DX10 -> dxgi.dll before DX9 -> d3d9.dll before OpenGL -> opengl32.dll.
-// Defaults to dxgi.dll when unknown.
+// Defaults to dxgi.dll when unknown. Overrides that collide with chained/dependency DLLs
+// are ignored in favor of the detected API proxy.
 func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) string {
-	if p := strings.ToLower(strings.TrimSpace(cfg.Mods.ProxyDLL)); p != "" && config.IsValidFilename(p) {
-		if !strings.HasSuffix(p, ".dll") {
-			p += ".dll"
+	// If ProxyDLL was auto-persisted from an earlier scan and we have live API analysis now,
+	// re-detect from analysis so game API updates aren't permanently stuck on an old proxy.
+	if !(cfg.Mods.ProxyDLLAuto && len(analysis.GraphicsAPIs) > 0) {
+		if p := normalizeProxyDLL(cfg.Mods.ProxyDLL); p != "" && !proxyCollidesWithChain(p, cfg.Mods) {
+			return p
 		}
-		return p
 	}
 
 	var hasDXGI, hasDX9, hasOpenGL bool
@@ -124,19 +129,53 @@ func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) strin
 	}
 }
 
+func normalizeProxyDLL(raw string) string {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" || !config.IsValidFilename(p) {
+		return ""
+	}
+	if !strings.HasSuffix(p, ".dll") {
+		p += ".dll"
+	}
+	return p
+}
+
+func proxyCollidesWithChain(proxyLower string, mods config.ModsConfig) bool {
+	switch proxyLower {
+	case "d3dcompiler_47.dll", "reshade64.dll", "reshade32.dll", "nvapi64.dll":
+		return true
+	case "winmm.dll":
+		// When AltProxyFallback is combined with ReShade/RenoDX, OptiScaler occupies winmm.dll.
+		return mods.OptiScaler && (mods.ReShadeEnabled() || mods.RenoDX) && mods.AltProxyFallback
+	default:
+		return false
+	}
+}
+
 // ResolvePersistedProxy preserves an explicit proxy override or returns a detected non-default
 // proxy (e.g. d3d9.dll / opengl32.dll) so `solas run` can skip disk inspection at launch time.
 func ResolvePersistedProxy(cfg config.GameConfig, prevProxy string, analysis inspect.Analysis) string {
+	proxy, _ := ResolvePersistedProxyState(cfg, config.ModsConfig{ProxyDLL: prevProxy}, analysis)
+	return proxy
+}
+
+// ResolvePersistedProxyState computes (ProxyDLL, ProxyDLLAuto) to persist on cfg.
+// Explicit user overrides (ProxyDLLAuto == false) are preserved; auto-detected proxies
+// are re-evaluated from analysis so game API updates don't stay stuck on an old proxy.
+func ResolvePersistedProxyState(cfg config.GameConfig, prev config.ModsConfig, analysis inspect.Analysis) (string, bool) {
 	if !cfg.Mods.AnyEnabled() {
-		return ""
+		return "", false
 	}
-	if prevProxy != "" {
-		return prevProxy
+	if prev.ProxyDLL != "" && !prev.ProxyDLLAuto {
+		return prev.ProxyDLL, false
 	}
-	if detected := ResolvePrimaryProxy(cfg, analysis); detected != "dxgi.dll" {
-		return detected
+	detectCfg := cfg
+	detectCfg.Mods.ProxyDLL = ""
+	detectCfg.Mods.ProxyDLLAuto = false
+	if detected := ResolvePrimaryProxy(detectCfg, analysis); detected != "dxgi.dll" {
+		return detected, true
 	}
-	return ""
+	return "", false
 }
 
 func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis) {
@@ -279,12 +318,18 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 
 	if mods.OptiScaler && mods.DLSSSpoofing {
 		plan.OptiScalerDLSSSpoof = true
+		plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
+			Filename: "nvapi64.dll",
+			Provider: ProviderOptiScaler,
+			Role:     RoleSpoofing,
+		})
 		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
 		plan.Env["PROTON_FORCE_NVAPI"] = "1"
 		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
 	}
 
 	if len(plan.DLLOverrides) > 0 {
+		plan.DLLOverrides = dedupeDLLOverrides(plan.DLLOverrides)
 		parts := make([]string, len(plan.DLLOverrides))
 		for i, ov := range plan.DLLOverrides {
 			parts[i] = ov.String()
@@ -292,6 +337,24 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		plan.WineDLLOverrides = strings.Join(parts, ";")
 		plan.Env["WINEDLLOVERRIDES"] = plan.WineDLLOverrides
 	}
+}
+
+func dedupeDLLOverrides(overrides []DLLOverride) []DLLOverride {
+	out := make([]DLLOverride, 0, len(overrides))
+	idxByDLL := make(map[string]int, len(overrides))
+	for _, ov := range overrides {
+		key := dllOverrideName(ov.DLL)
+		if key == "" {
+			continue
+		}
+		if idx, exists := idxByDLL[key]; exists {
+			out[idx] = ov
+			continue
+		}
+		idxByDLL[key] = len(out)
+		out = append(out, ov)
+	}
+	return out
 }
 
 func reshadeINIEdit(addonsEnabled bool) INIEdit {

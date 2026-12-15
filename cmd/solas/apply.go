@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -65,10 +64,13 @@ func runApply(args []string) int {
 		return 1
 	}
 
+	ctx, stop := cliContext()
+	defer stop()
+
 	savedCfg := cfg
 	var renodxMatch *catalog.RenoDXMatch
 	if cfg.Mods.RenoDX {
-		catIdx := loadRenoDXCatalog(context.Background())
+		catIdx := loadRenoDXCatalog(ctx)
 		renodxMatch = catIdx.MatchGame(game.AppID, game.Name, game.InstallDir, analysis)
 		if renodxMatch != nil {
 			cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
@@ -88,7 +90,7 @@ func runApply(args []string) int {
 		return 1
 	}
 
-	res, err := mgr.Apply(context.Background(), apply.Request{
+	res, err := mgr.Apply(ctx, apply.Request{
 		AppID:          appID,
 		GameName:       game.Name,
 		TargetDir:      analysis.TargetDir,
@@ -110,8 +112,10 @@ func runApply(args []string) int {
 
 	// Persist detected non-default proxy DLL (e.g. d3d9.dll / opengl32.dll) so `solas run`
 	// emits matching WINEDLLOVERRIDES without re-scanning the game directory at launch time.
-	if persistedProxy := planner.ResolvePersistedProxy(savedCfg, savedCfg.Mods.ProxyDLL, analysis); persistedProxy != savedCfg.Mods.ProxyDLL {
+	persistedProxy, persistedAuto := planner.ResolvePersistedProxyState(savedCfg, savedCfg.Mods, analysis)
+	if persistedProxy != savedCfg.Mods.ProxyDLL || persistedAuto != savedCfg.Mods.ProxyDLLAuto {
 		savedCfg.Mods.ProxyDLL = persistedProxy
+		savedCfg.Mods.ProxyDLLAuto = persistedAuto
 		if saveErr := store.Save(savedCfg); saveErr != nil {
 			slog.Warn("failed to persist detected proxy DLL", "app_id", appID, "proxy_dll", persistedProxy, "err", saveErr)
 		}
@@ -235,16 +239,22 @@ func openApplyManager(backupDir, cacheDir, shadersDir string, store *config.Stor
 	resolver.RenoDXMatch = renodxMatch
 	if catClient, err := catalog.DefaultClient(); err == nil {
 		resolver.Catalog = catClient
+	} else {
+		slog.Warn("failed to initialize catalog client for apply", "err", err)
 	}
 	if store != nil {
 		if prefs, err := store.LoadPreferences(); err == nil {
 			resolver.ReShadeVersion = prefs.ReShadeVersion
 			resolver.OptiScalerVersion = prefs.OptiScalerVersion
+		} else {
+			slog.Warn("failed to load preferences for apply", "err", err)
 		}
 	}
 
 	return apply.NewManager(bDir, sDir, resolver), nil
 }
+
+var errGameNotFound = errors.New("not found in Steam libraries")
 
 func findInstalledGame(steamRoot, appID string) (steam.Game, inspect.Analysis, error) {
 	games, err := scanGames(steamRoot)
@@ -260,7 +270,7 @@ func findInstalledGame(steamRoot, appID string) (steam.Game, inspect.Analysis, e
 			return games[i], analysis, nil
 		}
 	}
-	return steam.Game{}, inspect.Analysis{}, fmt.Errorf("app %s not found in Steam libraries", appID)
+	return steam.Game{}, inspect.Analysis{}, fmt.Errorf("app %s %w", appID, errGameNotFound)
 }
 
 func printApplyResult(w io.Writer, gameName string, res apply.ApplyResult) {

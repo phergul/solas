@@ -92,8 +92,8 @@ func (c *detailControls) syncHDRAndRuntimeSensitivity() {
 		switch {
 		case !c.hostInfo.Tools.Gamescope:
 			c.rowGamescope.SetSensitive(false)
-			c.rowGamescope.SetShowEnableSwitch(true)
-			c.rowGamescope.SetEnableExpansion(false)
+			c.rowGamescope.SetShowEnableSwitch(!gamescopeImplied)
+			c.rowGamescope.SetEnableExpansion(gamescopeImplied || c.userGamescopeEnabled)
 			c.rowGamescope.SetExpanded(false)
 			c.rowGamescope.SetSubtitle("Unavailable: gamescope not found on host")
 		case gamescopeImplied:

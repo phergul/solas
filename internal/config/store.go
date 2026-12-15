@@ -17,7 +17,7 @@ type Store struct {
 
 // DefaultBaseDir returns ~/.config/solas (respecting XDG_CONFIG_HOME).
 func DefaultBaseDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "solas"), nil
 	}
 	home, err := os.UserHomeDir()
@@ -58,15 +58,16 @@ func (s *Store) GamePath(appID string) (string, error) {
 // Load reads a game's configuration from disk.
 // When no config file exists, it returns (DefaultGameConfig(appID), false, nil).
 func (s *Store) Load(appID string) (GameConfig, bool, error) {
-	path, err := s.GamePath(appID)
+	id, err := validateAppID(appID)
 	if err != nil {
 		return GameConfig{}, false, err
 	}
+	path := filepath.Join(s.GamesDir(), id+".json")
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return DefaultGameConfig(appID), false, nil
+			return DefaultGameConfig(id), false, nil
 		}
 		return GameConfig{}, false, fmt.Errorf("read game config %s: %w", path, err)
 	}
@@ -75,9 +76,8 @@ func (s *Store) Load(appID string) (GameConfig, bool, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return GameConfig{}, false, fmt.Errorf("parse game config %s: %w", path, err)
 	}
-	if strings.TrimSpace(cfg.AppID) == "" {
-		cfg.AppID = strings.TrimSpace(appID)
-	}
+	// Always bind AppID to the validated filename ID to prevent mismatched app_id spoofing.
+	cfg.AppID = id
 	cfg.Normalize()
 	return cfg, true, nil
 }

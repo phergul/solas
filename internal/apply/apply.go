@@ -207,16 +207,49 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	var optiBundle *fetch.OptiScalerBundle
 	if planUsesOptiScaler(plannedDLLs) {
 		if br, ok := m.Resolver.(OptiScalerBundleResolver); ok {
-			b, resolveErr := br.ResolveOptiScalerBundle(ctx, arch)
-			if resolveErr != nil {
-				return ApplyResult{}, resolveErr
+			// Check if a filename-specific override exists in FetchResolver before fetching a bundle.
+			hasFilenameOverride := false
+			if fr, ok := m.Resolver.(*FetchResolver); ok {
+				for _, pf := range plannedDLLs {
+					if strings.EqualFold(pf.Provider, planner.ProviderOptiScaler) && pf.Role != planner.RoleSpoofing {
+						if _, ok, _ := fr.lookupOverrideStrict(pf); ok {
+							hasFilenameOverride = true
+							break
+						}
+					}
+				}
 			}
-			optiBundle = &b
+			if !hasFilenameOverride {
+				b, resolveErr := br.ResolveOptiScalerBundle(ctx, arch)
+				if resolveErr != nil {
+					return ApplyResult{}, resolveErr
+				}
+				optiBundle = &b
+			}
 		}
 	}
 
+	resolvedDLLs := make([]planner.PlannedFile, 0, len(plannedDLLs))
 	for _, pf := range plannedDLLs {
-		if optiBundle != nil && strings.EqualFold(pf.Provider, "OptiScaler") {
+		if pf.Role == planner.RoleSpoofing {
+			if optiBundle != nil {
+				if optiBundle.FakeNVAPIDLL != "" {
+					resolvedDLLs = append(resolvedDLLs, pf)
+					resolvedSources[strings.ToLower(pf.Filename)] = optiBundle.FakeNVAPIDLL
+				}
+				continue
+			}
+			srcPath, resolveErr := m.Resolver.Resolve(ctx, pf, arch)
+			if resolveErr != nil {
+				// Optional bundled fakenvapi: skip cleanly when not provided by the resolver.
+				continue
+			}
+			resolvedDLLs = append(resolvedDLLs, pf)
+			resolvedSources[strings.ToLower(pf.Filename)] = srcPath
+			continue
+		}
+		if optiBundle != nil && strings.EqualFold(pf.Provider, planner.ProviderOptiScaler) {
+			resolvedDLLs = append(resolvedDLLs, pf)
 			resolvedSources[strings.ToLower(pf.Filename)] = optiBundle.MainDLL.Path
 			continue
 		}
@@ -224,8 +257,10 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		if resolveErr != nil {
 			return ApplyResult{}, resolveErr
 		}
+		resolvedDLLs = append(resolvedDLLs, pf)
 		resolvedSources[strings.ToLower(pf.Filename)] = srcPath
 	}
+	plannedDLLs = resolvedDLLs
 
 	// Append OptiScaler's bundled companion backend DLLs (libxess*, amd_fidelityfx_*) and
 	// optional bundled fakenvapi (when DLSS spoofing is enabled) so they are backed up and deployed cleanly.
@@ -273,8 +308,9 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return ApplyResult{}, err
 	}
 
-	// Index previous manifest files so re-apply NEVER clobbers original pre-Solas backups.
-	prevByLower := make(map[string]ManifestFile)
+	// Index previous manifest files by exact RelPath on Linux so case-changing filenames
+	// cleanly remove the old-case file instead of leaving it orphaned on disk.
+	prevByRel := make(map[string]ManifestFile)
 	if prevManifest != nil {
 		if filepath.Clean(prevManifest.TargetDir) != targetDir {
 			// TargetDir moved: cleanly restore old TargetDir before deploying to new TargetDir.
@@ -284,7 +320,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 			prevManifest = nil
 		} else {
 			for _, f := range prevManifest.Files {
-				prevByLower[strings.ToLower(f.RelPath)] = f
+				prevByRel[f.RelPath] = f
 			}
 		}
 	}
@@ -295,12 +331,20 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	stagedDLLs := make([]stagedDLL, 0, len(plannedDLLs))
 	stagedINIs := make([]stagedINI, 0, len(plannedINIs))
 	activeSet := make(map[string]bool, len(plannedDLLs)+len(plannedINIs))
+	var createdBackupFiles []string
+	cleanupStagedBackups := func() {
+		for _, p := range createdBackupFiles {
+			_ = os.Remove(p)
+		}
+		if prevManifest == nil {
+			_ = os.RemoveAll(backupDir)
+		}
+	}
 
 	stageFile := func(relPath, provider, role string, isINI bool) (ManifestFile, error) {
-		key := strings.ToLower(relPath)
-		activeSet[key] = true
+		activeSet[relPath] = true
 
-		if prev, ok := prevByLower[key]; ok {
+		if prev, ok := prevByRel[relPath]; ok {
 			prev.RelPath = relPath
 			prev.Provider = provider
 			prev.Role = role
@@ -308,9 +352,9 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		}
 
 		dstPath := filepath.Join(targetDir, relPath)
-		fi, statErr := os.Stat(dstPath)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
+		lfi, lstatErr := os.Lstat(dstPath)
+		if lstatErr != nil {
+			if errors.Is(lstatErr, os.ErrNotExist) {
 				return ManifestFile{
 					RelPath:  relPath,
 					Action:   ActionCreated,
@@ -318,7 +362,15 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 					Role:     role,
 				}, nil
 			}
-			return ManifestFile{}, fmt.Errorf("stat target file %s: %w", dstPath, statErr)
+			return ManifestFile{}, fmt.Errorf("stat target file %s: %w", dstPath, lstatErr)
+		}
+		fi := lfi
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			targetFI, statErr := os.Stat(dstPath)
+			if statErr != nil {
+				return ManifestFile{}, fmt.Errorf("target path %s is a broken symlink: %w", dstPath, statErr)
+			}
+			fi = targetFI
 		}
 		if fi.IsDir() {
 			return ManifestFile{}, fmt.Errorf("target path %s is a directory", dstPath)
@@ -330,6 +382,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		if copyErr != nil {
 			return ManifestFile{}, fmt.Errorf("backup original %s: %w", relPath, copyErr)
 		}
+		createdBackupFiles = append(createdBackupFiles, backupDst)
 		action := ActionReplaced
 		if isINI {
 			action = ActionPatched
@@ -348,6 +401,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	for _, pf := range plannedDLLs {
 		mf, stageErr := stageFile(pf.Filename, pf.Provider, pf.Role, false)
 		if stageErr != nil {
+			cleanupStagedBackups()
 			return ApplyResult{}, stageErr
 		}
 		stagedDLLs = append(stagedDLLs, stagedDLL{
@@ -359,6 +413,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	for _, pi := range plannedINIs {
 		mf, stageErr := stageFile(pi.filename, "Solas", "ini", true)
 		if stageErr != nil {
+			cleanupStagedBackups()
 			return ApplyResult{}, stageErr
 		}
 		stagedINIs = append(stagedINIs, stagedINI{
@@ -371,16 +426,26 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	var obsoleteFiles []ManifestFile
 	if prevManifest != nil {
 		for _, prev := range prevManifest.Files {
-			if !activeSet[strings.ToLower(prev.RelPath)] {
+			if !activeSet[prev.RelPath] {
 				obsoleteFiles = append(obsoleteFiles, prev)
 			}
 		}
 	}
 
 	// Prepare surgical user.reg edit (without writing user.reg yet).
+	hadPrevUserRegBackup := prevManifest != nil && prevManifest.UserReg != nil && prevManifest.UserReg.BackupFile != ""
 	userRegPlan, err := prepareUserReg(req.PrefixPath, req.Plan.DLLOverrides, prevManifest, backupDir, now)
 	if err != nil {
+		cleanupStagedBackups()
 		return ApplyResult{}, err
+	}
+	if !hadPrevUserRegBackup && userRegPlan.transitionManifest != nil && userRegPlan.transitionManifest.BackupFile != "" {
+		createdBackupFiles = append(createdBackupFiles, filepath.Join(backupDir, userRegPlan.transitionManifest.BackupFile))
+	}
+
+	applySig := req.Plan.ApplySignature()
+	if fr, ok := m.Resolver.(*FetchResolver); ok {
+		applySig = req.Plan.ApplySignatureWithVersions(fr.ReShadeVersion, fr.OptiScalerVersion)
 	}
 
 	// SAFETY INVARIANT: Atomically persist the backup manifest BEFORE modifying any file in TargetDir or user.reg!
@@ -393,11 +458,12 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		TargetDir:      targetDir,
 		AppliedAt:      now.UTC(),
 		PlanSummary:    req.Plan.DLLChainSummary(),
-		ApplySignature: req.Plan.ApplySignature(),
+		ApplySignature: applySig,
 		Files:          transitionFiles,
 		UserReg:        userRegPlan.transitionManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, transitionManifest); err != nil {
+		cleanupStagedBackups()
 		return ApplyResult{}, fmt.Errorf("persist backup manifest before apply: %w", err)
 	}
 
@@ -470,12 +536,12 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		TargetDir:      targetDir,
 		AppliedAt:      now.UTC(),
 		PlanSummary:    req.Plan.DLLChainSummary(),
-		ApplySignature: req.Plan.ApplySignature(),
+		ApplySignature: applySig,
 		Files:          collectStagedManifestFiles(stagedDLLs, stagedINIs),
 		UserReg:        userRegPlan.finalManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, finalManifest); err != nil {
-		return ApplyResult{}, fmt.Errorf("finalize backup manifest: %w", err)
+		return rollbackIfFresh(fmt.Errorf("finalize backup manifest: %w", err))
 	}
 
 	// Delete obsolete backups only after finalManifest no longer references them.

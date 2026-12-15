@@ -35,9 +35,6 @@ var preferencesDialogUI string
 //go:embed blueprint/renodx_picker.ui
 var renodxPickerUI string
 
-//go:embed blueprint/about_dialog.ui
-var aboutDialogUI string
-
 //go:embed style.css
 var styleCSS string
 
@@ -117,8 +114,9 @@ type App struct {
 	detail      *Detail
 	preferences *PreferencesDialog
 	about       *AboutDialog
-	errDialog  *errorDialog
-	catalogIdx catalog.Index
+	shortcuts   *ShortcutsDialog
+	errDialog   *errorDialog
+	catalogIdx  catalog.Index
 
 	scanCancelMu sync.Mutex
 	scanCancel   context.CancelFunc
@@ -130,11 +128,15 @@ type App struct {
 	// Retain GTK/GLib callback closures and GActions on the struct so Go's GC cannot collect active handlers.
 	prefsAction       *gio.SimpleAction
 	aboutAction       *gio.SimpleAction
+	shortcutsAction   *gio.SimpleAction
+	copyHookAction    *gio.SimpleAction
 	focusSearchAction *gio.SimpleAction
 	rescanAction      *gio.SimpleAction
 	quitAction        *gio.SimpleAction
 	onPreferences     func(gio.SimpleAction, uintptr)
 	onAbout           func(gio.SimpleAction, uintptr)
+	onShortcuts       func(gio.SimpleAction, uintptr)
+	onCopyHook        func(gio.SimpleAction, uintptr)
 	onFocusSearch     func(gio.SimpleAction, uintptr)
 	onRescanAction    func(gio.SimpleAction, uintptr)
 	onQuitAction      func(gio.SimpleAction, uintptr)
@@ -181,6 +183,7 @@ func Run(version string, info host.Info, actions Actions) int {
 func (a *App) shutdown() {
 	if a.detail != nil {
 		a.detail.FlushPendingSave()
+		a.detail.cancelHeroArt()
 		a.detail.hookSlot.invalidate()
 		if a.detail.modOps != nil {
 			a.detail.modOps.opSlot.invalidate()
@@ -217,7 +220,7 @@ func (a *App) activate() {
 	a.loadCSS()
 
 	builder := gtk.NewBuilder()
-	for _, uiXML := range []string{windowUI, infoDialogUI, preferencesDialogUI, renodxPickerUI, aboutDialogUI} {
+	for _, uiXML := range []string{windowUI, infoDialogUI, preferencesDialogUI, renodxPickerUI} {
 		if _, err := builder.AddFromString(uiXML, len(uiXML)); err != nil {
 			fmt.Fprintf(os.Stderr, "solas: failed to load UI blueprint: %v\n", err)
 			a.adwApp.Quit()
@@ -249,8 +252,8 @@ func (a *App) activate() {
 	}
 
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
-	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.openShadersPreferences)
-	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.startScan)
+	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showToastWithAction, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.openShadersPreferences)
+	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.handleSidebarEmpty, a.startScan)
 	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated, a.handleShadersChanged)
 
 	if detailActions.LoadPreferences != nil {
@@ -284,7 +287,7 @@ func (a *App) activate() {
 	a.adwApp.AddAction(a.prefsAction)
 	a.adwApp.SetAccelsForAction("app.preferences", []string{"<Primary>comma"})
 
-	a.about = newAboutDialog(builder, a.window, a.version)
+	a.about = newAboutDialog(a.window, a.version)
 	a.aboutAction = gio.NewSimpleAction("about", nil)
 	a.onAbout = func(_ gio.SimpleAction, _ uintptr) {
 		if a.about != nil {
@@ -293,6 +296,26 @@ func (a *App) activate() {
 	}
 	a.aboutAction.ConnectActivate(&a.onAbout)
 	a.adwApp.AddAction(a.aboutAction)
+
+	a.shortcuts = newShortcutsDialog(a.window)
+	a.shortcutsAction = gio.NewSimpleAction("shortcuts", nil)
+	a.onShortcuts = func(_ gio.SimpleAction, _ uintptr) {
+		if a.shortcuts != nil {
+			a.shortcuts.Present()
+		}
+	}
+	a.shortcutsAction.ConnectActivate(&a.onShortcuts)
+	a.adwApp.AddAction(a.shortcutsAction)
+	a.adwApp.SetAccelsForAction("app.shortcuts", []string{"<Primary>question"})
+
+	a.copyHookAction = gio.NewSimpleAction("copy-hook", nil)
+	a.onCopyHook = func(_ gio.SimpleAction, _ uintptr) {
+		if a.detail != nil {
+			a.detail.CopyHookCommand()
+		}
+	}
+	a.copyHookAction.ConnectActivate(&a.onCopyHook)
+	a.adwApp.AddAction(a.copyHookAction)
 
 	a.focusSearchAction = gio.NewSimpleAction("focus-search", nil)
 	a.onFocusSearch = func(_ gio.SimpleAction, _ uintptr) {
@@ -354,6 +377,18 @@ func (a *App) showToast(message string) {
 		return
 	}
 	toast := adw.NewToast(message)
+	a.toastOverlay.AddToast(toast)
+}
+
+func (a *App) showToastWithAction(message, buttonLabel, actionName string) {
+	if a.toastOverlay == nil || message == "" {
+		return
+	}
+	toast := adw.NewToast(message)
+	if buttonLabel != "" && actionName != "" {
+		toast.SetButtonLabel(buttonLabel)
+		toast.SetActionName(actionName)
+	}
 	a.toastOverlay.AddToast(toast)
 }
 
@@ -435,6 +470,17 @@ func (a *App) handleGameActivated(_ GameEntry) {
 	if a.splitView != nil {
 		a.splitView.SetShowContent(true)
 	}
+}
+
+func (a *App) handleSidebarEmpty(hasGames bool) {
+	if a.detail == nil {
+		return
+	}
+	if hasGames {
+		a.detail.ShowEmpty("No Matching Games", "Clear or adjust the sidebar search filter to view installed games.")
+		return
+	}
+	a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
 }
 
 func (a *App) startScan() {

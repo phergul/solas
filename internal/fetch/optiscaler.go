@@ -62,7 +62,7 @@ func OptiScalerSpec(version, assetURL, expectedSHA256 string) (ArtifactSpec, err
 	if ver == "" && localPath == "" && dlURL == "" {
 		return ArtifactSpec{}, fmt.Errorf("%w: OptiScaler version or download URL is not specified", ErrMissingSource)
 	}
-	if strings.ContainsAny(ver, `/\`) {
+	if ver != "" && !isSafeVersionToken(ver) {
 		return ArtifactSpec{}, fmt.Errorf("invalid OptiScaler version %q", version)
 	}
 
@@ -197,22 +197,33 @@ func ExtractOptiScalerDLL(archivePath string, arch inspect.Arch, destPath string
 	}
 	defer closer.Close()
 
-	var candidate *archiveEntry
-	for i := range entries {
-		base := zipEntryBaseName(entries[i].name)
-		if strings.EqualFold(base, "OptiScaler.dll") {
-			candidate = &entries[i]
-			break
-		}
-		if candidate == nil && strings.EqualFold(base, "nvngx.dll") {
-			candidate = &entries[i]
+	var primary, fallback []archiveEntry
+	for _, e := range entries {
+		base := zipEntryBaseName(e.name)
+		switch {
+		case strings.EqualFold(base, "OptiScaler.dll"):
+			primary = append(primary, e)
+		case strings.EqualFold(base, "nvngx.dll"):
+			fallback = append(fallback, e)
 		}
 	}
-	if candidate == nil {
+	candidates := append(sortArchCandidates(primary, arch), sortArchCandidates(fallback, arch)...)
+	if len(candidates) == 0 {
 		return "", fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
 	}
 
-	return extractArchiveEntryAtomic(*candidate, archivePath, destPath, maxExtractedDLLCap, &arch)
+	var lastErr error
+	for _, cand := range candidates {
+		sha, extErr := extractArchiveEntryAtomic(cand, archivePath, destPath, maxExtractedDLLCap, &arch)
+		if extErr == nil {
+			return sha, nil
+		}
+		lastErr = extErr
+		if !errors.Is(extErr, ErrArchMismatch) && !strings.Contains(extErr.Error(), "invalid PE binary") {
+			return "", extErr
+		}
+	}
+	return "", lastErr
 }
 
 // ExtractOptiScalerBundle extracts OptiScaler.dll, bundled companion backend DLLs, the default
@@ -233,14 +244,14 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 	}
 
 	var (
-		mainEntry       *archiveEntry
-		mainFallback    *archiveEntry
+		mainEntries     []archiveEntry
+		mainFallbacks   []archiveEntry
 		iniEntry        *archiveEntry
 		iniFallback     *archiveEntry
-		fakeNVAPIEntry  *archiveEntry
-		fakeNVAPIFall   *archiveEntry
+		fakeNVAPIList   []archiveEntry
+		fakeNVAPIFall   []archiveEntry
 		fakeNVAPIINI    *archiveEntry
-		companionByName = make(map[string]archiveEntry)
+		companionByName = make(map[string][]archiveEntry)
 	)
 
 	for _, e := range entries {
@@ -248,15 +259,9 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		lower := strings.ToLower(base)
 		switch {
 		case lower == "optiscaler.dll":
-			if mainEntry == nil || entryDepth(e.name) < entryDepth(mainEntry.name) {
-				cp := e
-				mainEntry = &cp
-			}
+			mainEntries = append(mainEntries, e)
 		case lower == "nvngx.dll":
-			if mainFallback == nil || entryDepth(e.name) < entryDepth(mainFallback.name) {
-				cp := e
-				mainFallback = &cp
-			}
+			mainFallbacks = append(mainFallbacks, e)
 		case lower == "optiscaler.ini":
 			if iniEntry == nil || entryDepth(e.name) < entryDepth(iniEntry.name) {
 				cp := e
@@ -268,38 +273,24 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 				iniFallback = &cp
 			}
 		case lower == "nvapi64.dll":
-			if fakeNVAPIEntry == nil || entryDepth(e.name) < entryDepth(fakeNVAPIEntry.name) {
-				cp := e
-				fakeNVAPIEntry = &cp
-			}
+			fakeNVAPIList = append(fakeNVAPIList, e)
 		case lower == "fakenvapi.dll":
-			if fakeNVAPIFall == nil || entryDepth(e.name) < entryDepth(fakeNVAPIFall.name) {
-				cp := e
-				fakeNVAPIFall = &cp
-			}
+			fakeNVAPIFall = append(fakeNVAPIFall, e)
 		case lower == "fakenvapi.ini":
 			if fakeNVAPIINI == nil || entryDepth(e.name) < entryDepth(fakeNVAPIINI.name) {
 				cp := e
 				fakeNVAPIINI = &cp
 			}
 		case isOptiScalerCompanionDLL(lower):
-			if prev, exists := companionByName[lower]; !exists || entryDepth(e.name) < entryDepth(prev.name) {
-				companionByName[lower] = e
-			}
+			companionByName[lower] = append(companionByName[lower], e)
 		}
 	}
 
-	if mainEntry == nil {
-		mainEntry = mainFallback
-	}
-	if mainEntry == nil {
+	if len(mainEntries) == 0 && len(mainFallbacks) == 0 {
 		return OptiScalerBundle{}, fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
 	}
 	if iniEntry == nil {
 		iniEntry = iniFallback
-	}
-	if fakeNVAPIEntry == nil {
-		fakeNVAPIEntry = fakeNVAPIFall
 	}
 
 	type extractKind uint8
@@ -312,32 +303,52 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 	)
 	type plannedExtract struct {
 		kind  extractKind
+		slot  string // logical slot key for deduplication
 		base  string
+		rank  int // lower is more preferred
 		entry archiveEntry
 	}
 
-	plan := make([]plannedExtract, 0, 4+len(companionByName))
-	plan = append(plan, plannedExtract{kind: kindMain, base: "OptiScaler.dll", entry: *mainEntry})
-	for _, entry := range companionByName {
-		base := zipEntryBaseName(entry.name)
-		if _, err := validateCacheFilename(base); err != nil {
-			continue
+	var plan []plannedExtract
+	addRanked := func(kind extractKind, slot, base string, primary, fallback []archiveEntry) {
+		rank := 0
+		for _, e := range sortArchCandidates(primary, arch) {
+			plan = append(plan, plannedExtract{kind: kind, slot: slot, base: base, rank: rank, entry: e})
+			rank++
 		}
-		plan = append(plan, plannedExtract{kind: kindCompanion, base: base, entry: entry})
+		for _, e := range sortArchCandidates(fallback, arch) {
+			plan = append(plan, plannedExtract{kind: kind, slot: slot, base: base, rank: rank, entry: e})
+			rank++
+		}
+	}
+
+	addRanked(kindMain, "main", "OptiScaler.dll", mainEntries, mainFallbacks)
+	for lower, list := range companionByName {
+		sorted := sortArchCandidates(list, arch)
+		for rank, entry := range sorted {
+			base := zipEntryBaseName(entry.name)
+			if _, err := validateCacheFilename(base); err != nil {
+				continue
+			}
+			plan = append(plan, plannedExtract{kind: kindCompanion, slot: lower, base: base, rank: rank, entry: entry})
+		}
 	}
 	if iniEntry != nil {
-		plan = append(plan, plannedExtract{kind: kindINI, base: "OptiScaler.ini", entry: *iniEntry})
+		plan = append(plan, plannedExtract{kind: kindINI, slot: "ini", base: "OptiScaler.ini", entry: *iniEntry})
 	}
-	if fakeNVAPIEntry != nil {
-		plan = append(plan, plannedExtract{kind: kindFakeNVAPI, base: "nvapi64.dll", entry: *fakeNVAPIEntry})
+	if len(fakeNVAPIList) > 0 || len(fakeNVAPIFall) > 0 {
+		addRanked(kindFakeNVAPI, "fakenvapi", "nvapi64.dll", fakeNVAPIList, fakeNVAPIFall)
 		if fakeNVAPIINI != nil {
-			plan = append(plan, plannedExtract{kind: kindFakeNVAPIINI, base: "fakenvapi.ini", entry: *fakeNVAPIINI})
+			plan = append(plan, plannedExtract{kind: kindFakeNVAPIINI, slot: "fakenvapi_ini", base: "fakenvapi.ini", entry: *fakeNVAPIINI})
 		}
 	}
 
 	// Extract in archive order so solid .7z blocks stream sequentially instead of re-decompressing.
 	slices.SortFunc(plan, func(a, b plannedExtract) int {
-		return cmp.Compare(a.entry.index, b.entry.index)
+		if c := cmp.Compare(a.entry.index, b.entry.index); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.rank, b.rank)
 	})
 
 	slog.Info("extracting OptiScaler bundle", "archive", archivePath, "arch", arch, "entries", len(plan))
@@ -347,16 +358,28 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		bundle          OptiScalerBundle
 		fakeNVAPIINIDst string
 		fakeNVAPIINISHA string
+		mainBestRank    = -1
+		mainLastErr     error
+		fakeBestRank    = -1
+		compBestRank    = make(map[string]int, len(companionByName))
 	)
 
 	for _, item := range plan {
 		dst := filepath.Join(bundleDir, item.base)
 		switch item.kind {
 		case kindMain:
+			if mainBestRank >= 0 && item.rank >= mainBestRank {
+				continue
+			}
 			mainSHA, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
 			if extErr != nil {
+				if errors.Is(extErr, ErrArchMismatch) || strings.Contains(extErr.Error(), "invalid PE binary") {
+					mainLastErr = extErr
+					continue
+				}
 				return OptiScalerBundle{}, extErr
 			}
+			mainBestRank = item.rank
 			meta.MainDLL = item.base
 			meta.MainSHA256 = mainSHA
 			bundle.MainDLL = Result{
@@ -365,6 +388,9 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 			}
 
 		case kindCompanion:
+			if prevRank, ok := compBestRank[item.slot]; ok && item.rank >= prevRank {
+				continue
+			}
 			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
 			if extErr != nil {
 				// Skip wrong-architecture or non-PE companion binaries if an archive ships multi-arch builds.
@@ -374,6 +400,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 				}
 				return OptiScalerBundle{}, fmt.Errorf("companion DLL: %w", extErr)
 			}
+			compBestRank[item.slot] = item.rank
 			if bundle.CompanionDLLs == nil {
 				bundle.CompanionDLLs = make(map[string]string)
 			}
@@ -393,8 +420,12 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 			meta.DefaultINISHA = sha
 
 		case kindFakeNVAPI:
+			if fakeBestRank >= 0 && item.rank >= fakeBestRank {
+				continue
+			}
 			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
 			if extErr == nil {
+				fakeBestRank = item.rank
 				bundle.FakeNVAPIDLL = dst
 				meta.FakeNVAPIDLL = item.base
 				meta.FakeNVAPISHA = sha
@@ -410,6 +441,13 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 			fakeNVAPIINIDst = dst
 			fakeNVAPIINISHA = sha
 		}
+	}
+
+	if mainBestRank < 0 {
+		if mainLastErr != nil {
+			return OptiScalerBundle{}, mainLastErr
+		}
+		return OptiScalerBundle{}, fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
 	}
 
 	if fakeNVAPIINIDst != "" {
@@ -521,4 +559,55 @@ func isOptiScalerCompanionDLL(lowerBase string) bool {
 		return true
 	}
 	return strings.HasPrefix(lowerBase, "amd_fidelityfx_")
+}
+
+func sortArchCandidates(entries []archiveEntry, arch inspect.Arch) []archiveEntry {
+	if len(entries) <= 1 {
+		return slices.Clone(entries)
+	}
+	out := slices.Clone(entries)
+	slices.SortFunc(out, func(a, b archiveEntry) int {
+		if c := cmp.Compare(archPathPreference(a.name, arch), archPathPreference(b.name, arch)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(entryDepth(a.name), entryDepth(b.name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.index, b.index)
+	})
+	return out
+}
+
+// archPathPreference returns 0 for paths matching arch, 1 for arch-neutral paths, and 2 for conflicting arch paths.
+func archPathPreference(entryName string, arch inspect.Arch) int {
+	norm := strings.ToLower(strings.ReplaceAll(entryName, `\`, "/"))
+	parts := strings.Split(norm, "/")
+	if len(parts) <= 1 {
+		return 1
+	}
+	var hasX64, hasX86 bool
+	for _, seg := range parts[:len(parts)-1] {
+		switch seg {
+		case "x64", "win64", "amd64", "64", "x86_64":
+			hasX64 = true
+		case "x86", "win32", "i386", "32":
+			hasX86 = true
+		}
+	}
+	if arch == inspect.ArchX86 {
+		if hasX86 && !hasX64 {
+			return 0
+		}
+		if hasX64 && !hasX86 {
+			return 2
+		}
+		return 1
+	}
+	if hasX64 && !hasX86 {
+		return 0
+	}
+	if hasX86 && !hasX64 {
+		return 2
+	}
+	return 1
 }

@@ -177,9 +177,9 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 	}
 
 	var (
-		candidates      []exeCandidate
-		unityPlayerDirs map[string]bool
-		modFilesByDir   map[string][]string
+		candidates       []exeCandidate
+		unityPlayerPaths map[string]string
+		modFilesByDir    map[string][]string
 	)
 
 	walkErr := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
@@ -225,10 +225,10 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 		}
 
 		if lowerName == "unityplayer.dll" {
-			if unityPlayerDirs == nil {
-				unityPlayerDirs = make(map[string]bool, 1)
+			if unityPlayerPaths == nil {
+				unityPlayerPaths = make(map[string]string, 1)
 			}
-			unityPlayerDirs[filepath.Dir(path)] = true
+			unityPlayerPaths[filepath.Dir(path)] = path
 		}
 
 		if isExistingModFilename(lowerName) {
@@ -253,7 +253,7 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 				return nil
 			}
 			var size int64
-			if fi, statErr := d.Info(); statErr == nil {
+			if fi, statErr := os.Stat(path); statErr == nil && !fi.IsDir() {
 				size = fi.Size()
 			}
 			candidates = append(candidates, exeCandidate{
@@ -267,9 +267,10 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			return nil
 		}
 
-		// Track potential native Linux ELF binaries only when no .exe has been found yet.
-		if len(candidates) == 0 && depth <= 4 && isPotentialELFFilename(lowerName) {
-			if fi, statErr := d.Info(); statErr == nil && fi.Mode().Perm()&0o111 != 0 && fi.Size() > signals.elfSize {
+		// Always check for native Linux ELF binaries so a stray Windows helper .exe
+		// in a native Linux game does not disable ELF inspection.
+		if depth <= 4 && isPotentialELFFilename(lowerName) {
+			if fi, statErr := os.Stat(path); statErr == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 && fi.Size() > signals.elfSize {
 				if isELFFile(path) {
 					signals.elfCandidate = path
 					signals.elfRelPath = slashRel
@@ -296,7 +297,7 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 
 	if len(candidates) > 0 {
 		for i := range candidates {
-			hasUnitySibling := unityPlayerDirs[filepath.Dir(candidates[i].path)]
+			_, hasUnitySibling := unityPlayerPaths[filepath.Dir(candidates[i].path)]
 			candidates[i].score = scoreExeCandidate(candidates[i], cleanRoot, hasUnitySibling)
 		}
 		slices.SortFunc(candidates, func(a, b exeCandidate) int {
@@ -310,31 +311,59 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 		})
 
 		best := candidates[0]
-		result.PrimaryExe = best.path
-		result.PrimaryRelExe = best.relPath
-		result.TargetDir = filepath.Dir(best.path)
-		result.Arch = best.arch
-
-		apis := make(map[GraphicsAPI]bool, len(signals.apiHints))
-		for api := range signals.apiHints {
-			apis[api] = true
-		}
-		if peInfo, peErr := InspectPE(best.path); peErr == nil {
-			for _, api := range DetectAPIsFromImports(peInfo.ImportedDLLs) {
-				apis[api] = true
-			}
-		}
-
-		// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.
-		if signals.unityPlayerPath != "" {
-			if upInfo, err := InspectPE(signals.unityPlayerPath); err == nil {
-				for _, api := range DetectAPIsFromImports(upInfo.ImportedDLLs) {
-					apis[api] = true
+		useELF := false
+		if signals.elfCandidate != "" {
+			if best.score < 0 {
+				useELF = true
+			} else if best.depth > 1 && strings.Count(signals.elfRelPath, "/") == 0 && cleanRoot != "" {
+				elfStem := cleanAlphaNum(strings.ToLower(strings.TrimSuffix(filepath.Base(signals.elfCandidate), filepath.Ext(signals.elfCandidate))))
+				peStem := cleanAlphaNum(strings.TrimSuffix(best.lower, ".exe"))
+				elfMatches := elfStem != "" && (strings.Contains(cleanRoot, elfStem) || strings.Contains(elfStem, cleanRoot))
+				peMatches := peStem != "" && (strings.Contains(cleanRoot, peStem) || strings.Contains(peStem, cleanRoot))
+				if elfMatches && !peMatches {
+					useELF = true
 				}
 			}
 		}
 
-		result.GraphicsAPIs = orderedAPIs(apis)
+		if useELF {
+			result.PrimaryExe = signals.elfCandidate
+			result.PrimaryRelExe = signals.elfRelPath
+			result.TargetDir = filepath.Dir(signals.elfCandidate)
+			result.IsNativeLinux = true
+			result.GraphicsAPIs = orderedAPIs(signals.apiHints)
+		} else {
+			result.PrimaryExe = best.path
+			result.PrimaryRelExe = best.relPath
+			result.TargetDir = filepath.Dir(best.path)
+			result.Arch = best.arch
+
+			apis := make(map[GraphicsAPI]bool, len(signals.apiHints))
+			for api := range signals.apiHints {
+				apis[api] = true
+			}
+			if peInfo, peErr := InspectPE(best.path); peErr == nil {
+				for _, api := range DetectAPIsFromImports(peInfo.ImportedDLLs) {
+					apis[api] = true
+				}
+			}
+
+			// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.
+			// Prefer UnityPlayer.dll located directly inside TargetDir.
+			unityPath := unityPlayerPaths[result.TargetDir]
+			if unityPath == "" {
+				unityPath = signals.unityPlayerPath
+			}
+			if unityPath != "" {
+				if upInfo, err := InspectPE(unityPath); err == nil {
+					for _, api := range DetectAPIsFromImports(upInfo.ImportedDLLs) {
+						apis[api] = true
+					}
+				}
+			}
+
+			result.GraphicsAPIs = orderedAPIs(apis)
+		}
 	} else if signals.elfCandidate != "" {
 		result.PrimaryExe = signals.elfCandidate
 		result.PrimaryRelExe = signals.elfRelPath

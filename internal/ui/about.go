@@ -2,7 +2,6 @@ package ui
 
 import (
 	"codeberg.org/puregotk/puregotk/v4/adw"
-	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 )
 
@@ -11,94 +10,36 @@ const (
 	aboutIssuesURL = "https://github.com/phergul/solas/issues"
 )
 
-// AboutDialog manages the Solas About dialog and retains its GTK signal closures.
+// AboutDialog manages the native Libadwaita About dialog.
 type AboutDialog struct {
-	dialog       *adw.Dialog
-	window       *adw.ApplicationWindow
-	toastOverlay *adw.ToastOverlay
-	navigation   *adw.NavigationView
-	btnVersion   *gtk.Button
-	rowGitHub    *adw.ActionRow
-	rowIssues    *adw.ActionRow
-	rowLegal     *adw.ActionRow
-	version      string
-
-	cbVersionClicked  func(gtk.Button)
-	cbGitHubActivated func(adw.ActionRow)
-	cbIssuesActivated func(adw.ActionRow)
-	cbLegalActivated  func(adw.ActionRow)
+	dialog  *adw.AboutDialog
+	window  *adw.ApplicationWindow
+	version string
 }
 
-func newAboutDialog(builder *gtk.Builder, window *adw.ApplicationWindow, version string) *AboutDialog {
-	obj := builder.GetObject("about_dialog")
-	if obj == nil {
-		return nil
-	}
+func newAboutDialog(window *adw.ApplicationWindow, version string) *AboutDialog {
+	dlg := adw.NewAboutDialog()
+	dlg.SetApplicationName("Solas")
+	dlg.SetApplicationIcon(AppID)
+	dlg.SetDeveloperName("phergul")
+	dlg.SetVersion(version)
+	dlg.SetComments("Linux-native graphics mod and Steam Proton launch manager")
+	dlg.SetWebsite(aboutGitHubURL)
+	dlg.SetIssueUrl(aboutIssuesURL)
+	dlg.SetCopyright("Copyright (c) phergul")
+	dlg.SetLicenseType(gtk.LicenseMitX11Value)
 
-	a := &AboutDialog{
-		dialog:     adw.DialogNewFromInternalPtr(obj.GoPointer()),
-		window:     window,
-		btnVersion: getButton(builder, "btn_about_version"),
-		rowGitHub:  getActionRow(builder, "row_about_github"),
-		rowIssues:  getActionRow(builder, "row_about_issues"),
-		rowLegal:   getActionRow(builder, "row_about_legal"),
-		version:    version,
+	return &AboutDialog{
+		dialog:  dlg,
+		window:  window,
+		version: version,
 	}
-	if toastObj := builder.GetObject("about_toast_overlay"); toastObj != nil {
-		a.toastOverlay = adw.ToastOverlayNewFromInternalPtr(toastObj.GoPointer())
-	}
-	if navObj := builder.GetObject("about_navigation"); navObj != nil {
-		a.navigation = adw.NavigationViewNewFromInternalPtr(navObj.GoPointer())
-	}
-
-	if a.btnVersion != nil {
-		a.btnVersion.SetLabel(version)
-		a.cbVersionClicked = func(_ gtk.Button) {
-			if display := gdk.DisplayGetDefault(); display != nil {
-				if clip := display.GetClipboard(); clip != nil {
-					clip.SetText(a.version)
-					if a.toastOverlay != nil {
-						a.toastOverlay.AddToast(adw.NewToast("Copied to clipboard"))
-					}
-				}
-			}
-		}
-		a.btnVersion.ConnectClicked(&a.cbVersionClicked)
-	}
-
-	if a.rowGitHub != nil {
-		a.cbGitHubActivated = func(_ adw.ActionRow) {
-			a.openURL(aboutGitHubURL)
-		}
-		a.rowGitHub.ConnectActivated(&a.cbGitHubActivated)
-	}
-
-	if a.rowIssues != nil {
-		a.cbIssuesActivated = func(_ adw.ActionRow) {
-			a.openURL(aboutIssuesURL)
-		}
-		a.rowIssues.ConnectActivated(&a.cbIssuesActivated)
-	}
-
-	if a.rowLegal != nil {
-		a.cbLegalActivated = func(_ adw.ActionRow) {
-			if a.navigation != nil {
-				a.navigation.PushByTag("legal")
-			}
-		}
-		a.rowLegal.ConnectActivated(&a.cbLegalActivated)
-	}
-
-	return a
 }
 
-// Present displays the About dialog reset to its main page.
+// Present displays the native AdwAboutDialog.
 func (a *AboutDialog) Present() {
 	if a == nil || a.dialog == nil || a.window == nil {
 		return
-	}
-	if a.navigation != nil {
-		a.navigation.PopToTag("main")
 	}
 	if isDialogPresented(&a.dialog.Widget) {
 		return
@@ -106,11 +47,39 @@ func (a *AboutDialog) Present() {
 	a.dialog.Present(&a.window.Widget)
 }
 
-func (a *AboutDialog) openURL(url string) {
-	launcher := gtk.NewUriLauncher(url)
-	var parent *gtk.Window
-	if a.window != nil {
-		parent = &a.window.Window
+// ShortcutsDialog manages the native Libadwaita Keyboard Shortcuts dialog.
+type ShortcutsDialog struct {
+	dialog *adw.ShortcutsDialog
+	window *adw.ApplicationWindow
+}
+
+func newShortcutsDialog(window *adw.ApplicationWindow) *ShortcutsDialog {
+	dlg := adw.NewShortcutsDialog()
+
+	navSec := adw.NewShortcutsSection("Navigation")
+	navSec.Add(adw.NewShortcutsItem("Filter games", "<Primary>f"))
+	navSec.Add(adw.NewShortcutsItem("Rescan Steam libraries", "<Primary>r F5"))
+	dlg.Add(navSec)
+
+	appSec := adw.NewShortcutsSection("Application")
+	appSec.Add(adw.NewShortcutsItem("Preferences", "<Primary>comma"))
+	appSec.Add(adw.NewShortcutsItem("Keyboard Shortcuts", "<Primary>question"))
+	appSec.Add(adw.NewShortcutsItem("Quit", "<Primary>q"))
+	dlg.Add(appSec)
+
+	return &ShortcutsDialog{
+		dialog: dlg,
+		window: window,
 	}
-	launcher.Launch(parent, nil, nil, 0)
+}
+
+// Present displays the Keyboard Shortcuts dialog.
+func (s *ShortcutsDialog) Present() {
+	if s == nil || s.dialog == nil || s.window == nil {
+		return
+	}
+	if isDialogPresented(&s.dialog.Widget) {
+		return
+	}
+	s.dialog.Present(&s.window.Widget)
 }

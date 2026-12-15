@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -67,6 +68,13 @@ func runShadersList(args []string) int {
 		}
 		return 2
 	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "solas shaders list: unexpected argument %q\nusage: solas shaders list [flags]\n", fs.Arg(0))
+		return 2
+	}
+
+	ctx, stop := cliContext()
+	defer stop()
 
 	store, err := openShaderStore(*shadersDir)
 	if err != nil {
@@ -84,8 +92,20 @@ func runShadersList(args []string) int {
 	}
 
 	var catalogPacks []catalog.ShaderPack
-	if !*installedOnly {
-		idx, err := loadShaderCatalog(context.Background(), *refresh)
+	if *installedOnly {
+		if *refresh {
+			if idx, catErr := loadShaderCatalog(ctx, true); catErr == nil || idx.HasShaderPacksData() {
+				catalogPacks = idx.ShaderPacks
+			} else {
+				slog.Warn("failed to refresh shader catalog for --installed", "err", catErr)
+			}
+		} else if catClient, catErr := catalog.DefaultClient(); catErr == nil {
+			if idx, loadErr := catClient.Load(); loadErr == nil {
+				catalogPacks = idx.ShaderPacks
+			}
+		}
+	} else {
+		idx, err := loadShaderCatalog(ctx, *refresh)
 		if err != nil && !idx.HasShaderPacksData() {
 			fmt.Fprintf(os.Stderr, "solas shaders: load shader catalog: %v\n", err)
 			return 1
@@ -97,11 +117,11 @@ func runShadersList(args []string) int {
 	seen := make(map[string]bool)
 	for _, cp := range catalogPacks {
 		key := strings.ToLower(cp.ID)
-		seen[key] = true
 		inst, ok := installedByID[key]
 		if *installedOnly && !ok {
 			continue
 		}
+		seen[key] = true
 		items = append(items, shaderPackListItem{
 			ID:            cp.ID,
 			Name:          cp.Name,
@@ -195,26 +215,47 @@ func runShadersInstall(args []string) int {
 		return 1
 	}
 
-	ctx := context.Background()
+	ctx, stop := cliContext()
+	defer stop()
 	idx, err := loadShaderCatalog(ctx, *refresh)
 	if err != nil && !idx.HasShaderPacksData() {
 		fmt.Fprintf(os.Stderr, "solas shaders install: load shader catalog: %v\n", err)
 		return 1
 	}
 
-	var allResults []fetch.ShaderInstallResult
+	var (
+		allResults []fetch.ShaderInstallResult
+		seenPacks  = make(map[string]bool)
+		resIdxByID = make(map[string]int)
+	)
 	for _, query := range fs.Args() {
 		pack, ok := idx.FindShaderPack(query)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "solas shaders install: unknown shader pack %q (run 'solas shaders list' to see available packs)\n", query)
 			return 1
 		}
+		packKey := strings.ToLower(pack.ID)
+		if seenPacks[packKey] {
+			continue
+		}
+		seenPacks[packKey] = true
+
 		results, err := store.InstallWithRequired(ctx, pack, idx.ShaderPacks)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "solas shaders install: %s: %v\n", pack.Name, err)
 			return 1
 		}
-		allResults = append(allResults, results...)
+		for _, r := range results {
+			rk := strings.ToLower(r.Pack.ID)
+			if existingIdx, dup := resIdxByID[rk]; dup {
+				if r.Changed {
+					allResults[existingIdx] = r
+				}
+				continue
+			}
+			resIdxByID[rk] = len(allResults)
+			allResults = append(allResults, r)
+		}
 	}
 
 	if *asJSON {
@@ -273,6 +314,7 @@ func runShadersRemove(args []string) int {
 		RemovedFiles int    `json:"removed_files"`
 	}
 	var results []removeResult
+	seenIDs := make(map[string]bool)
 
 	for _, query := range fs.Args() {
 		targetID := strings.TrimSpace(query)
@@ -284,6 +326,12 @@ func runShadersRemove(args []string) int {
 				break
 			}
 		}
+		key := strings.ToLower(targetID)
+		if seenIDs[key] {
+			continue
+		}
+		seenIDs[key] = true
+
 		removed, err := store.Remove(targetID)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "solas shaders remove: %v\n", err)
@@ -323,6 +371,10 @@ func runShadersUpdate(args []string) int {
 		}
 		return 2
 	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "solas shaders update: unexpected argument %q\nusage: solas shaders update [flags]\n", fs.Arg(0))
+		return 2
+	}
 
 	_, cleanupLog, _ := config.InitLogging(config.LogOptions{MirrorStderr: false})
 	defer cleanupLog()
@@ -333,8 +385,15 @@ func runShadersUpdate(args []string) int {
 		return 1
 	}
 
-	ctx := context.Background()
-	idx, _ := loadShaderCatalog(ctx, *refresh)
+	ctx, stop := cliContext()
+	defer stop()
+	idx, catErr := loadShaderCatalog(ctx, *refresh)
+	if catErr != nil {
+		slog.Warn("failed to refresh shader catalog during update", "err", catErr)
+		if !*asJSON {
+			fmt.Fprintf(os.Stderr, "solas shaders update: warning: catalog refresh failed (%v); using installed metadata\n", catErr)
+		}
+	}
 	summary, err := store.UpdateAll(ctx, idx.ShaderPacks)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas shaders update: %v\n", err)

@@ -434,3 +434,60 @@ func TestOptiScalerChainingDLSSSpoofingAndWarnings(t *testing.T) {
 		t.Errorf("expected optiscaler_x86_unsupported warning for x86 game, got %+v", planX86.Warnings)
 	}
 }
+
+func TestPlannerCollisionsStickyProxyAndOverrideDedup(t *testing.T) {
+	dx12x64 := inspect.Analysis{Arch: inspect.ArchX64, GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12}}
+	dx9x64 := inspect.Analysis{Arch: inspect.ArchX64, GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX9}}
+
+	// ProxyDLL colliding with d3dcompiler_47.dll or winmm.dll (under AltProxyFallback+ReShade) falls back cleanly.
+	cfgCol := config.DefaultGameConfig("1091500")
+	cfgCol.Mods = config.ModsConfig{
+		OptiScaler:       true,
+		ReShade:          config.ReShadeStandard,
+		AltProxyFallback: true,
+		ProxyDLL:         "winmm.dll",
+	}
+	planCol := Build(cfgCol, dx12x64)
+	if planCol.PrimaryProxy.Filename != "dxgi.dll" {
+		t.Errorf("PrimaryProxy = %q, want dxgi.dll after collision fallback", planCol.PrimaryProxy.Filename)
+	}
+	if !planCol.HasWarningCode(WarnProxyDLLCollision) {
+		t.Errorf("expected WarnProxyDLLCollision warning, got %+v", planCol.Warnings)
+	}
+
+	// Auto-persisted DX9 proxy updates cleanly to DX12 when game analysis updates.
+	cfgAuto := config.DefaultGameConfig("22380")
+	cfgAuto.Mods.ReShade = config.ReShadeStandard
+	proxy, isAuto := ResolvePersistedProxyState(cfgAuto, cfgAuto.Mods, dx9x64)
+	if proxy != "d3d9.dll" || !isAuto {
+		t.Fatalf("DX9 persisted proxy = (%q, %v), want (d3d9.dll, true)", proxy, isAuto)
+	}
+	cfgAuto.Mods.ProxyDLL = proxy
+	cfgAuto.Mods.ProxyDLLAuto = isAuto
+	proxyAfterUpdate, autoAfterUpdate := ResolvePersistedProxyState(cfgAuto, cfgAuto.Mods, dx12x64)
+	if proxyAfterUpdate != "" || autoAfterUpdate {
+		t.Fatalf("DX12 updated proxy = (%q, %v), want (\"\", false)", proxyAfterUpdate, autoAfterUpdate)
+	}
+
+	// MergeWineDLLOverrides deduplicates by DLL name, replacing conflicting mode.
+	if got := MergeWineDLLOverrides("dxgi=b,n;d3d11=b", "dxgi=n,b;d3dcompiler_47=n"); got != "dxgi=n,b;d3d11=b;d3dcompiler_47=n" {
+		t.Errorf("MergeWineDLLOverrides = %q", got)
+	}
+
+	// DLSSSpoofing lists nvapi64.dll in ChainedFiles.
+	cfgSpoof := config.DefaultGameConfig("1091500")
+	cfgSpoof.Mods = config.ModsConfig{OptiScaler: true, DLSSSpoofing: true}
+	planSpoof := Build(cfgSpoof, dx12x64)
+	foundNVAPI := false
+	for _, f := range planSpoof.ChainedFiles {
+		if f.Filename == "nvapi64.dll" && f.Role == RoleSpoofing {
+			foundNVAPI = true
+		}
+	}
+	if !foundNVAPI {
+		t.Errorf("expected nvapi64.dll in ChainedFiles when DLSSSpoofing is enabled, got %+v", planSpoof.ChainedFiles)
+	}
+	if planSpoof.ApplySignatureWithVersions("6.4.1", "v0.7.6") == planSpoof.ApplySignatureWithVersions("6.5.0", "v0.7.6") {
+		t.Errorf("ApplySignatureWithVersions should change when pinned ReShade version changes")
+	}
+}

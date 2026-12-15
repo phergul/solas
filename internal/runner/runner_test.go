@@ -1,6 +1,9 @@
 package runner
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -221,6 +224,73 @@ func TestPrepareMissingCommandErrors(t *testing.T) {
 	}
 	if _, _, err := Prepare(nil, nil, store); err == nil {
 		t.Fatalf("expected error for empty args")
+	}
+	for _, bad := range [][]string{
+		{"--app-id"},
+		{"--app-id="},
+		{"--app-id", "--", "/usr/bin/true"},
+		{"--unknown-flag", "--", "/usr/bin/true"},
+	} {
+		_, _, err := ParseRunArgs(bad)
+		if !errors.Is(err, ErrUsage) {
+			t.Errorf("ParseRunArgs(%v) err = %v, want ErrUsage", bad, err)
+		}
+	}
+}
+
+func TestPrepareCorruptConfigPassesThroughAndMergeEnvDedupsKeys(t *testing.T) {
+	store := config.NewStore(t.TempDir())
+	cfgPath, err := store.GamePath("1091500")
+	if err != nil {
+		t.Fatalf("GamePath failed: %v", err)
+	}
+	if err := config.WriteFileAtomic(cfgPath, []byte("{corrupt json"), 0o644); err != nil {
+		t.Fatalf("write corrupt config: %v", err)
+	}
+
+	baseEnv := []string{"SteamAppId=1091500", "PATH=/usr/bin"}
+	argv, env, err := Prepare([]string{"--", "/usr/bin/true"}, baseEnv, store)
+	if err != nil {
+		t.Fatalf("corrupt config should warn and pass through, got err: %v", err)
+	}
+	if !reflect.DeepEqual(argv, []string{"/usr/bin/true"}) || !reflect.DeepEqual(env, baseEnv) {
+		t.Fatalf("unexpected pass-through result: argv=%v env=%v", argv, env)
+	}
+
+	// Duplicate keys in baseEnv must collapse cleanly when overridden by planEnv.
+	merged := MergeEnv(
+		[]string{"DXVK_HDR=0", "DXVK_HDR=0", "WINEDLLOVERRIDES=dxgi=b", "WINEDLLOVERRIDES=d3d11=b"},
+		map[string]string{"DXVK_HDR": "1", "WINEDLLOVERRIDES": "dxgi=n,b"},
+	)
+	hdrCount := 0
+	ovCount := 0
+	for _, e := range merged {
+		if strings.HasPrefix(e, "DXVK_HDR=") {
+			hdrCount++
+			if e != "DXVK_HDR=1" {
+				t.Errorf("unexpected DXVK_HDR entry %q", e)
+			}
+		}
+		if strings.HasPrefix(e, "WINEDLLOVERRIDES=") {
+			ovCount++
+			if e != "WINEDLLOVERRIDES=dxgi=n,b;d3d11=b" {
+				t.Errorf("unexpected WINEDLLOVERRIDES entry %q", e)
+			}
+		}
+	}
+	if hdrCount != 1 || ovCount != 1 {
+		t.Errorf("expected single DXVK_HDR and WINEDLLOVERRIDES entries, got hdr=%d ov=%d in %v", hdrCount, ovCount, merged)
+	}
+
+	// lookPathInEnv resolves binaries from merged PATH.
+	binDir := t.TempDir()
+	fakeBin := filepath.Join(binDir, "my-test-wrapper")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+	gotPath, err := lookPathInEnv("my-test-wrapper", []string{"PATH=" + binDir})
+	if err != nil || gotPath != fakeBin {
+		t.Fatalf("lookPathInEnv = (%q, %v), want %q", gotPath, err, fakeBin)
 	}
 }
 

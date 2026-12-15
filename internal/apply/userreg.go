@@ -332,10 +332,24 @@ func parseQuotedRegString(s string) (unquoted, rest string, ok bool) {
 	if len(s) < 2 || s[0] != '"' {
 		return "", "", false
 	}
+	var b strings.Builder
 	escaped := false
 	for i := 1; i < len(s); i++ {
 		ch := s[i]
 		if escaped {
+			switch ch {
+			case '\\', '"':
+				b.WriteByte(ch)
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(ch)
+			}
 			escaped = false
 			continue
 		}
@@ -344,12 +358,9 @@ func parseQuotedRegString(s string) (unquoted, rest string, ok bool) {
 			continue
 		}
 		if ch == '"' {
-			val, err := strconv.Unquote(s[:i+1])
-			if err != nil {
-				return "", "", false
-			}
-			return val, s[i+1:], true
+			return b.String(), s[i+1:], true
 		}
+		b.WriteByte(ch)
 	}
 	return "", "", false
 }

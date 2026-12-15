@@ -79,19 +79,23 @@ type PreferencesDialog struct {
 	shaderBusyPackID string
 	shaderOpSlot     asyncSlot[shaderOpResult]
 
-	// Retained GTK/GObject callbacks.
-	cbRefreshClicked        func(gtk.Button)
-	cbClearClicked          func(gtk.Button)
-	cbOpenCacheClicked      func(gtk.Button)
-	cbWindowControlsNotify  func(gobject.Object, uintptr)
-	cbReShadeNotify         func(gobject.Object, uintptr)
-	cbOptiNotify            func(gobject.Object, uintptr)
-	cbOpenShadersClicked    func(gtk.Button)
-	cbUpdateShadersClicked  func(gtk.Button)
-	cbRefreshShadersClicked func(gtk.Button)
-	cbShadersSearchChanged  func(gtk.SearchEntry)
-	shaderRowActions        map[uintptr]shaderRowAction
-	cbShaderRowClicked      func(gtk.Button)
+	// Retained GTK/GObject callbacks and confirmation dialogs.
+	cbRefreshClicked          func(gtk.Button)
+	cbClearClicked            func(gtk.Button)
+	cbOpenCacheClicked        func(gtk.Button)
+	cbWindowControlsNotify    func(gobject.Object, uintptr)
+	cbReShadeNotify           func(gobject.Object, uintptr)
+	cbOptiNotify              func(gobject.Object, uintptr)
+	cbOpenShadersClicked      func(gtk.Button)
+	cbUpdateShadersClicked    func(gtk.Button)
+	cbRefreshShadersClicked   func(gtk.Button)
+	cbShadersSearchChanged    func(gtk.SearchEntry)
+	shaderRowActions          map[uintptr]shaderRowAction
+	shaderRowButtons          map[string]*gtk.Button
+	cbShaderRowClicked        func(gtk.Button)
+	cbRemoveRequiredResponse  func(adw.AlertDialog, string)
+	removeRequiredDialog      *adw.AlertDialog
+	pendingRemoveRequiredPack catalog.ShaderPack
 }
 
 func newPreferencesDialog(
@@ -457,11 +461,12 @@ func (p *PreferencesDialog) startCatalogRefresh(notify bool) {
 
 	if p.btnRefreshCatalog != nil {
 		p.btnRefreshCatalog.SetSensitive(false)
-		p.btnRefreshCatalog.SetLabel("Checking...")
+		p.btnRefreshCatalog.SetLabel("Checking…")
 	}
 	if p.btnRefreshShaders != nil {
 		p.btnRefreshShaders.SetSensitive(false)
 	}
+	p.applyShaderFilter()
 
 	ctx := p.appCtx
 	if ctx == nil {
@@ -487,7 +492,7 @@ func (p *PreferencesDialog) handlePendingRefresh(res catalogRefreshResult) {
 
 	if p.btnRefreshCatalog != nil {
 		p.btnRefreshCatalog.SetSensitive(true)
-		p.btnRefreshCatalog.SetLabel("Check for Updates")
+		p.btnRefreshCatalog.SetLabel("Check for _Updates")
 	}
 	if p.btnRefreshShaders != nil {
 		p.btnRefreshShaders.SetSensitive(true)
@@ -500,6 +505,8 @@ func (p *PreferencesDialog) handlePendingRefresh(res catalogRefreshResult) {
 		if p.onCatalogUpdated != nil {
 			p.onCatalogUpdated(res.idx)
 		}
+	} else {
+		p.applyShaderFilter()
 	}
 
 	if res.err != nil {

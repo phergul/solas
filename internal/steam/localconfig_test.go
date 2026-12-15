@@ -239,6 +239,12 @@ func TestHookLaunchOptionsCases(t *testing.T) {
 			t.Errorf("HookLaunchOptions(%q) = %q, want %q", tc.existing, got, tc.want)
 		}
 	}
+
+	// Explicit binary path updates a moved Solas binary hook cleanly.
+	moved := HookLaunchOptions("/old/bin/solas run -- %command%", "/new/bin/solas")
+	if moved != "/new/bin/solas run -- %command%" {
+		t.Errorf("HookLaunchOptions(moved) = %q, want %q", moved, "/new/bin/solas run -- %command%")
+	}
 }
 
 func TestPatchLocalConfigSingleLineBlockConditionalsAndMalformedEOF(t *testing.T) {

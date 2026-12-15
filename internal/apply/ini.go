@@ -10,9 +10,10 @@ import (
 
 // INISetting represents a single section/key/value update for a surgical INI edit.
 type INISetting struct {
-	Section string
-	Key     string
-	Value   string
+	Section  string
+	Key      string
+	Value    string
+	MergeCSV bool // when true, append missing comma-separated entries instead of replacing existing ones
 }
 
 // ToWinePath converts an absolute Linux path into a Wine Z:\ drive path.
@@ -39,8 +40,8 @@ func ReShadeINISettings(shaders fetch.ShadersPaths, addonsEnabled bool) []INISet
 	}
 
 	settings := []INISetting{
-		{Section: "GENERAL", Key: "EffectSearchPaths", Value: effectPath},
-		{Section: "GENERAL", Key: "TextureSearchPaths", Value: texturePath},
+		{Section: "GENERAL", Key: "EffectSearchPaths", Value: effectPath, MergeCSV: true},
+		{Section: "GENERAL", Key: "TextureSearchPaths", Value: texturePath, MergeCSV: true},
 	}
 	if addonsEnabled {
 		settings = append(settings, INISetting{
@@ -107,7 +108,7 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 		if _, exists := su.byKey[lk]; !exists {
 			su.order = append(su.order, lk)
 		}
-		su.byKey[lk] = INISetting{Section: sec, Key: key, Value: u.Value}
+		su.byKey[lk] = INISetting{Section: sec, Key: key, Value: u.Value, MergeCSV: u.MergeCSV}
 	}
 	if len(secOrder) == 0 {
 		return bom + content, false
@@ -165,15 +166,20 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 
 		if currentSec != "" && trimmed != "" && !strings.HasPrefix(trimmed, ";") && !strings.HasPrefix(trimmed, "#") {
 			if su := bySec[currentSec]; su != nil {
-				if keyRaw, sep, valRaw, ok := parseINIKeyValue(line); ok {
+				if keyRaw, sep, valRaw, commentSuffix, ok := parseINIKeyValue(line); ok {
 					lk := strings.ToLower(strings.TrimSpace(keyRaw))
 					if u, want := su.byKey[lk]; want {
 						if applied[currentSec] == nil {
 							applied[currentSec] = make(map[string]bool)
 						}
 						applied[currentSec][lk] = true
-						if strings.TrimSpace(valRaw) != u.Value {
-							line = keyRaw + sep + u.Value
+						existingVal := strings.TrimSpace(valRaw)
+						targetVal := u.Value
+						if u.MergeCSV && existingVal != "" {
+							targetVal = mergeCSVValues(existingVal, u.Value)
+						}
+						if existingVal != targetVal {
+							line = keyRaw + sep + targetVal + commentSuffix
 							changed = true
 						}
 					}
@@ -227,15 +233,16 @@ func parseINISectionHeader(trimmed string) (string, bool) {
 	return strings.TrimSpace(trimmed[1:closeIdx]), true
 }
 
-// parseINIKeyValue splits "Key = Value" preserving exact key text and separator spacing.
-func parseINIKeyValue(line string) (keyRaw, sep, valRaw string, ok bool) {
+// parseINIKeyValue splits "Key = Value ; comment" preserving exact key text,
+// separator spacing, and any inline ';' comment suffix.
+func parseINIKeyValue(line string) (keyRaw, sep, valRaw, commentSuffix string, ok bool) {
 	eq := strings.IndexByte(line, '=')
 	if eq <= 0 {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	keyRaw = line[:eq]
 	if strings.TrimSpace(keyRaw) == "" {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	afterEq := line[eq+1:]
 	// Preserve leading horizontal whitespace immediately after '='.
@@ -244,8 +251,45 @@ func parseINIKeyValue(line string) (keyRaw, sep, valRaw string, ok bool) {
 		wsEnd++
 	}
 	sep = "=" + afterEq[:wsEnd]
-	valRaw = afterEq[wsEnd:]
-	return keyRaw, sep, valRaw, true
+	rest := afterEq[wsEnd:]
+	valRaw, commentSuffix = splitINIInlineComment(rest)
+	return keyRaw, sep, valRaw, commentSuffix, true
+}
+
+func splitINIInlineComment(raw string) (val, commentSuffix string) {
+	for i := range len(raw) {
+		if raw[i] == ';' && (i == 0 || raw[i-1] == ' ' || raw[i-1] == '\t') {
+			// Include preceding whitespace before ';' in commentSuffix so spacing is preserved.
+			start := i
+			for start > 0 && (raw[start-1] == ' ' || raw[start-1] == '\t') {
+				start--
+			}
+			return raw[:start], raw[start:]
+		}
+	}
+	return raw, ""
+}
+
+func mergeCSVValues(existing, additions string) string {
+	var out []string
+	seen := make(map[string]bool)
+	addList := func(raw string) {
+		for part := range strings.SplitSeq(raw, ",") {
+			item := strings.TrimSpace(part)
+			if item == "" {
+				continue
+			}
+			key := strings.ToLower(item)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, item)
+		}
+	}
+	addList(existing)
+	addList(additions)
+	return strings.Join(out, ",")
 }
 
 func splitLinesPreserve(content string) ([]string, bool) {

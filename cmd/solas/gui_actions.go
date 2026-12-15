@@ -78,7 +78,11 @@ func resolveSolasBin() string {
 }
 
 func launchSteamGame(appID string) error {
-	uri := "steam://rungameid/" + strings.TrimSpace(appID)
+	id := strings.TrimSpace(appID)
+	if !isNumericAppID(id) {
+		return fmt.Errorf("invalid Steam AppID %q", appID)
+	}
+	uri := "steam://rungameid/" + id
 	var cmd *exec.Cmd
 	if path, err := exec.LookPath("xdg-open"); err == nil {
 		cmd = exec.Command(path, uri)
@@ -90,8 +94,24 @@ func launchSteamGame(appID string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		if waitErr := cmd.Wait(); waitErr != nil {
+			slog.Warn("launch Steam URI helper exited with error", "app_id", id, "err", waitErr)
+		}
+	}()
 	return nil
+}
+
+func isNumericAppID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func openPath(target string) error {
@@ -100,7 +120,9 @@ func openPath(target string) error {
 		return errors.New("no path available")
 	}
 	if dir, err := fetch.DefaultShadersDir(); err == nil && filepath.Clean(target) == filepath.Clean(dir) {
-		_, _ = fetch.EnsureShadersLayout(dir)
+		if _, layoutErr := fetch.EnsureShadersLayout(dir); layoutErr != nil {
+			slog.Warn("failed to initialize shared shaders layout", "dir", dir, "err", layoutErr)
+		}
 	}
 	if _, err := os.Stat(target); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -119,7 +141,11 @@ func openPath(target string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		if waitErr := cmd.Wait(); waitErr != nil {
+			slog.Warn("open path helper exited with error", "target", target, "err", waitErr)
+		}
+	}()
 	return nil
 }
 
@@ -281,7 +307,10 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 		}
 	}
 
-	state, _ := mgr.Status(entry.Game.AppID)
+	state, stateErr := mgr.Status(entry.Game.AppID)
+	if stateErr != nil {
+		slog.Warn("failed to refresh mod status after apply", "app_id", entry.Game.AppID, "err", stateErr)
+	}
 	msg := fmt.Sprintf("Applied mods to %s", entry.Game.Name)
 	switch {
 	case res.Restored:

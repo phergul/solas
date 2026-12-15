@@ -28,7 +28,7 @@ type LogOptions struct {
 
 // DefaultStateDir returns ~/.local/state/solas (respecting XDG_STATE_HOME).
 func DefaultStateDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdg != "" {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "solas"), nil
 	}
 	home, err := os.UserHomeDir()
@@ -66,16 +66,19 @@ func InitLogging(opts LogOptions) (string, func(), error) {
 
 	debug := opts.Debug || strings.TrimSpace(os.Getenv("SOLAS_DEBUG")) == "1"
 
+	prev := slog.Default()
 	f, err := openLogFile(logPath, maxBytes)
 	if err != nil {
+		cleanup := func() {}
 		if opts.MirrorStderr {
 			stderrLevel := slog.LevelWarn
 			if debug {
 				stderrLevel = slog.LevelDebug
 			}
 			slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: stderrLevel})))
+			cleanup = func() { slog.SetDefault(prev) }
 		}
-		return logPath, func() {}, err
+		return logPath, cleanup, err
 	}
 
 	fileLevel := slog.LevelInfo
@@ -94,7 +97,6 @@ func InitLogging(opts LogOptions) (string, func(), error) {
 		handler = slog.NewMultiHandler(fileHandler, stderrHandler)
 	}
 
-	prev := slog.Default()
 	slog.SetDefault(slog.New(handler))
 
 	cleanup := func() {

@@ -271,3 +271,58 @@ func TestNormalizeStripsTraversalModFilenames(t *testing.T) {
 		t.Fatalf("Normalize mangled valid filenames: %+v", good.Mods)
 	}
 }
+
+func TestQuoteShellWordAndConfigP2Invariants(t *testing.T) {
+	for _, tok := range []string{"plain", "$HOME/dir", "`id`", "line1\nline2", "a 'b' $c\nnext"} {
+		q := QuoteShellWord(tok)
+		words := SplitShellWords(q)
+		if len(words) != 1 || words[0] != tok {
+			t.Errorf("QuoteShellWord(%q) = %q -> SplitShellWords = %q", tok, q, words)
+		}
+		if tok == "$HOME/dir" && !strings.Contains(q, `\$`) {
+			t.Errorf("QuoteShellWord(%q) did not escape $: %q", tok, q)
+		}
+		if tok == "`id`" && !strings.Contains(q, "\\`") {
+			t.Errorf("QuoteShellWord(%q) did not escape backtick: %q", tok, q)
+		}
+	}
+
+	// ExtraEnv rejects invalid keys with '=' or NUL.
+	cfg := DefaultGameConfig("1091500")
+	cfg.ExtraEnv = map[string]string{
+		"GOOD":      "1",
+		"BAD=KEY":   "2",
+		"BAD\x00K":  "3",
+		" TRIMMED ": "4",
+	}
+	cfg.Normalize()
+	if len(cfg.ExtraEnv) != 2 || cfg.ExtraEnv["GOOD"] != "1" || cfg.ExtraEnv["TRIMMED"] != "4" {
+		t.Fatalf("unexpected normalized ExtraEnv: %+v", cfg.ExtraEnv)
+	}
+
+	// IsDefault accounts for Gamescope dimensions and Mods sub-fields.
+	gs := DefaultGameConfig("1091500")
+	gs.Gamescope.Width = 1920
+	if gs.IsDefault() {
+		t.Errorf("expected IsDefault() == false when Gamescope.Width is set")
+	}
+	ms := DefaultGameConfig("1091500")
+	ms.Mods.AltProxyFallback = true
+	if ms.IsDefault() {
+		t.Errorf("expected IsDefault() == false when Mods.AltProxyFallback is set")
+	}
+
+	// Store.Load enforces AppID from filename rather than trusting spoofed app_id in JSON.
+	store := NewStore(t.TempDir())
+	p, err := store.GamePath("1091500")
+	if err != nil {
+		t.Fatalf("GamePath failed: %v", err)
+	}
+	if err := WriteFileAtomic(p, []byte(`{"app_id":"999999","mangohud":true}`), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic failed: %v", err)
+	}
+	loaded, exists, err := store.Load("1091500")
+	if err != nil || !exists || loaded.AppID != "1091500" || !loaded.MangoHud {
+		t.Fatalf("Store.Load(1091500) = (%+v, %v, %v), want AppID=1091500 MangoHud=true", loaded, exists, err)
+	}
+}

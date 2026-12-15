@@ -122,28 +122,32 @@ func (idx Index) ResolveRenoDXAddon(addonName string) (RenoDXAsset, bool) {
 	return RenoDXAsset{}, false
 }
 
-func (c *Client) fetchRenoDXMods(ctx context.Context) ([]RenoDXMod, error) {
+func (c *Client) fetchRenoDXModsConditional(ctx context.Context, etag string) ([]RenoDXMod, string, bool, error) {
 	u := c.RenoDXModsURL
 	if u == "" {
 		u = defaultRenoDXModsURL
 	}
-	md, err := c.getText(ctx, u)
-	if err != nil {
-		return nil, err
+	md, newETag, notModified, err := c.getTextConditional(ctx, u, etag)
+	if err != nil || notModified {
+		return nil, newETag, notModified, err
 	}
-	return ParseRenoDXModsMarkdown(md), nil
+	return ParseRenoDXModsMarkdown(md), newETag, false, nil
 }
 
-func (c *Client) fetchRenoDXSnapshotAssets(ctx context.Context) ([]RenoDXAsset, error) {
+func (c *Client) fetchRenoDXSnapshotAssetsConditional(ctx context.Context, etag string) ([]RenoDXAsset, string, bool, error) {
 	u := c.RenoDXSnapshotURL
 	if u == "" {
 		u = defaultRenoDXSnapshotURL
 	}
-	body, err := c.doGet(ctx, u, "application/vnd.github+json")
-	if err != nil {
-		return nil, err
+	body, newETag, notModified, err := c.doGetConditional(ctx, u, "application/vnd.github+json", etag)
+	if err != nil || notModified {
+		return nil, newETag, notModified, err
 	}
-	return ParseRenoDXSnapshotJSON(body)
+	assets, err := ParseRenoDXSnapshotJSON(body)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return assets, newETag, false, nil
 }
 
 // ParseRenoDXSnapshotJSON parses a GitHub release JSON payload for RenoDX snapshot
