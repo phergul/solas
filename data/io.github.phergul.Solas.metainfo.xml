@@ -33,6 +33,14 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.2.0" date="2026-12-15">
+      <description>
+        <ul>
+          <li>ReShade shader pack catalog and Preferences management</li>
+          <li>Live operation progress bars for downloads, shader updates, and mod deployment</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-13"/>
   </releases>
 </component>
