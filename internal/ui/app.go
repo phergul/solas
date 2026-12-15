@@ -127,16 +127,15 @@ func (a *App) shutdown() {
 		a.detail.cancelHeroArt()
 		a.detail.hookSlot.invalidate()
 		if a.detail.modOps != nil {
-			a.detail.modOps.opSlot.invalidate()
+			a.detail.modOps.cleanup()
 		}
 	}
 	if a.sidebar != nil {
+		a.sidebar.cancelRescanTimer()
 		a.sidebar.cancelCapsuleLoads()
 	}
 	if a.preferences != nil {
-		a.preferences.refreshSlot.invalidate()
-		a.preferences.cacheSlot.invalidate()
-		a.preferences.shaderOpSlot.invalidate()
+		a.preferences.cleanup()
 	}
 
 	a.scanCancelMu.Lock()
@@ -194,7 +193,9 @@ func (a *App) activate() {
 
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
 	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showToastWithAction, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.openShadersPreferences)
-	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.handleSidebarEmpty, a.startScan)
+	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.handleSidebarEmpty, func() {
+		a.startScan(true)
+	})
 	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated, a.handleShadersChanged)
 
 	if detailActions.LoadPreferences != nil {
@@ -274,7 +275,7 @@ func (a *App) activate() {
 	a.rescanAction = gio.NewSimpleAction("rescan", nil)
 	a.onRescanAction = func(_ gio.SimpleAction, _ uintptr) {
 		if !a.smokeExit {
-			a.startScan()
+			a.startScan(true)
 		}
 	}
 	a.rescanAction.ConnectActivate(&a.onRescanAction)
@@ -310,7 +311,7 @@ func (a *App) activate() {
 		return
 	}
 
-	a.startScan()
+	a.startScan(false)
 }
 
 func (a *App) showToast(message string) {

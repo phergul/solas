@@ -237,7 +237,8 @@ func (c *Client) downloadAtomic(ctx context.Context, rawURL, destPath, expectedS
 		limit = defaultMaxBytes
 	}
 	slog.Info("downloading artifact", "url", rawURL, "dest", destPath)
-	tmpName, actual, n, err := streamDownloadToTemp(ctx, c.HTTPClient, c.UserAgent, rawURL, filepath.Dir(destPath), ".solas-dl-*.tmp", limit, expectedSHA)
+	stage := "Downloading " + filepath.Base(destPath)
+	tmpName, actual, n, err := streamDownloadToTemp(ctx, c.HTTPClient, c.UserAgent, rawURL, filepath.Dir(destPath), ".solas-dl-*.tmp", limit, expectedSHA, stage)
 	if err != nil {
 		return "", err
 	}
@@ -258,6 +259,7 @@ func streamDownloadToTemp(
 	pattern string,
 	limit int64,
 	expectedSHA string,
+	progressStage string,
 ) (string, string, int64, error) {
 	if err := validateDownloadURL(rawURL); err != nil {
 		return "", "", 0, err
@@ -302,7 +304,11 @@ func streamDownloadToTemp(
 		limit = defaultMaxBytes
 	}
 	hasher := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, limit+1))
+	var src io.Reader = io.LimitReader(resp.Body, limit+1)
+	if progressStage != "" {
+		src = newProgressReader(ctx, src, progressStage, resp.ContentLength)
+	}
+	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), src)
 	if copyErr != nil {
 		_ = tmp.Close()
 		return "", "", 0, fmt.Errorf("stream download %s: %w", rawURL, copyErr)

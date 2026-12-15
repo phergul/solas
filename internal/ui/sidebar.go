@@ -2,39 +2,61 @@ package ui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/glib"
+	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"codeberg.org/puregotk/puregotk/v4/pango"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/inspect"
 )
 
-type sidebarRowItem struct {
-	row        *gtk.ListBoxRow
-	pic        *gtk.Picture
-	capsule    string
+const rescanSpinnerDelayMs = 150
+
+type sidebarSearchMeta struct {
 	lowerName  string
 	lowerAppID string
+}
+
+type sidebarRowWidgets struct {
+	pic          *gtk.Picture
+	fallbackIcon *gtk.Image
+	nameLbl      *gtk.Label
+	subLbl       *gtk.Label
+	appID        string
+	capsule      string
 }
 
 // Sidebar owns the searchable read-only Steam game list and retains its GTK signal callbacks.
 type Sidebar struct {
 	appCtx       context.Context
 	rescanButton *gtk.Button
+	rescanStack  *gtk.Stack
 	searchEntry  *gtk.SearchEntry
 	stack        *gtk.Stack
 	emptyPage    *adw.StatusPage
-	listBox      *gtk.ListBox
+	listView     *gtk.ListView
 
-	allEntries  []GameEntry
-	rows        []sidebarRowItem
-	selectedID  string
-	forceNotify bool
-	capsules    *fifoCache[cachedTexture]
+	model             *gtk.StringList
+	selection         *gtk.SingleSelection
+	factory           *gtk.SignalListItemFactory
+	allEntries        []GameEntry
+	entriesByID       map[string]GameEntry
+	searchMeta        map[string]sidebarSearchMeta
+	visibleIDs        []string
+	rowWidgets        map[uintptr]*sidebarRowWidgets
+	boundByAppID      map[string]*sidebarRowWidgets
+	selectedID        string
+	forceNotify       bool
+	suppressSelection bool
+	capsules          *fifoCache[cachedTexture]
+
+	rescanTimerID uint32
 
 	thumbMu      sync.Mutex
 	thumbGen     uint64
@@ -48,25 +70,37 @@ type Sidebar struct {
 	onRescan   func()
 
 	// Retained GTK/GLib signal closures.
-	cbRowSelected   func(gtk.ListBox, uintptr)
-	cbRowActivated  func(gtk.ListBox, uintptr)
-	cbSearchChanged func(gtk.SearchEntry)
-	cbRescanClicked func(gtk.Button)
-	onThumbReady    glib.SourceFunc
+	cbFactorySetup       func(gtk.SignalListItemFactory, uintptr)
+	cbFactoryBind        func(gtk.SignalListItemFactory, uintptr)
+	cbFactoryUnbind      func(gtk.SignalListItemFactory, uintptr)
+	cbFactoryTeardown    func(gtk.SignalListItemFactory, uintptr)
+	cbSelectionNotify    *func(gobject.Object, uintptr)
+	cbListActivate       func(gtk.ListView, uint32)
+	cbSearchChanged      func(gtk.SearchEntry)
+	cbRescanClicked      func(gtk.Button)
+	onThumbReady         glib.SourceFunc
+	onRescanSpinnerTimer glib.SourceFunc
 }
 
 func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(GameEntry), onActivate func(GameEntry), onEmpty func(hasGames bool), onRescan func()) *Sidebar {
 	s := &Sidebar{
-		appCtx:     appCtx,
-		capsules:   newTextureCache(maxCachedCapsules),
-		onSelect:   onSelect,
-		onActivate: onActivate,
-		onEmpty:    onEmpty,
-		onRescan:   onRescan,
+		appCtx:       appCtx,
+		capsules:     newTextureCache(maxCachedCapsules),
+		entriesByID:  make(map[string]GameEntry),
+		searchMeta:   make(map[string]sidebarSearchMeta),
+		rowWidgets:   make(map[uintptr]*sidebarRowWidgets),
+		boundByAppID: make(map[string]*sidebarRowWidgets),
+		onSelect:     onSelect,
+		onActivate:   onActivate,
+		onEmpty:      onEmpty,
+		onRescan:     onRescan,
 	}
 
 	if obj := builder.GetObject("rescan_button"); obj != nil {
 		s.rescanButton = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("rescan_button_stack"); obj != nil {
+		s.rescanStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("sidebar_search"); obj != nil {
 		s.searchEntry = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
@@ -78,7 +112,7 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 		s.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("game_list"); obj != nil {
-		s.listBox = gtk.ListBoxNewFromInternalPtr(obj.GoPointer())
+		s.listView = gtk.ListViewNewFromInternalPtr(obj.GoPointer())
 	}
 
 	s.onThumbReady = func(_ uintptr) bool {
@@ -86,49 +120,16 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 		return glib.SOURCE_REMOVE
 	}
 
-	if s.listBox != nil {
-		s.cbRowSelected = func(_ gtk.ListBox, rowPtr uintptr) {
-			if rowPtr == 0 {
-				return
-			}
-			row := gtk.ListBoxRowNewFromInternalPtr(rowPtr)
-			idx := int(row.GetIndex())
-			if idx < 0 || idx >= len(s.allEntries) {
-				return
-			}
-			entry := s.allEntries[idx]
-			if !s.forceNotify && s.selectedID == entry.Game.AppID {
-				return
-			}
-			s.forceNotify = false
-			s.selectedID = entry.Game.AppID
-			if s.onSelect != nil {
-				s.onSelect(entry)
-			}
+	s.onRescanSpinnerTimer = func(_ uintptr) bool {
+		s.rescanTimerID = 0
+		if s.rescanStack != nil {
+			s.rescanStack.SetVisibleChildName("spinner")
 		}
-		s.listBox.ConnectRowSelected(&s.cbRowSelected)
+		return glib.SOURCE_REMOVE
+	}
 
-		s.cbRowActivated = func(_ gtk.ListBox, rowPtr uintptr) {
-			if rowPtr == 0 {
-				return
-			}
-			row := gtk.ListBoxRowNewFromInternalPtr(rowPtr)
-			idx := int(row.GetIndex())
-			if idx < 0 || idx >= len(s.allEntries) {
-				return
-			}
-			entry := s.allEntries[idx]
-			if s.selectedID != entry.Game.AppID {
-				s.selectedID = entry.Game.AppID
-				if s.onSelect != nil {
-					s.onSelect(entry)
-				}
-			}
-			if s.onActivate != nil {
-				s.onActivate(entry)
-			}
-		}
-		s.listBox.ConnectRowActivated(&s.cbRowActivated)
+	if s.listView != nil {
+		s.setupListView()
 	}
 
 	if s.searchEntry != nil {
@@ -150,28 +151,220 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 	return s
 }
 
+func (s *Sidebar) setupListView() {
+	s.model = gtk.NewStringList(nil)
+	s.selection = gtk.NewSingleSelection(s.model)
+	s.selection.SetAutoselect(true)
+	s.selection.SetCanUnselect(false)
+
+	s.factory = gtk.NewSignalListItemFactory()
+	s.cbFactorySetup = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr == 0 {
+			return
+		}
+		li := gtk.ListItemNewFromInternalPtr(itemPtr)
+		outer, rw := buildSidebarRowWidgets()
+		li.SetChild(&outer.Widget)
+		s.rowWidgets[itemPtr] = rw
+	}
+	s.factory.ConnectSetup(&s.cbFactorySetup)
+
+	s.cbFactoryBind = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr == 0 {
+			return
+		}
+		rw := s.rowWidgets[itemPtr]
+		if rw == nil {
+			return
+		}
+		li := gtk.ListItemNewFromInternalPtr(itemPtr)
+		obj := li.GetItem()
+		if obj == nil {
+			return
+		}
+		appID := gtk.StringObjectNewFromInternalPtr(obj.GoPointer()).GetString()
+		s.bindRowWidgets(rw, appID)
+	}
+	s.factory.ConnectBind(&s.cbFactoryBind)
+
+	s.cbFactoryUnbind = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr == 0 {
+			return
+		}
+		rw := s.rowWidgets[itemPtr]
+		if rw == nil {
+			return
+		}
+		if rw.appID != "" && s.boundByAppID[rw.appID] == rw {
+			delete(s.boundByAppID, rw.appID)
+		}
+		rw.appID = ""
+		rw.capsule = ""
+		rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
+	}
+	s.factory.ConnectUnbind(&s.cbFactoryUnbind)
+
+	s.cbFactoryTeardown = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr == 0 {
+			return
+		}
+		if rw := s.rowWidgets[itemPtr]; rw != nil {
+			if rw.appID != "" && s.boundByAppID[rw.appID] == rw {
+				delete(s.boundByAppID, rw.appID)
+			}
+			delete(s.rowWidgets, itemPtr)
+		}
+	}
+	s.factory.ConnectTeardown(&s.cbFactoryTeardown)
+
+	s.listView.SetModel(s.selection)
+	s.listView.SetFactory(&s.factory.ListItemFactory)
+
+	s.cbSelectionNotify = connectPropNotify(&s.selection.Object, "selected-item", &s.suppressSelection, func() {
+		s.handleSelectionChanged()
+	})
+
+	s.cbListActivate = func(_ gtk.ListView, pos uint32) {
+		if int(pos) >= len(s.visibleIDs) {
+			return
+		}
+		appID := s.visibleIDs[pos]
+		entry, ok := s.entriesByID[appID]
+		if !ok {
+			return
+		}
+		if s.selectedID != entry.Game.AppID {
+			s.selectedID = entry.Game.AppID
+			if s.onSelect != nil {
+				s.onSelect(entry)
+			}
+		}
+		if s.onActivate != nil {
+			s.onActivate(entry)
+		}
+	}
+	s.listView.ConnectActivate(&s.cbListActivate)
+}
+
+func (s *Sidebar) handleSelectionChanged() {
+	if s.selection == nil {
+		return
+	}
+	pos := s.selection.GetSelected()
+	if pos == gtk.INVALID_LIST_POSITION || int(pos) >= len(s.visibleIDs) {
+		return
+	}
+	appID := s.visibleIDs[pos]
+	entry, ok := s.entriesByID[appID]
+	if !ok {
+		return
+	}
+	if !s.forceNotify && s.selectedID == entry.Game.AppID {
+		return
+	}
+	s.forceNotify = false
+	s.selectedID = entry.Game.AppID
+	if s.onSelect != nil {
+		s.onSelect(entry)
+	}
+}
+
+func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
+	if rw.appID != "" && rw.appID != appID && s.boundByAppID[rw.appID] == rw {
+		delete(s.boundByAppID, rw.appID)
+	}
+	entry, ok := s.entriesByID[appID]
+	if !ok {
+		rw.appID = ""
+		rw.capsule = ""
+		rw.nameLbl.SetText("")
+		rw.subLbl.SetVisible(false)
+		rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
+		rw.pic.SetVisible(false)
+		rw.fallbackIcon.SetVisible(true)
+		return
+	}
+
+	rw.appID = appID
+	rw.capsule = entry.Game.Artwork.Capsule
+	s.boundByAppID[appID] = rw
+
+	rw.nameLbl.SetText(entry.Game.Name)
+	if sub := formatSidebarSubtitle(entry); sub != "" {
+		rw.subLbl.SetText(sub)
+		rw.subLbl.SetVisible(true)
+	} else {
+		rw.subLbl.SetVisible(false)
+	}
+
+	if rw.capsule == "" {
+		rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
+		rw.pic.SetVisible(false)
+		rw.fallbackIcon.SetVisible(true)
+		return
+	}
+
+	rw.fallbackIcon.SetVisible(false)
+	rw.pic.SetVisible(true)
+	if cached, hit := s.capsules.get(rw.capsule); hit {
+		if cached.texture != nil {
+			rw.pic.SetPaintable(cached.texture)
+		} else {
+			rw.pic.SetFilename(rw.capsule)
+		}
+		return
+	}
+	rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
+}
+
+func (s *Sidebar) refreshBoundRows() {
+	for appID, rw := range s.boundByAppID {
+		s.bindRowWidgets(rw, appID)
+	}
+}
+
 func (s *Sidebar) FocusSearch() {
 	if s.searchEntry != nil {
 		s.searchEntry.GrabFocus()
 	}
 }
 
+func (s *Sidebar) cancelRescanTimer() {
+	if s.rescanTimerID != 0 {
+		glib.SourceRemove(s.rescanTimerID)
+		s.rescanTimerID = 0
+	}
+}
+
 func (s *Sidebar) SetLoading(loading bool) {
+	s.cancelRescanTimer()
 	if s.rescanButton != nil {
 		s.rescanButton.SetSensitive(!loading)
 	}
-	if loading && s.stack != nil {
-		s.stack.SetVisibleChildName("loading")
+	if !loading {
+		if s.rescanStack != nil {
+			s.rescanStack.SetVisibleChildName("icon")
+		}
+		return
+	}
+	if len(s.allEntries) == 0 {
+		if s.stack != nil {
+			s.stack.SetVisibleChildName("loading")
+		}
+		return
+	}
+	if s.rescanStack != nil {
+		s.rescanTimerID = glib.TimeoutAdd(rescanSpinnerDelayMs, &s.onRescanSpinnerTimer, 0)
 	}
 }
 
 func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
-	s.allEntries = entries
-	if s.rescanButton != nil {
-		s.rescanButton.SetSensitive(true)
-	}
+	s.SetLoading(false)
 
 	if scanErr != nil {
+		s.allEntries = nil
+		clear(s.entriesByID)
+		clear(s.searchMeta)
 		s.cancelCapsuleLoads()
 		if s.emptyPage != nil {
 			s.emptyPage.SetTitle("Scan Failed")
@@ -183,17 +376,44 @@ func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
 		return
 	}
 
-	s.rebuildRows()
+	s.allEntries = entries
+	clear(s.entriesByID)
+	clear(s.searchMeta)
+
+	var jobs []capsuleDecodeJob
+	for _, entry := range entries {
+		id := entry.Game.AppID
+		s.entriesByID[id] = entry
+		s.searchMeta[id] = sidebarSearchMeta{
+			lowerName:  strings.ToLower(entry.Game.Name),
+			lowerAppID: strings.ToLower(id),
+		}
+		if capPath := entry.Game.Artwork.Capsule; capPath != "" {
+			if _, cached := s.capsules.get(capPath); !cached {
+				jobs = append(jobs, capsuleDecodeJob{appID: id, path: capPath})
+			}
+		}
+	}
+
+	s.cancelCapsuleLoads()
 	s.forceNotify = true
 	s.applyFilter()
 	s.forceNotify = false
+	s.startCapsuleDecode(jobs)
 }
 
 func (s *Sidebar) UpdateEntry(updated GameEntry) {
+	id := updated.Game.AppID
 	for i := range s.allEntries {
-		if s.allEntries[i].Game.AppID == updated.Game.AppID {
+		if s.allEntries[i].Game.AppID == id {
 			s.allEntries[i] = updated
-			return
+			break
+		}
+	}
+	if _, ok := s.entriesByID[id]; ok {
+		s.entriesByID[id] = updated
+		if rw := s.boundByAppID[id]; rw != nil {
+			s.bindRowWidgets(rw, id)
 		}
 	}
 }
@@ -202,7 +422,14 @@ func (s *Sidebar) UpdateAnalysis(appID string, analysis inspect.Analysis) {
 	for i := range s.allEntries {
 		if s.allEntries[i].Game.AppID == appID {
 			s.allEntries[i].Analysis = analysis
-			return
+			break
+		}
+	}
+	if entry, ok := s.entriesByID[appID]; ok {
+		entry.Analysis = analysis
+		s.entriesByID[appID] = entry
+		if rw := s.boundByAppID[appID]; rw != nil {
+			s.bindRowWidgets(rw, appID)
 		}
 	}
 }
@@ -214,7 +441,12 @@ func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 	matcher := idx.NewRenoDXMatcher()
 	for i := range s.allEntries {
 		g := s.allEntries[i].Game
-		s.allEntries[i].RenoDX = matcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
+		m := matcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
+		s.allEntries[i].RenoDX = m
+		if entry, ok := s.entriesByID[g.AppID]; ok {
+			entry.RenoDX = m
+			s.entriesByID[g.AppID] = entry
+		}
 	}
 }
 
@@ -230,40 +462,8 @@ func (s *Sidebar) cancelCapsuleLoads() {
 	s.thumbMu.Unlock()
 }
 
-func (s *Sidebar) rebuildRows() {
-	if s.listBox == nil {
-		return
-	}
-
-	s.cancelCapsuleLoads()
-	s.listBox.RemoveAll()
-	clear(s.rows)
-	s.rows = make([]sidebarRowItem, len(s.allEntries))
-
-	var jobs []capsuleDecodeJob
-
-	for i, entry := range s.allEntries {
-		row, pic := buildSidebarRow(entry, s.capsules)
-		s.listBox.Append(&row.Widget)
-		s.rows[i] = sidebarRowItem{
-			row:        row,
-			pic:        pic,
-			capsule:    entry.Game.Artwork.Capsule,
-			lowerName:  strings.ToLower(entry.Game.Name),
-			lowerAppID: strings.ToLower(entry.Game.AppID),
-		}
-		if pic != nil && entry.Game.Artwork.Capsule != "" {
-			if _, cached := s.capsules.get(entry.Game.Artwork.Capsule); !cached {
-				jobs = append(jobs, capsuleDecodeJob{index: i, path: entry.Game.Artwork.Capsule})
-			}
-		}
-	}
-
-	s.startCapsuleDecode(jobs)
-}
-
 func (s *Sidebar) applyFilter() {
-	if s.listBox == nil || s.stack == nil {
+	if s.model == nil || s.selection == nil || s.stack == nil {
 		return
 	}
 
@@ -272,31 +472,27 @@ func (s *Sidebar) applyFilter() {
 		query = strings.ToLower(strings.TrimSpace(s.searchEntry.GetText()))
 	}
 
-	var (
-		visibleCount       int
-		firstVisibleRow    *gtk.ListBoxRow
-		selectedVisibleRow *gtk.ListBoxRow
-	)
-
-	for i := range s.rows {
-		item := &s.rows[i]
-		matches := query == "" ||
-			strings.Contains(item.lowerName, query) ||
-			strings.Contains(item.lowerAppID, query)
-		item.row.SetVisible(matches)
-		if !matches {
+	newVisible := make([]string, 0, len(s.allEntries))
+	selectedIdx := -1
+	for _, entry := range s.allEntries {
+		id := entry.Game.AppID
+		meta := s.searchMeta[id]
+		if query != "" && !strings.Contains(meta.lowerName, query) && !strings.Contains(meta.lowerAppID, query) {
 			continue
 		}
-		visibleCount++
-		if firstVisibleRow == nil {
-			firstVisibleRow = item.row
+		if id == s.selectedID {
+			selectedIdx = len(newVisible)
 		}
-		if s.allEntries[i].Game.AppID == s.selectedID {
-			selectedVisibleRow = item.row
-		}
+		newVisible = append(newVisible, id)
 	}
 
-	if visibleCount == 0 {
+	if len(newVisible) == 0 {
+		if len(s.visibleIDs) > 0 {
+			s.suppressSelection = true
+			s.model.Splice(0, s.model.GetNItems(), nil)
+			s.visibleIDs = s.visibleIDs[:0]
+			s.suppressSelection = false
+		}
 		if s.emptyPage != nil {
 			if len(s.allEntries) == 0 {
 				s.emptyPage.SetTitle("No Games Found")
@@ -309,14 +505,7 @@ func (s *Sidebar) applyFilter() {
 		s.stack.SetVisibleChildName("empty")
 		if s.forceNotify {
 			s.forceNotify = false
-			stillPresent := false
-			for _, e := range s.allEntries {
-				if e.Game.AppID == s.selectedID {
-					stillPresent = true
-					break
-				}
-			}
-			if !stillPresent {
+			if _, stillPresent := s.entriesByID[s.selectedID]; !stillPresent {
 				s.selectedID = ""
 				if s.onEmpty != nil {
 					s.onEmpty(len(s.allEntries) > 0)
@@ -326,30 +515,36 @@ func (s *Sidebar) applyFilter() {
 		return
 	}
 
+	targetIdx := max(selectedIdx, 0)
+	targetID := newVisible[targetIdx]
+
+	if slices.Equal(s.visibleIDs, newVisible) {
+		s.refreshBoundRows()
+		if s.selection.GetSelected() != uint32(targetIdx) {
+			s.suppressSelection = true
+			s.selection.SetSelected(uint32(targetIdx))
+			s.suppressSelection = false
+		}
+	} else {
+		s.suppressSelection = true
+		s.model.Splice(0, s.model.GetNItems(), newVisible)
+		s.visibleIDs = newVisible
+		s.selection.SetSelected(uint32(targetIdx))
+		s.suppressSelection = false
+	}
+
 	s.stack.SetVisibleChildName("list")
 
-	targetRow := selectedVisibleRow
-	if targetRow == nil {
-		targetRow = firstVisibleRow
-	}
-	if targetRow != nil {
-		cur := s.listBox.GetSelectedRow()
-		if cur == nil || cur.GoPointer() != targetRow.GoPointer() {
-			s.listBox.SelectRow(targetRow)
-		} else if s.forceNotify {
-			s.forceNotify = false
-			idx := int(targetRow.GetIndex())
-			if idx >= 0 && idx < len(s.allEntries) && s.onSelect != nil {
-				s.selectedID = s.allEntries[idx].Game.AppID
-				s.onSelect(s.allEntries[idx])
-			}
+	if s.forceNotify || s.selectedID != targetID {
+		s.forceNotify = false
+		s.selectedID = targetID
+		if entry, ok := s.entriesByID[targetID]; ok && s.onSelect != nil {
+			s.onSelect(entry)
 		}
 	}
 }
 
-func buildSidebarRow(entry GameEntry, capsules *fifoCache[cachedTexture]) (*gtk.ListBoxRow, *gtk.Picture) {
-	row := gtk.NewListBoxRow()
-
+func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 	outer := gtk.NewBox(gtk.OrientationHorizontalValue, 10)
 	outer.AddCssClass("sidebar-row")
 	outer.SetValign(gtk.AlignCenterValue)
@@ -364,52 +559,47 @@ func buildSidebarRow(entry GameEntry, capsules *fifoCache[cachedTexture]) (*gtk.
 	spacer.SetSizeRequest(34, 50)
 	thumbWrap.SetChild(&spacer.Widget)
 
-	var pic *gtk.Picture
-	if capsulePath := entry.Game.Artwork.Capsule; capsulePath != "" {
-		pic = gtk.NewPicture()
-		pic.SetContentFit(gtk.ContentFitCoverValue)
-		pic.SetCanShrink(true)
-		if cached, ok := capsules.get(capsulePath); ok {
-			if cached.texture != nil {
-				pic.SetPaintable(cached.texture)
-			} else {
-				pic.SetFilename(capsulePath)
-			}
-		}
-		thumbWrap.AddOverlay(&pic.Widget)
-	} else {
-		icon := gtk.NewImageFromIconName("applications-games-symbolic")
-		icon.SetPixelSize(18)
-		icon.SetHalign(gtk.AlignCenterValue)
-		icon.SetValign(gtk.AlignCenterValue)
-		icon.AddCssClass("dimmed")
-		thumbWrap.AddOverlay(&icon.Widget)
-	}
+	pic := gtk.NewPicture()
+	pic.SetContentFit(gtk.ContentFitCoverValue)
+	pic.SetCanShrink(true)
+	pic.SetVisible(false)
+	thumbWrap.AddOverlay(&pic.Widget)
+
+	fallbackIcon := gtk.NewImageFromIconName("applications-games-symbolic")
+	fallbackIcon.SetPixelSize(18)
+	fallbackIcon.SetHalign(gtk.AlignCenterValue)
+	fallbackIcon.SetValign(gtk.AlignCenterValue)
+	fallbackIcon.AddCssClass("dimmed")
+	thumbWrap.AddOverlay(&fallbackIcon.Widget)
+
 	outer.Append(&thumbWrap.Widget)
 
 	textBox := gtk.NewBox(gtk.OrientationVerticalValue, 2)
 	textBox.SetHexpand(true)
 	textBox.SetValign(gtk.AlignCenterValue)
 
-	nameLbl := gtk.NewLabel(entry.Game.Name)
+	nameLbl := gtk.NewLabel("")
 	nameLbl.SetXalign(0)
 	nameLbl.SetEllipsize(pango.EllipsizeEndValue)
 	nameLbl.AddCssClass("sidebar-row-title")
 	textBox.Append(&nameLbl.Widget)
 
-	if sub := formatSidebarSubtitle(entry); sub != "" {
-		subLbl := gtk.NewLabel(sub)
-		subLbl.SetXalign(0)
-		subLbl.SetEllipsize(pango.EllipsizeEndValue)
-		subLbl.AddCssClass("caption")
-		subLbl.AddCssClass("dimmed")
-		textBox.Append(&subLbl.Widget)
-	}
+	subLbl := gtk.NewLabel("")
+	subLbl.SetXalign(0)
+	subLbl.SetEllipsize(pango.EllipsizeEndValue)
+	subLbl.AddCssClass("caption")
+	subLbl.AddCssClass("dimmed")
+	subLbl.SetVisible(false)
+	textBox.Append(&subLbl.Widget)
 
 	outer.Append(&textBox.Widget)
 
-	row.SetChild(&outer.Widget)
-	return row, pic
+	return outer, &sidebarRowWidgets{
+		pic:          pic,
+		fallbackIcon: fallbackIcon,
+		nameLbl:      nameLbl,
+		subLbl:       subLbl,
+	}
 }
 
 func formatSidebarSubtitle(entry GameEntry) string {

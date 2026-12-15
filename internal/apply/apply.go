@@ -285,6 +285,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 				}
 			}
 			if !hasFilenameOverride {
+				fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving OptiScaler", Indeterminate: true})
 				b, resolveErr := br.ResolveOptiScalerBundle(ctx, arch)
 				if resolveErr != nil {
 					return ApplyResult{}, resolveErr
@@ -304,7 +305,8 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 				}
 				continue
 			}
-			srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
+			fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving " + pf.Provider, Indeterminate: true})
+		srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
 			if resolveErr != nil {
 				// Optional bundled fakenvapi: skip cleanly when not provided by the resolver.
 				continue
@@ -318,6 +320,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 			resolvedSources[strings.ToLower(pf.Filename)] = optiBundle.MainDLL.Path
 			continue
 		}
+		fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving " + pf.Provider, Indeterminate: true})
 		srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
 		if resolveErr != nil {
 			return ApplyResult{}, resolveErr
@@ -393,6 +396,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	now := m.now()
 
 	// Stage backups for any pre-existing target files that are not yet backed up.
+	fetch.ReportProgress(ctx, fetch.Progress{Stage: "Backing up original files", Indeterminate: true})
 	stagedDLLs := make([]stagedDLL, 0, len(plannedDLLs))
 	stagedINIs := make([]stagedINI, 0, len(plannedINIs))
 	stager := newFileStager(targetDir, backupFilesDir, prevByRel, len(plannedDLLs)+len(plannedINIs))
@@ -467,6 +471,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// Execute mutations; roll back on error if this was a fresh apply.
+	fetch.ReportProgress(ctx, fetch.Progress{Stage: "Deploying mod files", Indeterminate: true})
 	res := ApplyResult{
 		AppID:        appID,
 		TargetDir:    targetDir,

@@ -175,10 +175,15 @@ func (p *PreferencesDialog) startCatalogRefresh(notify bool) {
 
 	if p.btnRefreshCatalog != nil {
 		p.btnRefreshCatalog.SetSensitive(false)
-		p.btnRefreshCatalog.SetLabel("Checking…")
+	}
+	if p.refreshCatalogStack != nil {
+		p.refreshCatalogStack.SetVisibleChildName("busy")
 	}
 	if p.btnRefreshShaders != nil {
 		p.btnRefreshShaders.SetSensitive(false)
+	}
+	if p.refreshShadersStack != nil {
+		p.refreshShadersStack.SetVisibleChildName("spinner")
 	}
 	p.applyShaderFilter()
 
@@ -206,10 +211,15 @@ func (p *PreferencesDialog) handlePendingRefresh(res catalogRefreshResult) {
 
 	if p.btnRefreshCatalog != nil {
 		p.btnRefreshCatalog.SetSensitive(true)
-		p.btnRefreshCatalog.SetLabel("Check for _Updates")
+	}
+	if p.refreshCatalogStack != nil {
+		p.refreshCatalogStack.SetVisibleChildName("idle")
 	}
 	if p.btnRefreshShaders != nil {
 		p.btnRefreshShaders.SetSensitive(true)
+	}
+	if p.refreshShadersStack != nil {
+		p.refreshShadersStack.SetVisibleChildName("icon")
 	}
 
 	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || res.idx.HasRenoDXData() || res.idx.HasShaderPacksData() {

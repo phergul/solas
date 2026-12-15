@@ -41,19 +41,22 @@ type PreferencesDialog struct {
 	rowReShadeVersion    *adw.ComboRow
 	rowOptiScalerVersion *adw.ComboRow
 	btnRefreshCatalog    *gtk.Button
+	refreshCatalogStack  *gtk.Stack
 	btnClearCache        *gtk.Button
 	btnOpenCacheDir      *gtk.Button
 	rowCacheSummary      *adw.ActionRow
 	rowCacheFiles        *adw.ExpanderRow
 
-	rowShadersLocation *adw.ActionRow
-	btnOpenShadersDir  *gtk.Button
-	btnUpdateShaders   *gtk.Button
-	btnRefreshShaders  *gtk.Button
-	shadersSearch      *gtk.SearchEntry
-	shadersStack       *gtk.Stack
-	shadersList        *gtk.ListBox
-	shadersEmpty       *adw.StatusPage
+	rowShadersLocation  *adw.ActionRow
+	btnOpenShadersDir   *gtk.Button
+	btnUpdateShaders    *gtk.Button
+	btnRefreshShaders   *gtk.Button
+	refreshShadersStack *gtk.Stack
+	shadersSearch       *gtk.SearchEntry
+	shadersStack        *gtk.Stack
+	shadersList         *gtk.ListBox
+	shadersEmpty        *adw.StatusPage
+	shaderProgress      *progressView
 
 	populating       bool
 	current          config.Preferences
@@ -63,7 +66,7 @@ type PreferencesDialog struct {
 	shadersDir       string
 	installedShaders []fetch.InstalledShaderPack
 	shaderItems      []shaderDisplayItem
-	shaderRows       []*adw.ActionRow
+	shaderRows       []shaderRowWidget
 	reshadeValues    []string
 	optiValues       []string
 	cacheRows        []*adw.ActionRow
@@ -72,9 +75,10 @@ type PreferencesDialog struct {
 	refreshSlot      asyncSlot[catalogRefreshResult]
 	cacheBusy        bool
 	cacheSlot        asyncSlot[cacheOpResult]
-	shaderBusy       bool
-	shaderBusyPackID string
-	shaderOpSlot     asyncSlot[shaderOpResult]
+	shaderBusy         bool
+	shaderBusyPackID   string
+	shaderOpSlot       asyncSlot[shaderOpResult]
+	shaderProgressSlot asyncSlot[fetch.Progress]
 
 	// Retained GTK/GObject callbacks and confirmation dialogs.
 	cbRefreshClicked          func(gtk.Button)
@@ -122,6 +126,9 @@ func newPreferencesDialog(
 	p.rowReShadeVersion = getComboRow(builder, "row_preferences_reshade_version")
 	p.rowOptiScalerVersion = getComboRow(builder, "row_preferences_optiscaler_version")
 	p.btnRefreshCatalog = getButton(builder, "btn_refresh_catalog")
+	if obj := builder.GetObject("refresh_catalog_stack"); obj != nil {
+		p.refreshCatalogStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
+	}
 	p.btnClearCache = getButton(builder, "btn_clear_cache")
 	p.btnOpenCacheDir = getButton(builder, "btn_open_cache_dir")
 	p.rowCacheSummary = getActionRow(builder, "row_cache_summary")

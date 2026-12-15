@@ -2,10 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"codeberg.org/puregotk/puregotk/v4/pango"
 	"github.com/phergul/solas/internal/catalog"
 )
 
@@ -16,31 +18,43 @@ type renoDXPickerItem struct {
 	search   string
 }
 
+type renoDXPickerRowWidgets struct {
+	titleLbl *gtk.Label
+	subLbl   *gtk.Label
+	check    *gtk.Image
+}
+
 // renoDXPickerDialog manages the searchable modal dialog for picking a RenoDX addon override.
 type renoDXPickerDialog struct {
 	parentWindow *adw.ApplicationWindow
 	dialog       *adw.Dialog
 	searchEntry  *gtk.SearchEntry
 	stack        *gtk.Stack
-	listBox      *gtk.ListBox
+	listView     *gtk.ListView
 
+	model         *gtk.StringList
+	selection     *gtk.NoSelection
+	factory       *gtk.SignalListItemFactory
+	rowWidgets    map[uintptr]*renoDXPickerRowWidgets
 	allItems      []renoDXPickerItem
-	rows          []*adw.ActionRow
-	firstVisible  int
+	visibleIdx    []int
 	selected      string
 	resettingText bool
 	onPicked      func(addon string)
 
 	// Retained GTK signal closures so Go GC cannot collect active handlers.
-	cbSearchChanged  func(gtk.SearchEntry)
-	cbSearchActivate func(gtk.SearchEntry)
-	cbRowActivated   func(gtk.ListBox, uintptr)
+	cbSearchChanged   func(gtk.SearchEntry)
+	cbSearchActivate  func(gtk.SearchEntry)
+	cbFactorySetup    func(gtk.SignalListItemFactory, uintptr)
+	cbFactoryBind     func(gtk.SignalListItemFactory, uintptr)
+	cbFactoryTeardown func(gtk.SignalListItemFactory, uintptr)
+	cbListActivate    func(gtk.ListView, uint32)
 }
 
 func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWindow) *renoDXPickerDialog {
 	p := &renoDXPickerDialog{
 		parentWindow: parentWindow,
-		firstVisible: -1,
+		rowWidgets:   make(map[uintptr]*renoDXPickerRowWidgets),
 	}
 
 	if obj := builder.GetObject("renodx_picker_dialog"); obj != nil {
@@ -53,7 +67,7 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 		p.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("renodx_picker_list"); obj != nil {
-		p.listBox = gtk.ListBoxNewFromInternalPtr(obj.GoPointer())
+		p.listView = gtk.ListViewNewFromInternalPtr(obj.GoPointer())
 	}
 
 	if p.searchEntry != nil {
@@ -66,25 +80,118 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 		p.searchEntry.ConnectSearchChanged(&p.cbSearchChanged)
 
 		p.cbSearchActivate = func(_ gtk.SearchEntry) {
-			if p.firstVisible >= 0 && p.firstVisible < len(p.allItems) {
-				p.pickIndex(p.firstVisible)
+			if len(p.visibleIdx) > 0 {
+				p.pickIndex(p.visibleIdx[0])
 			}
 		}
 		p.searchEntry.ConnectActivate(&p.cbSearchActivate)
 	}
 
-	if p.listBox != nil {
-		p.cbRowActivated = func(_ gtk.ListBox, rowPtr uintptr) {
-			if rowPtr == 0 {
-				return
-			}
-			row := gtk.ListBoxRowNewFromInternalPtr(rowPtr)
-			p.pickIndex(int(row.GetIndex()))
-		}
-		p.listBox.ConnectRowActivated(&p.cbRowActivated)
+	if p.listView != nil {
+		p.setupListView()
 	}
 
 	return p
+}
+
+func (p *renoDXPickerDialog) setupListView() {
+	p.model = gtk.NewStringList(nil)
+	p.selection = gtk.NewNoSelection(p.model)
+	p.factory = gtk.NewSignalListItemFactory()
+
+	p.cbFactorySetup = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr == 0 {
+			return
+		}
+		li := gtk.ListItemNewFromInternalPtr(itemPtr)
+		outer, rw := buildRenoDXPickerRowWidgets()
+		li.SetChild(&outer.Widget)
+		p.rowWidgets[itemPtr] = rw
+	}
+	p.factory.ConnectSetup(&p.cbFactorySetup)
+
+	p.cbFactoryBind = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr == 0 {
+			return
+		}
+		rw := p.rowWidgets[itemPtr]
+		if rw == nil {
+			return
+		}
+		li := gtk.ListItemNewFromInternalPtr(itemPtr)
+		obj := li.GetItem()
+		if obj == nil {
+			return
+		}
+		idx, err := strconv.Atoi(gtk.StringObjectNewFromInternalPtr(obj.GoPointer()).GetString())
+		if err != nil || idx < 0 || idx >= len(p.allItems) {
+			return
+		}
+		item := p.allItems[idx]
+		rw.titleLbl.SetText(item.title)
+		if item.subtitle != "" {
+			rw.subLbl.SetText(item.subtitle)
+			rw.subLbl.SetVisible(true)
+		} else {
+			rw.subLbl.SetVisible(false)
+		}
+		isSelected := (item.value == "" && p.selected == "") ||
+			(item.value != "" && strings.EqualFold(item.value, p.selected))
+		rw.check.SetVisible(isSelected)
+	}
+	p.factory.ConnectBind(&p.cbFactoryBind)
+
+	p.cbFactoryTeardown = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
+		if itemPtr != 0 {
+			delete(p.rowWidgets, itemPtr)
+		}
+	}
+	p.factory.ConnectTeardown(&p.cbFactoryTeardown)
+
+	p.listView.SetModel(p.selection)
+	p.listView.SetFactory(&p.factory.ListItemFactory)
+
+	p.cbListActivate = func(_ gtk.ListView, pos uint32) {
+		if int(pos) < len(p.visibleIdx) {
+			p.pickIndex(p.visibleIdx[pos])
+		}
+	}
+	p.listView.ConnectActivate(&p.cbListActivate)
+}
+
+func buildRenoDXPickerRowWidgets() (*gtk.Box, *renoDXPickerRowWidgets) {
+	outer := gtk.NewBox(gtk.OrientationHorizontalValue, 12)
+	outer.AddCssClass("picker-row")
+	outer.SetValign(gtk.AlignCenterValue)
+
+	textBox := gtk.NewBox(gtk.OrientationVerticalValue, 2)
+	textBox.SetHexpand(true)
+	textBox.SetValign(gtk.AlignCenterValue)
+
+	titleLbl := gtk.NewLabel("")
+	titleLbl.SetXalign(0)
+	titleLbl.SetEllipsize(pango.EllipsizeEndValue)
+	textBox.Append(&titleLbl.Widget)
+
+	subLbl := gtk.NewLabel("")
+	subLbl.SetXalign(0)
+	subLbl.SetEllipsize(pango.EllipsizeEndValue)
+	subLbl.AddCssClass("caption")
+	subLbl.AddCssClass("dimmed")
+	textBox.Append(&subLbl.Widget)
+
+	outer.Append(&textBox.Widget)
+
+	check := gtk.NewImageFromIconName("object-select-symbolic")
+	check.SetValign(gtk.AlignCenterValue)
+	check.SetVisible(false)
+	outer.Append(&check.Widget)
+
+	return outer, &renoDXPickerRowWidgets{
+		titleLbl: titleLbl,
+		subLbl:   subLbl,
+		check:    check,
+	}
 }
 
 func (p *renoDXPickerDialog) pickIndex(idx int) {
@@ -113,7 +220,6 @@ func (p *renoDXPickerDialog) Present(
 	p.selected = strings.TrimSpace(currentOverride)
 	p.onPicked = onPicked
 	p.allItems = buildRenoDXPickerItems(options, autoMatch, p.selected)
-	p.rebuildRows()
 
 	if p.searchEntry != nil {
 		p.resettingText = true
@@ -129,38 +235,8 @@ func (p *renoDXPickerDialog) Present(
 	}
 }
 
-func (p *renoDXPickerDialog) rebuildRows() {
-	if p.listBox == nil {
-		return
-	}
-	p.listBox.RemoveAll()
-	clear(p.rows)
-	p.rows = make([]*adw.ActionRow, len(p.allItems))
-
-	for i, item := range p.allItems {
-		row := adw.NewActionRow()
-		row.SetUseMarkup(false)
-		row.SetActivatable(true)
-		row.SetTitle(item.title)
-		if item.subtitle != "" {
-			row.SetSubtitle(item.subtitle)
-		}
-
-		isSelected := (item.value == "" && p.selected == "") ||
-			(item.value != "" && strings.EqualFold(item.value, p.selected))
-		if isSelected {
-			check := gtk.NewImageFromIconName("object-select-symbolic")
-			check.SetValign(gtk.AlignCenterValue)
-			row.AddSuffix(&check.Widget)
-		}
-
-		p.listBox.Append(&row.Widget)
-		p.rows[i] = row
-	}
-}
-
 func (p *renoDXPickerDialog) applyFilter() {
-	if p.listBox == nil || p.stack == nil {
+	if p.model == nil || p.stack == nil {
 		return
 	}
 
@@ -169,22 +245,19 @@ func (p *renoDXPickerDialog) applyFilter() {
 		query = strings.ToLower(strings.TrimSpace(p.searchEntry.GetText()))
 	}
 
-	visibleCount := 0
-	p.firstVisible = -1
+	p.visibleIdx = p.visibleIdx[:0]
+	keys := make([]string, 0, len(p.allItems))
 	for i, item := range p.allItems {
-		matches := query == "" || strings.Contains(item.search, query)
-		if i < len(p.rows) && p.rows[i] != nil {
-			p.rows[i].SetVisible(matches)
+		if query != "" && !strings.Contains(item.search, query) {
+			continue
 		}
-		if matches {
-			if p.firstVisible < 0 {
-				p.firstVisible = i
-			}
-			visibleCount++
-		}
+		p.visibleIdx = append(p.visibleIdx, i)
+		keys = append(keys, strconv.Itoa(i))
 	}
 
-	if visibleCount == 0 {
+	p.model.Splice(0, p.model.GetNItems(), keys)
+
+	if len(p.visibleIdx) == 0 {
 		p.stack.SetVisibleChildName("empty")
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 )
@@ -32,9 +33,11 @@ type detailModOps struct {
 	onBusyChanged func(busy bool)
 	onRestored    func(appID string)
 
-	btnApply     *gtk.Button
-	btnRestore   *gtk.Button
-	lblModStatus *gtk.Label
+	btnApply      *gtk.Button
+	btnRestore    *gtk.Button
+	lblModStatus  *gtk.Label
+	spinnerStatus *adw.Spinner
+	progress      *progressView
 
 	busy          bool
 	busyAppID     string
@@ -44,7 +47,8 @@ type detailModOps struct {
 	currentAppID  string
 	currentStatus ModStatus
 
-	opSlot asyncSlot[modOpResult]
+	opSlot       asyncSlot[modOpResult]
+	progressSlot asyncSlot[fetch.Progress]
 
 	// Retained GTK/GLib callback closures and active dialog so Go GC cannot collect them.
 	cbApplyClicked      func(gtk.Button)
@@ -84,8 +88,17 @@ func newDetailModOps(
 	if obj := builder.GetObject("lbl_mod_status"); obj != nil {
 		m.lblModStatus = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
+	if obj := builder.GetObject("spinner_mod_status"); obj != nil {
+		m.spinnerStatus = adw.SpinnerNewFromInternalPtr(obj.GoPointer())
+	}
+	m.progress = newProgressView(builder, "mod_progress_revealer", "mod_progress_bar", "mod_progress_label")
 
 	m.opSlot.init(m.handlePendingOp)
+	m.progressSlot.init(func(p fetch.Progress) {
+		if m.busy && m.progress != nil {
+			m.progress.Show(p)
+		}
+	})
 	m.cbAntiCheatResponse = func(_ adw.AlertDialog, response string) {
 		entry := m.pendingACEntry
 		cfg := m.pendingACCfg
@@ -233,6 +246,9 @@ func (m *detailModOps) renderStatus() {
 	m.lblModStatus.RemoveCssClass("status-pill-pending")
 	m.lblModStatus.RemoveCssClass("status-pill-applied")
 
+	if m.spinnerStatus != nil {
+		m.spinnerStatus.SetVisible(m.busy)
+	}
 	if m.busy {
 		if m.busyAppID == m.currentAppID {
 			label := m.busyLabel
@@ -306,7 +322,16 @@ func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn 
 	m.syncState(m.lastPlan)
 
 	gen := m.opSlot.nextGen()
-	ctx := m.baseCtx()
+	progGen := m.progressSlot.nextGen()
+	if m.progress != nil {
+		m.progress.Show(fetch.Progress{
+			Stage:         strings.TrimSuffix(label, "…"),
+			Indeterminate: true,
+		})
+	}
+	ctx := fetch.WithProgress(m.baseCtx(), func(p fetch.Progress) {
+		m.progressSlot.deliver(progGen, p)
+	})
 
 	go func() {
 		outcome, err := fn(ctx)
@@ -324,11 +349,23 @@ func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn 
 	}()
 }
 
+func (m *detailModOps) cleanup() {
+	m.opSlot.invalidate()
+	m.progressSlot.invalidate()
+	if m.progress != nil {
+		m.progress.Hide()
+	}
+}
+
 func (m *detailModOps) handlePendingOp(res modOpResult) {
 	m.busy = false
 	m.busyAppID = ""
 	m.busyGameName = ""
 	m.busyLabel = ""
+	m.progressSlot.invalidate()
+	if m.progress != nil {
+		m.progress.Hide()
+	}
 	if m.onBusyChanged != nil {
 		m.onBusyChanged(false)
 	}

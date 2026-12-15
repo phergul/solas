@@ -31,12 +31,31 @@ Adw.ApplicationWindow main_window {
           Adw.HeaderBar sidebar_header_bar {
             [start]
             Button rescan_button {
-              icon-name: "view-refresh-symbolic";
               tooltip-text: "Rescan Steam libraries (Ctrl+R)";
+              styles ["flat", "image-button"]
 
               accessibility {
                 label: "Rescan Steam libraries";
               }
+
+              child: Stack rescan_button_stack {
+                transition-type: crossfade;
+
+                StackPage {
+                  name: "icon";
+                  child: Image {
+                    icon-name: "view-refresh-symbolic";
+                  };
+                }
+
+                StackPage {
+                  name: "spinner";
+                  child: Adw.Spinner {
+                    width-request: 16;
+                    height-request: 16;
+                  };
+                }
+              };
             }
 
             title-widget: Adw.WindowTitle {
@@ -119,9 +138,7 @@ Adw.ApplicationWindow main_window {
                   hscrollbar-policy: never;
                   vexpand: true;
 
-                  child: ListBox game_list {
-                    selection-mode: single;
-                    activate-on-single-click: true;
+                  child: ListView game_list {
                     styles ["navigation-sidebar"]
                   };
                 };
@@ -490,6 +507,13 @@ Adw.ApplicationWindow main_window {
                                   styles ["heading"]
                                 }
 
+                                Adw.Spinner spinner_mod_status {
+                                  width-request: 16;
+                                  height-request: 16;
+                                  visible: false;
+                                  valign: center;
+                                }
+
                                 Label lbl_mod_status {
                                   label: "";
                                   visible: false;
@@ -519,6 +543,28 @@ Adw.ApplicationWindow main_window {
                                   sensitive: false;
                                 }
                               }
+                            }
+
+                            Revealer mod_progress_revealer {
+                              transition-type: slide_down;
+                              reveal-child: false;
+
+                              child: Box {
+                                orientation: vertical;
+                                spacing: 6;
+                                styles ["progress-box"]
+
+                                Label mod_progress_label {
+                                  label: "";
+                                  xalign: 0;
+                                  ellipsize: end;
+                                  styles ["caption", "dimmed"]
+                                }
+
+                                ProgressBar mod_progress_bar {
+                                  hexpand: true;
+                                }
+                              };
                             }
 
                             Adw.PreferencesGroup {

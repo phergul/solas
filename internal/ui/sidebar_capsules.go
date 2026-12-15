@@ -9,13 +9,13 @@ import (
 )
 
 type capsuleDecodeJob struct {
-	index int
+	appID string
 	path  string
 }
 
 type capsuleDecodeResult struct {
 	gen   uint64
-	index int
+	appID string
 	path  string
 	img   decodedRGBA
 }
@@ -58,7 +58,7 @@ func (s *Sidebar) startCapsuleDecode(jobs []capsuleDecodeJob) {
 				}
 				s.thumbPending = append(s.thumbPending, capsuleDecodeResult{
 					gen:   gen,
-					index: job.index,
+					appID: job.appID,
 					path:  job.path,
 					img:   img,
 				})
@@ -84,27 +84,27 @@ func (s *Sidebar) applyPendingCapsules() {
 	s.thumbMu.Unlock()
 
 	for _, res := range batch {
-		if res.gen != curGen || res.index < 0 || res.index >= len(s.rows) {
+		if res.gen != curGen {
 			continue
 		}
-		item := s.rows[res.index]
-		if item.pic == nil || item.capsule != res.path {
-			continue
-		}
-		if cached, ok := s.capsules.get(res.path); ok {
-			if cached.texture != nil {
-				item.pic.SetPaintable(cached.texture)
+		cached, hit := s.capsules.get(res.path)
+		if !hit {
+			if tex := buildMemoryTexture(res.img); tex != nil {
+				cached = cachedTexture{texture: tex}
 			} else {
-				item.pic.SetFilename(res.path)
+				cached = cachedTexture{}
 			}
+			s.capsules.put(res.path, cached)
+		}
+
+		rw := s.boundByAppID[res.appID]
+		if rw == nil || rw.pic == nil || rw.capsule != res.path {
 			continue
 		}
-		if tex := buildMemoryTexture(res.img); tex != nil {
-			s.capsules.put(res.path, cachedTexture{texture: tex})
-			item.pic.SetPaintable(tex)
+		if cached.texture != nil {
+			rw.pic.SetPaintable(cached.texture)
 		} else {
-			s.capsules.put(res.path, cachedTexture{})
-			item.pic.SetFilename(res.path)
+			rw.pic.SetFilename(res.path)
 		}
 	}
 }

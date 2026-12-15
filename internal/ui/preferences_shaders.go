@@ -42,11 +42,22 @@ type shaderRowAction struct {
 	pack   catalog.ShaderPack
 }
 
+type shaderRowWidget struct {
+	packID  string
+	row     *adw.ActionRow
+	stack   *gtk.Stack
+	btn     *gtk.Button
+	spinner *adw.Spinner
+}
+
 func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 	p.rowShadersLocation = getActionRow(builder, "row_shaders_location")
 	p.btnOpenShadersDir = getButton(builder, "btn_open_shaders_dir")
 	p.btnUpdateShaders = getButton(builder, "btn_update_shaders")
 	p.btnRefreshShaders = getButton(builder, "btn_refresh_shaders")
+	if obj := builder.GetObject("refresh_shaders_stack"); obj != nil {
+		p.refreshShadersStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
+	}
 	if obj := builder.GetObject("shaders_search"); obj != nil {
 		p.shadersSearch = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
 	}
@@ -59,10 +70,16 @@ func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 	if obj := builder.GetObject("shaders_empty"); obj != nil {
 		p.shadersEmpty = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
 	}
+	p.shaderProgress = newProgressView(builder, "shaders_progress_revealer", "shaders_progress_bar", "shaders_progress_label")
 
 	p.shaderRowActions = make(map[uintptr]shaderRowAction)
 	p.shaderRowButtons = make(map[string]*gtk.Button)
 	p.shaderOpSlot.init(p.handleShaderOpResult)
+	p.shaderProgressSlot.init(func(prog fetch.Progress) {
+		if p.shaderBusy && p.shaderProgress != nil {
+			p.shaderProgress.Show(prog)
+		}
+	})
 	p.cbRemoveRequiredResponse = func(_ adw.AlertDialog, response string) {
 		pack := p.pendingRemoveRequiredPack
 		p.removeRequiredDialog = nil
@@ -187,67 +204,112 @@ func (p *PreferencesDialog) rebuildShaderRows(focusPackID string) {
 	if p.shadersList == nil {
 		return
 	}
-	p.shadersList.RemoveAll()
-	clear(p.shaderRows)
 	if p.shaderRowActions == nil {
 		p.shaderRowActions = make(map[uintptr]shaderRowAction, len(p.shaderItems))
-	} else {
-		clear(p.shaderRowActions)
 	}
 	if p.shaderRowButtons == nil {
 		p.shaderRowButtons = make(map[string]*gtk.Button, len(p.shaderItems))
-	} else {
-		clear(p.shaderRowButtons)
 	}
-	p.shaderRows = make([]*adw.ActionRow, len(p.shaderItems))
 
-	for i, item := range p.shaderItems {
-		row := adw.NewActionRow()
-		row.SetUseMarkup(false)
-		row.SetSubtitleLines(2)
-
-		title := item.pack.Name
-		if item.pack.Required {
-			title += " (Required)"
+	if p.shaderRowOrderMatches() {
+		for i, item := range p.shaderItems {
+			p.updateShaderRow(&p.shaderRows[i], item)
 		}
-		row.SetTitle(title)
-		row.SetSubtitle(formatShaderPackSubtitle(item))
+	} else {
+		p.shadersList.RemoveAll()
+		clear(p.shaderRows)
+		clear(p.shaderRowActions)
+		clear(p.shaderRowButtons)
+		p.shaderRows = make([]shaderRowWidget, len(p.shaderItems))
 
-		isBusyThis := p.shaderBusy && (p.shaderBusyPackID == "" || strings.EqualFold(p.shaderBusyPackID, item.pack.ID))
-		if isBusyThis && (p.shaderBusyPackID != "" || item.installed != nil) {
-			spinner := adw.NewSpinner()
-			spinner.SetSizeRequest(18, 18)
-			spinner.SetValign(gtk.AlignCenterValue)
-			row.AddSuffix(&spinner.Widget)
-		} else if item.installed != nil {
-			btn := gtk.NewButtonWithLabel("Remove")
-			btn.SetValign(gtk.AlignCenterValue)
-			btn.SetSensitive(!p.shaderBusy && p.actions.RemoveShaderPack != nil)
-			btn.SetTooltipText("Remove installed files for " + item.pack.Name)
-			p.shaderRowActions[btn.GoPointer()] = shaderRowAction{remove: true, pack: item.pack}
-			p.shaderRowButtons[strings.ToLower(item.pack.ID)] = btn
-			btn.ConnectClicked(&p.cbShaderRowClicked)
-			row.AddSuffix(&btn.Widget)
-		} else {
-			btn := gtk.NewButtonWithLabel("Install")
-			btn.SetValign(gtk.AlignCenterValue)
-			btn.SetSensitive(!p.shaderBusy && p.actions.InstallShaderPack != nil && item.pack.DownloadURL != "")
-			btn.SetTooltipText("Download and install " + item.pack.Name)
-			p.shaderRowActions[btn.GoPointer()] = shaderRowAction{remove: false, pack: item.pack}
-			p.shaderRowButtons[strings.ToLower(item.pack.ID)] = btn
-			btn.ConnectClicked(&p.cbShaderRowClicked)
-			row.AddSuffix(&btn.Widget)
+		for i, item := range p.shaderItems {
+			rw := p.buildShaderRow(item)
+			p.shadersList.Append(&rw.row.Widget)
+			p.shaderRows[i] = rw
 		}
-
-		p.shadersList.Append(&row.Widget)
-		p.shaderRows[i] = row
 	}
 
 	if focusPackID != "" {
-		if btn := p.shaderRowButtons[strings.ToLower(focusPackID)]; btn != nil {
+		if btn := p.shaderRowButtons[strings.ToLower(focusPackID)]; btn != nil && btn.GetSensitive() {
 			btn.GrabFocus()
 		}
 	}
+}
+
+func (p *PreferencesDialog) shaderRowOrderMatches() bool {
+	if len(p.shaderRows) != len(p.shaderItems) {
+		return false
+	}
+	for i, item := range p.shaderItems {
+		if !strings.EqualFold(p.shaderRows[i].packID, item.pack.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *PreferencesDialog) buildShaderRow(item shaderDisplayItem) shaderRowWidget {
+	row := adw.NewActionRow()
+	row.SetUseMarkup(false)
+	row.SetSubtitleLines(2)
+
+	stack := gtk.NewStack()
+	stack.SetValign(gtk.AlignCenterValue)
+	stack.SetHhomogeneous(false)
+	stack.SetVhomogeneous(false)
+
+	btn := gtk.NewButton()
+	btn.SetValign(gtk.AlignCenterValue)
+	btn.ConnectClicked(&p.cbShaderRowClicked)
+	stack.AddNamed(&btn.Widget, "button")
+
+	spinner := adw.NewSpinner()
+	spinner.SetSizeRequest(18, 18)
+	spinner.SetValign(gtk.AlignCenterValue)
+	spinner.SetHalign(gtk.AlignCenterValue)
+	stack.AddNamed(&spinner.Widget, "spinner")
+
+	row.AddSuffix(&stack.Widget)
+
+	rw := shaderRowWidget{
+		packID:  item.pack.ID,
+		row:     row,
+		stack:   stack,
+		btn:     btn,
+		spinner: spinner,
+	}
+	p.updateShaderRow(&rw, item)
+	return rw
+}
+
+func (p *PreferencesDialog) updateShaderRow(rw *shaderRowWidget, item shaderDisplayItem) {
+	title := item.pack.Name
+	if item.pack.Required {
+		title += " (Required)"
+	}
+	rw.row.SetTitle(title)
+	rw.row.SetSubtitle(formatShaderPackSubtitle(item))
+
+	isBusyThis := p.shaderBusy && (p.shaderBusyPackID == "" || strings.EqualFold(p.shaderBusyPackID, item.pack.ID))
+	showSpinner := isBusyThis && (p.shaderBusyPackID != "" || item.installed != nil)
+	if showSpinner {
+		rw.stack.SetVisibleChildName("spinner")
+	} else {
+		rw.stack.SetVisibleChildName("button")
+	}
+
+	if item.installed != nil {
+		rw.btn.SetLabel("Remove")
+		rw.btn.SetSensitive(!p.shaderBusy && p.actions.RemoveShaderPack != nil)
+		rw.btn.SetTooltipText("Remove installed files for " + item.pack.Name)
+		p.shaderRowActions[rw.btn.GoPointer()] = shaderRowAction{remove: true, pack: item.pack}
+	} else {
+		rw.btn.SetLabel("Install")
+		rw.btn.SetSensitive(!p.shaderBusy && p.actions.InstallShaderPack != nil && item.pack.DownloadURL != "")
+		rw.btn.SetTooltipText("Download and install " + item.pack.Name)
+		p.shaderRowActions[rw.btn.GoPointer()] = shaderRowAction{remove: false, pack: item.pack}
+	}
+	p.shaderRowButtons[strings.ToLower(item.pack.ID)] = rw.btn
 }
 
 func (p *PreferencesDialog) applyShaderFilter() {
@@ -266,8 +328,8 @@ func (p *PreferencesDialog) applyShaderFilter() {
 	visible := 0
 	for i, item := range p.shaderItems {
 		matches := query == "" || strings.Contains(item.search, query)
-		if i < len(p.shaderRows) && p.shaderRows[i] != nil {
-			p.shaderRows[i].SetVisible(matches)
+		if i < len(p.shaderRows) && p.shaderRows[i].row != nil {
+			p.shaderRows[i].row.SetVisible(matches)
 		}
 		if matches {
 			visible++

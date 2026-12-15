@@ -153,7 +153,11 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 		return ShaderInstallResult{}, err
 	}
 
-	tmpZip, archiveSHA, err := s.downloadArchiveTemp(ctx, dlURL)
+	packName := strings.TrimSpace(pack.Name)
+	if packName == "" {
+		packName = packID
+	}
+	tmpZip, archiveSHA, err := s.downloadArchiveTemp(ctx, dlURL, "Downloading "+packName)
 	if err != nil {
 		return ShaderInstallResult{}, err
 	}
@@ -191,6 +195,10 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 		}, nil
 	}
 
+	ReportProgress(ctx, Progress{
+		Stage:         "Extracting " + packName,
+		Indeterminate: true,
+	})
 	extractedFiles, rollbackCommit, cleanupBackup, err := s.extractShaderZipAtomic(tmpZip, pack)
 	if err != nil {
 		return ShaderInstallResult{}, err
@@ -368,7 +376,8 @@ func (s *ShaderStore) UpdateAll(ctx context.Context, catalogPacks []catalog.Shad
 
 	var summary ShaderUpdateSummary
 	var errs []error
-	for _, inst := range installed {
+	total := len(installed)
+	for i, inst := range installed {
 		pack, ok := byID[strings.ToLower(inst.ID)]
 		if !ok {
 			pack = catalog.ShaderPack{
@@ -381,7 +390,8 @@ func (s *ShaderStore) UpdateAll(ctx context.Context, catalogPacks []catalog.Shad
 				DenyEffectFiles:    slices.Clone(inst.DenyEffectFiles),
 			}
 		}
-		res, err := s.Install(ctx, pack)
+		packCtx := WithProgressPrefix(ctx, fmt.Sprintf("Updating shaders (%d/%d)", i+1, total))
+		res, err := s.Install(packCtx, pack)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", inst.Name, err))
 			continue
@@ -427,13 +437,13 @@ func (s *ShaderStore) saveManifestLocked(m ShaderManifest) error {
 	return nil
 }
 
-func (s *ShaderStore) downloadArchiveTemp(ctx context.Context, rawURL string) (string, string, error) {
+func (s *ShaderStore) downloadArchiveTemp(ctx context.Context, rawURL, progressStage string) (string, string, error) {
 	limit := s.MaxBytes
 	if limit <= 0 {
 		limit = maxShaderArchiveBytes
 	}
 	slog.Info("downloading shader pack", "url", rawURL)
-	tmpName, sha, _, err := streamDownloadToTemp(ctx, s.HTTPClient, s.UserAgent, rawURL, s.Dir, ".solas-shader-*.zip", limit, "")
+	tmpName, sha, _, err := streamDownloadToTemp(ctx, s.HTTPClient, s.UserAgent, rawURL, s.Dir, ".solas-shader-*.zip", limit, "", progressStage)
 	if err != nil {
 		return "", "", fmt.Errorf("download shader pack: %w", err)
 	}

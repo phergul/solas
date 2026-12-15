@@ -18,13 +18,23 @@ func (p *PreferencesDialog) startShaderInstall(pack catalog.ShaderPack) {
 	p.shaderBusy = true
 	p.shaderBusyPackID = pack.ID
 	gen := p.shaderOpSlot.nextGen()
+	progGen := p.shaderProgressSlot.nextGen()
 	allPacks := slices.Clone(p.currentCatalog.ShaderPacks)
 	p.renderShaders()
+	if p.shaderProgress != nil {
+		p.shaderProgress.Show(fetch.Progress{
+			Stage:         "Installing " + pack.Name,
+			Indeterminate: true,
+		})
+	}
 
 	ctx := p.appCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = fetch.WithProgress(ctx, func(prog fetch.Progress) {
+		p.shaderProgressSlot.deliver(progGen, prog)
+	})
 
 	go func() {
 		installRes, err := p.actions.InstallShaderPack(ctx, pack, allPacks)
@@ -101,13 +111,23 @@ func (p *PreferencesDialog) startShaderUpdateAll() {
 	p.shaderBusy = true
 	p.shaderBusyPackID = ""
 	gen := p.shaderOpSlot.nextGen()
+	progGen := p.shaderProgressSlot.nextGen()
 	allPacks := slices.Clone(p.currentCatalog.ShaderPacks)
 	p.renderShaders()
+	if p.shaderProgress != nil {
+		p.shaderProgress.Show(fetch.Progress{
+			Stage:         "Updating installed shader packs",
+			Indeterminate: true,
+		})
+	}
 
 	ctx := p.appCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = fetch.WithProgress(ctx, func(prog fetch.Progress) {
+		p.shaderProgressSlot.deliver(progGen, prog)
+	})
 
 	go func() {
 		summary, err := p.actions.UpdateShaderPacks(ctx, allPacks)
@@ -134,9 +154,23 @@ func (p *PreferencesDialog) startShaderUpdateAll() {
 	}()
 }
 
+func (p *PreferencesDialog) cleanup() {
+	p.refreshSlot.invalidate()
+	p.cacheSlot.invalidate()
+	p.shaderOpSlot.invalidate()
+	p.shaderProgressSlot.invalidate()
+	if p.shaderProgress != nil {
+		p.shaderProgress.Hide()
+	}
+}
+
 func (p *PreferencesDialog) handleShaderOpResult(res shaderOpResult) {
 	p.shaderBusy = false
 	p.shaderBusyPackID = ""
+	p.shaderProgressSlot.invalidate()
+	if p.shaderProgress != nil {
+		p.shaderProgress.Hide()
+	}
 	if res.hasInstalled {
 		p.installedShaders = res.installed
 		if p.onShadersChanged != nil {

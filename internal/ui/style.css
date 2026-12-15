@@ -96,3 +96,17 @@ row.combo popover.menu,
 menubutton popover.menu {
   padding: 6px 0;
 }
+
+.picker-list {
+  background-color: transparent;
+}
+
+.picker-row {
+  padding: 8px 12px;
+}
+
+.progress-box {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background-color: var(--card-bg-color);
+}

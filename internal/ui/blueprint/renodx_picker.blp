@@ -41,19 +41,13 @@ Adw.Dialog renodx_picker_dialog {
           hscrollbar-policy: never;
           vexpand: true;
 
-          child: Adw.Clamp {
-            maximum-size: 600;
-            tightening-threshold: 400;
-
-            child: ListBox renodx_picker_list {
-              selection-mode: none;
-              valign: start;
-              margin-start: 12;
-              margin-end: 12;
-              margin-top: 0;
-              margin-bottom: 16;
-              styles ["boxed-list"]
-            };
+          child: ListView renodx_picker_list {
+            single-click-activate: true;
+            show-separators: true;
+            margin-start: 12;
+            margin-end: 12;
+            margin-bottom: 12;
+            styles ["picker-list"]
           };
         };
       }

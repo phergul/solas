@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
@@ -66,9 +67,10 @@ type scanResultMsg struct {
 	entries []GameEntry
 	catalog catalog.Index
 	err     error
+	manual  bool
 }
 
-func (a *App) startScan() {
+func (a *App) startScan(manual bool) {
 	if a.actions.Scan == nil {
 		if a.sidebar != nil {
 			a.sidebar.SetEntries(nil, nil)
@@ -115,11 +117,20 @@ func (a *App) startScan() {
 			entries: entries,
 			catalog: loadedCatalog,
 			err:     err,
+			manual:  manual,
 		})
 	}()
 }
 
 func (a *App) applyPendingScan(msg scanResultMsg) {
+	var prevIDs map[string]struct{}
+	if msg.manual && msg.err == nil && a.sidebar != nil {
+		prevIDs = make(map[string]struct{}, len(a.sidebar.allEntries))
+		for _, e := range a.sidebar.allEntries {
+			prevIDs[e.Game.AppID] = struct{}{}
+		}
+	}
+
 	if msg.catalog.HasRenoDXData() {
 		a.catalogIdx = msg.catalog
 		if a.detail != nil {
@@ -136,5 +147,40 @@ func (a *App) applyPendingScan(msg scanResultMsg) {
 		} else if len(msg.entries) == 0 {
 			a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
 		}
+	}
+
+	if msg.manual && msg.err == nil {
+		a.showToast(formatManualRescanToast(prevIDs, msg.entries))
+	}
+}
+
+func formatManualRescanToast(prevIDs map[string]struct{}, next []GameEntry) string {
+	nextIDs := make(map[string]struct{}, len(next))
+	added := 0
+	for _, e := range next {
+		nextIDs[e.Game.AppID] = struct{}{}
+		if _, existed := prevIDs[e.Game.AppID]; !existed {
+			added++
+		}
+	}
+	removed := 0
+	for id := range prevIDs {
+		if _, stillThere := nextIDs[id]; !stillThere {
+			removed++
+		}
+	}
+	if added == 0 && removed == 0 {
+		if len(next) == 1 {
+			return "Library up to date (1 game)"
+		}
+		return fmt.Sprintf("Library up to date (%d games)", len(next))
+	}
+	switch {
+	case added > 0 && removed > 0:
+		return fmt.Sprintf("Library updated: %d added, %d removed", added, removed)
+	case added > 0:
+		return fmt.Sprintf("Library updated: %d added (%d total)", added, len(next))
+	default:
+		return fmt.Sprintf("Library updated: %d removed (%d total)", removed, len(next))
 	}
 }

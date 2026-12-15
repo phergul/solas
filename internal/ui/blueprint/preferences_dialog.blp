@@ -25,10 +25,39 @@ Adw.PreferencesDialog preferences_dialog {
       title: "Mod Versions";
 
       header-suffix: Button btn_refresh_catalog {
-        label: "Check for _Updates";
-        use-underline: true;
         valign: center;
         tooltip-text: "Fetch available ReShade, OptiScaler, and RenoDX releases";
+
+        child: Stack refresh_catalog_stack {
+          hhomogeneous: false;
+          vhomogeneous: false;
+
+          StackPage {
+            name: "idle";
+            child: Label {
+              label: "Check for _Updates";
+              use-underline: true;
+            };
+          }
+
+          StackPage {
+            name: "busy";
+            child: Box {
+              orientation: horizontal;
+              spacing: 6;
+              valign: center;
+
+              Adw.Spinner {
+                width-request: 14;
+                height-request: 14;
+              }
+
+              Label {
+                label: "Checking…";
+              }
+            };
+          }
+        };
       };
 
       Adw.ComboRow row_preferences_reshade_version {
@@ -137,14 +166,32 @@ Adw.PreferencesDialog preferences_dialog {
       title: "Shader Packs";
 
       header-suffix: Button btn_refresh_shaders {
-        icon-name: "view-refresh-symbolic";
         valign: center;
         tooltip-text: "Refresh shader pack list from upstream";
-        styles ["flat"]
+        styles ["flat", "image-button"]
 
         accessibility {
           label: "Refresh shader pack list";
         }
+
+        child: Stack refresh_shaders_stack {
+          transition-type: crossfade;
+
+          StackPage {
+            name: "icon";
+            child: Image {
+              icon-name: "view-refresh-symbolic";
+            };
+          }
+
+          StackPage {
+            name: "spinner";
+            child: Adw.Spinner {
+              width-request: 16;
+              height-request: 16;
+            };
+          }
+        };
       };
 
       Box {
@@ -158,6 +205,28 @@ Adw.PreferencesDialog preferences_dialog {
           accessibility {
             label: "Filter shader packs";
           }
+        }
+
+        Revealer shaders_progress_revealer {
+          transition-type: slide_down;
+          reveal-child: false;
+
+          child: Box {
+            orientation: vertical;
+            spacing: 6;
+            styles ["progress-box"]
+
+            Label shaders_progress_label {
+              label: "";
+              xalign: 0;
+              ellipsize: end;
+              styles ["caption", "dimmed"]
+            }
+
+            ProgressBar shaders_progress_bar {
+              hexpand: true;
+            }
+          };
         }
 
         Stack shaders_stack {
