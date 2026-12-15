@@ -71,10 +71,10 @@ type PreferencesDialog struct {
 	optiValues       []string
 	cacheRows        []*adw.ActionRow
 
-	refreshing       bool
-	refreshSlot      asyncSlot[catalogRefreshResult]
-	cacheBusy        bool
-	cacheSlot        asyncSlot[cacheOpResult]
+	refreshing         bool
+	refreshSlot        asyncSlot[catalogRefreshResult]
+	cacheBusy          bool
+	cacheSlot          asyncSlot[cacheOpResult]
 	shaderBusy         bool
 	shaderBusyPackID   string
 	shaderOpSlot       asyncSlot[shaderOpResult]

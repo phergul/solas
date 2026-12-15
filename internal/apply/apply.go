@@ -306,7 +306,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 				continue
 			}
 			fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving " + pf.Provider, Indeterminate: true})
-		srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
+			srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
 			if resolveErr != nil {
 				// Optional bundled fakenvapi: skip cleanly when not provided by the resolver.
 				continue
