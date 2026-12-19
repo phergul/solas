@@ -116,8 +116,8 @@ func (s *Store) Delete(appID string) error {
 	return nil
 }
 
-// ConfiguredAppIDs returns the set of AppIDs with a saved non-default configuration.
-func (s *Store) ConfiguredAppIDs() (map[string]bool, error) {
+// LoadConfigured returns all saved non-default per-game configurations keyed by AppID.
+func (s *Store) LoadConfigured() (map[string]GameConfig, error) {
 	entries, err := os.ReadDir(s.GamesDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -125,7 +125,7 @@ func (s *Store) ConfiguredAppIDs() (map[string]bool, error) {
 		}
 		return nil, fmt.Errorf("read games config directory %s: %w", s.GamesDir(), err)
 	}
-	out := make(map[string]bool, len(entries))
+	out := make(map[string]GameConfig, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -138,7 +138,20 @@ func (s *Store) ConfiguredAppIDs() (map[string]bool, error) {
 		if loadErr != nil || !exists || cfg.IsDefault() {
 			continue
 		}
-		out[cfg.AppID] = true
+		out[cfg.AppID] = cfg
+	}
+	return out, nil
+}
+
+// ConfiguredAppIDs returns the set of AppIDs with a saved non-default configuration.
+func (s *Store) ConfiguredAppIDs() (map[string]bool, error) {
+	cfgs, err := s.LoadConfigured()
+	if err != nil || len(cfgs) == 0 {
+		return nil, err
+	}
+	out := make(map[string]bool, len(cfgs))
+	for id := range cfgs {
+		out[id] = true
 	}
 	return out, nil
 }

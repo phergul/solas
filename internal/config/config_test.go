@@ -492,3 +492,52 @@ func TestHookBackupsAndConfiguredAppIDs(t *testing.T) {
 		t.Fatalf("ConfiguredAppIDs = %v, want {1091500: true}", configured)
 	}
 }
+
+func TestTargetExeValidationAndPersistence(t *testing.T) {
+	store := NewStore(t.TempDir())
+
+	// Valid relative path persists and marks config non-default.
+	cfg := DefaultGameConfig("1086940")
+	cfg.TargetExe = "./bin/bg3_dx11.exe"
+	cfg.Normalize()
+	if cfg.TargetExe != "bin/bg3_dx11.exe" {
+		t.Fatalf("normalized TargetExe = %q, want bin/bg3_dx11.exe", cfg.TargetExe)
+	}
+	if cfg.IsDefault() {
+		t.Fatalf("IsDefault() = true with TargetExe set, want false")
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	loaded, exists, err := store.Load("1086940")
+	if err != nil || !exists {
+		t.Fatalf("Load = (%+v, %v, %v)", loaded, exists, err)
+	}
+	if loaded.TargetExe != "bin/bg3_dx11.exe" {
+		t.Errorf("loaded TargetExe = %q, want bin/bg3_dx11.exe", loaded.TargetExe)
+	}
+
+	cfgs, err := store.LoadConfigured()
+	if err != nil {
+		t.Fatalf("LoadConfigured failed: %v", err)
+	}
+	if cfgs["1086940"].TargetExe != "bin/bg3_dx11.exe" {
+		t.Errorf("LoadConfigured[1086940].TargetExe = %q", cfgs["1086940"].TargetExe)
+	}
+
+	// Unsafe or malformed paths are cleared during Normalize.
+	for _, bad := range []string{
+		"/usr/bin/game",
+		"../escape.exe",
+		"bin/../../escape.exe",
+		`bin\bg3.exe`,
+		".",
+		"..",
+		"bin/bad\x00.exe",
+	} {
+		if got := NormalizeRelPath(bad); got != "" {
+			t.Errorf("NormalizeRelPath(%q) = %q, want empty", bad, got)
+		}
+	}
+}

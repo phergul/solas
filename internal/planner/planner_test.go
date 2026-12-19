@@ -697,3 +697,70 @@ func TestBuildWithRegistryEnvMergeCommaAndSemi(t *testing.T) {
 		t.Errorf("CUSTOM_SEMI = %q, want one;two", plan.Env["CUSTOM_SEMI"])
 	}
 }
+
+func TestBuildTargetExeOverrideAndFallbackWarning(t *testing.T) {
+	analysis := inspect.Analysis{
+		InstallDir:    "/games/Collection",
+		PrimaryExe:    "/games/Collection/bin/game_dx12.exe",
+		PrimaryRelExe: "bin/game_dx12.exe",
+		TargetDir:     "/games/Collection/bin",
+		Arch:          inspect.ArchX64,
+		GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX12},
+		Candidates: []inspect.ExecutableCandidate{
+			{
+				Path:         "/games/Collection/bin/game_dx12.exe",
+				RelPath:      "bin/game_dx12.exe",
+				TargetDir:    "/games/Collection/bin",
+				Arch:         inspect.ArchX64,
+				GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+			},
+			{
+				Path:         "/games/Collection/legacy/game_dx9.exe",
+				RelPath:      "legacy/game_dx9.exe",
+				TargetDir:    "/games/Collection/legacy",
+				Arch:         inspect.ArchX86,
+				GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX9},
+			},
+		},
+	}
+
+	// Override to x86 DX9 candidate switches proxy to d3d9.dll, ReShade32.dll, and emits x86 OptiScaler warning.
+	cfg := config.GameConfig{
+		AppID:     "555",
+		TargetExe: "legacy/game_dx9.exe",
+		Mods: config.ModsConfig{
+			OptiScaler: true,
+			ReShade:    config.ReShadeStandard,
+		},
+	}
+	plan := Build(cfg, analysis)
+	if plan.Arch != inspect.ArchX86 {
+		t.Errorf("Plan.Arch = %q, want x86", plan.Arch)
+	}
+	if plan.PrimaryProxy.Filename != "d3d9.dll" {
+		t.Errorf("PrimaryProxy = %q, want d3d9.dll", plan.PrimaryProxy.Filename)
+	}
+	if len(plan.ChainedFiles) == 0 || plan.ChainedFiles[0].Filename != "ReShade32.dll" {
+		t.Errorf("ChainedFiles = %+v, want ReShade32.dll first", plan.ChainedFiles)
+	}
+	if !plan.HasWarningCode(WarnOptiScalerX86) {
+		t.Errorf("expected %s warning for x86 target exe", WarnOptiScalerX86)
+	}
+	if plan.HasWarningCode(WarnTargetExeNotFound) {
+		t.Errorf("unexpected %s warning for matched candidate", WarnTargetExeNotFound)
+	}
+
+	// Missing override emits WarnTargetExeNotFound and falls back to Candidates[0].
+	missingCfg := config.GameConfig{
+		AppID:     "555",
+		TargetExe: "bin/nonexistent.exe",
+		Mods:      config.ModsConfig{ReShade: config.ReShadeStandard},
+	}
+	missingPlan := Build(missingCfg, analysis)
+	if !missingPlan.HasWarningCode(WarnTargetExeNotFound) {
+		t.Errorf("expected %s warning, got %+v", WarnTargetExeNotFound, missingPlan.Warnings)
+	}
+	if missingPlan.Arch != inspect.ArchX64 || missingPlan.PrimaryProxy.Filename != "dxgi.dll" {
+		t.Errorf("fallback plan = (arch=%q, proxy=%q), want (x64, dxgi.dll)", missingPlan.Arch, missingPlan.PrimaryProxy.Filename)
+	}
+}

@@ -72,10 +72,10 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 		slog.Warn("failed to open backup manager during scan", "err", mgrErr)
 	}
 
-	var configuredIDs map[string]bool
+	var configuredCfgs map[string]config.GameConfig
 	if store, storeErr := config.DefaultStore(); storeErr == nil {
-		if ids, cfgErr := store.ConfiguredAppIDs(); cfgErr == nil {
-			configuredIDs = ids
+		if cfgs, cfgErr := store.LoadConfigured(); cfgErr == nil {
+			configuredCfgs = cfgs
 		} else {
 			slog.Warn("failed to scan configured games", "err", cfgErr)
 		}
@@ -84,11 +84,16 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 	entries := make([]ScannedGame, len(games))
 	for i := range games {
 		g := games[i]
+		analysis := analyses[i]
+		cfg, configured := configuredCfgs[g.AppID]
+		if configured && cfg.TargetExe != "" {
+			analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+		}
 		entry := ScannedGame{
 			Game:       g,
-			Analysis:   analyses[i],
-			RenoDX:     matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analyses[i]),
-			Configured: configuredIDs[g.AppID],
+			Analysis:   analysis,
+			RenoDX:     matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analysis),
+			Configured: configured,
 		}
 		if i < len(modStates) && modStates[i].Applied {
 			entry.Applied = true
@@ -145,6 +150,9 @@ func PrepareGamePlan(
 	existingMatch *catalog.RenoDXMatch,
 	alwaysMatchRenoDX bool,
 ) (config.GameConfig, planner.Plan, *catalog.RenoDXMatch) {
+	if cfg.TargetExe != "" {
+		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+	}
 	renodxMatch := existingMatch
 	if renodxMatch == nil && (cfg.Mods.RenoDX || alwaysMatchRenoDX) {
 		catIdx := LoadRenoDXCatalog(ctx)

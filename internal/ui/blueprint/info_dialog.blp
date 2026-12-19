@@ -19,6 +19,14 @@ Adw.PreferencesDialog info_dialog {
         styles ["property"]
       }
 
+      Adw.ExpanderRow row_executables {
+        title: "Executables";
+        subtitle: "-";
+        visible: false;
+        expanded: false;
+        use-markup: false;
+      }
+
       Adw.ActionRow row_target_dir {
         title: "Target Directory";
         subtitle: "-";

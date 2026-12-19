@@ -51,7 +51,21 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 		c.rowModOptiScalerNVAPI.SetActive(cfg.Mods.DLSSSpoofing && c.hostInfo.GPUVendor != host.GPUNVIDIA)
 	}
 
+	c.populateTargetExe(cfg.TargetExe, analysis, false)
 	c.updateRenoDX(cfg.Mods.RenoDX, cfg.Mods.RenoDXAddon, renodx)
+	c.syncDependentSensitivity()
+}
+
+func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe string, renodx *catalog.RenoDXMatch, renoDXEnabled bool) {
+	prevPop := c.populating
+	c.populating = true
+	defer func() { c.populating = prevPop }()
+
+	c.currentAnalysis = analysis
+	c.currentArch = analysis.Arch
+	c.currentDLSSOnly = analysis.IsDLSSOnly()
+	c.syncTargetExeSubtitle(targetExe)
+	c.updateRenoDX(renoDXEnabled, c.userRenoDXOverride, renodx)
 	c.syncDependentSensitivity()
 }
 
@@ -68,6 +82,7 @@ func (c *detailControls) syncDependentSensitivity() {
 
 func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) config.GameConfig {
 	cfg := config.DefaultGameConfig(appID)
+	cfg.TargetExe = c.selectedTargetExe()
 	if c.tweaks != nil {
 		cfg.Tweaks = c.tweaks.readConfig()
 	}

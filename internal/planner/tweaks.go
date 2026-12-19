@@ -170,6 +170,10 @@ func BuildWithRegistry(reg *tweaks.Registry, cfg config.GameConfig, analysis ins
 	}
 	cfg.Normalize()
 
+	if cfg.TargetExe != "" {
+		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+	}
+
 	plan := Plan{
 		AppID: cfg.AppID,
 		Arch:  analysis.Arch,

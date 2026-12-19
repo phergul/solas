@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -28,6 +29,8 @@ type detailPreview struct {
 	rowPreviewCommand   *adw.ActionRow
 
 	rowExecutable   *adw.ActionRow
+	rowExecutables  *adw.ExpanderRow
+	exeDetailRows   []*adw.ActionRow
 	rowTargetDir    *adw.ActionRow
 	rowAPIs         *adw.ActionRow
 	rowEngine       *adw.ActionRow
@@ -90,6 +93,7 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error, notifyT
 	p.rowPreviewCommand = getActionRow(builder, "row_preview_command")
 
 	p.rowExecutable = getActionRow(builder, "row_executable")
+	p.rowExecutables = getExpanderRow(builder, "row_executables")
 	p.rowTargetDir = getActionRow(builder, "row_target_dir")
 	p.rowAPIs = getActionRow(builder, "row_apis")
 	p.rowEngine = getActionRow(builder, "row_engine")
@@ -266,23 +270,34 @@ func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
 	p.warningsBox.SetVisible(true)
 }
 
-func (p *detailPreview) renderInspection(entry GameEntry) {
+func (p *detailPreview) renderInspection(entry GameEntry, targetExeOverride string) {
 	game := entry.Game
 	analysis := entry.Analysis
 
 	exeText := "Not detected"
+	overrideMatched := false
 	if analysis.PrimaryRelExe != "" {
-		archLabel := string(analysis.Arch)
+		var meta []string
 		if analysis.IsNativeLinux {
-			archLabel = "Native Linux"
+			meta = append(meta, "Native Linux")
+		} else if analysis.Arch != "" && analysis.Arch != inspect.ArchUnknown {
+			meta = append(meta, string(analysis.Arch))
 		}
-		if archLabel != "" && archLabel != string(inspect.ArchUnknown) {
-			exeText = fmt.Sprintf("%s (%s)", analysis.PrimaryRelExe, archLabel)
+		if strings.TrimSpace(targetExeOverride) != "" {
+			if _, ok := analysis.ResolveTarget(targetExeOverride); ok {
+				overrideMatched = true
+				meta = append(meta, "Manual override")
+			} else {
+				meta = append(meta, "Fallback")
+			}
+		}
+		if len(meta) > 0 {
+			exeText = fmt.Sprintf("%s (%s)", analysis.PrimaryRelExe, strings.Join(meta, ", "))
 		} else {
 			exeText = analysis.PrimaryRelExe
 		}
 	}
-	setRowSubtitle(p.rowExecutable, exeText)
+	p.renderExecutablesInspection(analysis, exeText, overrideMatched)
 	setRowSubtitle(p.rowTargetDir, fallbackDash(analysis.TargetDir))
 	setRowSubtitle(p.rowAPIs, joinStringTypes(analysis.GraphicsAPIs, "Unknown"))
 	setRowSubtitle(p.rowEngine, fallbackUnknown(string(analysis.Engine)))
@@ -351,6 +366,57 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 	}
 	if p.btnOpenPrefix != nil {
 		p.btnOpenPrefix.SetSensitive(p.openPath != nil && p.prefixPath != "")
+	}
+}
+
+func (p *detailPreview) renderExecutablesInspection(analysis inspect.Analysis, exeText string, overrideMatched bool) {
+	if p.rowExecutables != nil {
+		for _, row := range p.exeDetailRows {
+			p.rowExecutables.Remove(&row.Widget)
+		}
+		p.exeDetailRows = nil
+	}
+
+	if p.rowExecutables != nil && len(analysis.Candidates) > 1 {
+		if p.rowExecutable != nil {
+			p.rowExecutable.SetVisible(false)
+		}
+		p.rowExecutables.SetTitle("Executables")
+		p.rowExecutables.SetSubtitle(exeText)
+		p.rowExecutables.SetExpanded(false)
+		p.rowExecutables.SetVisible(true)
+
+		for _, cand := range analysis.Candidates {
+			row := adw.NewActionRow()
+			row.SetUseMarkup(false)
+			row.SetTitle(path.Base(cand.RelPath))
+			row.SetSubtitle(formatCandidateDirAndMeta(cand, true))
+			row.SetSubtitleSelectable(true)
+
+			if cand.RelPath == analysis.PrimaryRelExe {
+				badgeText := "Primary"
+				if overrideMatched {
+					badgeText = "Active"
+				}
+				badge := gtk.NewLabel(badgeText)
+				badge.SetValign(gtk.AlignCenterValue)
+				badge.AddCssClass("caption")
+				badge.AddCssClass("status-pill")
+				row.AddSuffix(&badge.Widget)
+			}
+
+			p.rowExecutables.AddRow(&row.Widget)
+			p.exeDetailRows = append(p.exeDetailRows, row)
+		}
+		return
+	}
+
+	if p.rowExecutables != nil {
+		p.rowExecutables.SetVisible(false)
+	}
+	if p.rowExecutable != nil {
+		p.rowExecutable.SetVisible(true)
+		p.rowExecutable.SetSubtitle(exeText)
 	}
 }
 

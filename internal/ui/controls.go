@@ -56,16 +56,23 @@ type detailControls struct {
 	rowModOptiScaler      *adw.ExpanderRow
 	rowModAltProxy        *adw.SwitchRow
 	rowModOptiScalerNVAPI *adw.SwitchRow
+	rowModTargetExe       *adw.ExpanderRow
+	btnTargetExeReset     *gtk.Button
+	userTargetExeOverride string
+	targetExeChildRows    []*adw.ActionRow
+	targetExeRadios       []*gtk.CheckButton
 
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
 	notifyCallbacks     []*func(gobject.Object, uintptr)
 	entryCallbacks      []*func(adw.EntryRow)
 	focusControllers    []*gtk.EventControllerFocus
 	focusLeaveCallbacks []*func(gtk.EventControllerFocus)
+	targetExeToggleCbs  []*func(gtk.CheckButton)
 	cbOpenShaders       func(adw.ActionRow)
 	cbRenoDXPick        func(adw.ActionRow)
 	cbRenoDXBrowse      func(gtk.Button)
 	cbRenoDXResetPick   func(gtk.Button)
+	cbTargetExeReset    func(gtk.Button)
 }
 
 func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow, hostInfo host.Info, onChanged func(), onOpenShaders func()) *detailControls {
@@ -90,6 +97,8 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 	c.rowModOptiScaler = getExpanderRow(builder, "row_mod_optiscaler")
 	c.rowModAltProxy = getSwitchRow(builder, "row_mod_alt_proxy")
 	c.rowModOptiScalerNVAPI = getSwitchRow(builder, "row_mod_optiscaler_nvapi")
+	c.rowModTargetExe = getExpanderRow(builder, "row_mod_target_exe")
+	c.btnTargetExeReset = getButton(builder, "btn_target_exe_reset")
 
 	c.wireSignals()
 	c.syncDependentSensitivity()
@@ -134,6 +143,21 @@ func (c *detailControls) wireSignals() {
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
+	}
+
+	if c.btnTargetExeReset != nil {
+		c.cbTargetExeReset = func(_ gtk.Button) {
+			if len(c.targetExeRadios) > 0 {
+				c.targetExeRadios[0].SetActive(true)
+				return
+			}
+			if c.userTargetExeOverride != "" {
+				c.userTargetExeOverride = ""
+				c.syncTargetExeSubtitle("")
+				c.emitChanged()
+			}
+		}
+		c.btnTargetExeReset.ConnectClicked(&c.cbTargetExeReset)
 	}
 
 	if c.rowModRenoDX != nil {

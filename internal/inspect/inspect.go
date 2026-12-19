@@ -72,6 +72,18 @@ const (
 	AntiCheatBattlEye AntiCheat = "BattlEye"
 )
 
+// ExecutableCandidate describes a discovered executable binary inside a game directory.
+type ExecutableCandidate struct {
+	Path             string
+	RelPath          string
+	TargetDir        string
+	Arch             Arch
+	IsNativeLinux    bool
+	GraphicsAPIs     []GraphicsAPI
+	ExistingModFiles []string
+	Score            int
+}
+
 // Analysis holds read-only binary, engine, upscaler, and anti-cheat inspection results.
 type Analysis struct {
 	InstallDir       string
@@ -86,6 +98,53 @@ type Analysis struct {
 	HasStreamline    bool
 	AntiCheat        []AntiCheat
 	ExistingModFiles []string
+	Candidates       []ExecutableCandidate
+}
+
+// ResolveTarget returns a copy of a with its active executable fields updated to match
+// targetRelExe from a.Candidates. When targetRelExe is empty, it selects the automatic
+// primary candidate (Candidates[0]). The returned bool is true when targetRelExe is empty
+// or matched a candidate, and false when a non-empty targetRelExe was not found (falling
+// back to Candidates[0]).
+func (a Analysis) ResolveTarget(targetRelExe string) (Analysis, bool) {
+	want := normalizeCandidateRelPath(targetRelExe)
+	if len(a.Candidates) == 0 {
+		return a, want == ""
+	}
+	if want == "" {
+		return a.withCandidate(a.Candidates[0]), true
+	}
+	for _, c := range a.Candidates {
+		if c.RelPath == want {
+			return a.withCandidate(c), true
+		}
+	}
+	for _, c := range a.Candidates {
+		if strings.EqualFold(c.RelPath, want) {
+			return a.withCandidate(c), true
+		}
+	}
+	return a.withCandidate(a.Candidates[0]), false
+}
+
+func (a Analysis) withCandidate(c ExecutableCandidate) Analysis {
+	out := a
+	out.PrimaryExe = c.Path
+	out.PrimaryRelExe = c.RelPath
+	out.TargetDir = c.TargetDir
+	out.Arch = c.Arch
+	out.IsNativeLinux = c.IsNativeLinux
+	out.GraphicsAPIs = slices.Clone(c.GraphicsAPIs)
+	out.ExistingModFiles = slices.Clone(c.ExistingModFiles)
+	return out
+}
+
+func normalizeCandidateRelPath(rel string) string {
+	s := strings.TrimSpace(filepath.ToSlash(rel))
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	return s
 }
 
 // HasAntiCheat reports whether any anti-cheat middleware was detected.
@@ -107,7 +166,10 @@ func (a Analysis) IsDLSSOnly() bool {
 	return true
 }
 
-const maxWalkDepth = 6
+const (
+	maxWalkDepth            = 6
+	maxExecutableCandidates = 16
+)
 
 var (
 	skippedDirs = map[string]bool{
@@ -295,6 +357,73 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 		AntiCheat:     orderedAntiCheat(signals.antiCheat),
 	}
 
+	for dir, files := range modFilesByDir {
+		slices.Sort(files)
+		modFilesByDir[dir] = files
+	}
+
+	unityAPICache := make(map[string][]GraphicsAPI)
+	resolveUnityAPIs := func(unityPath string) []GraphicsAPI {
+		if unityPath == "" {
+			return nil
+		}
+		if cached, ok := unityAPICache[unityPath]; ok {
+			return cached
+		}
+		var apis []GraphicsAPI
+		if upInfo, err := InspectPE(unityPath); err == nil {
+			apis = DetectAPIsFromImports(upInfo.ImportedDLLs)
+		}
+		unityAPICache[unityPath] = apis
+		return apis
+	}
+
+	buildPECandidate := func(c exeCandidate) ExecutableCandidate {
+		targetDir := filepath.Dir(c.path)
+		apis := make(map[GraphicsAPI]bool, len(signals.apiHints))
+		for api := range signals.apiHints {
+			apis[api] = true
+		}
+		if peInfo, peErr := InspectPE(c.path); peErr == nil {
+			for _, api := range DetectAPIsFromImports(peInfo.ImportedDLLs) {
+				apis[api] = true
+			}
+		}
+
+		// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.
+		// Prefer UnityPlayer.dll located directly inside targetDir.
+		unityPath := unityPlayerPaths[targetDir]
+		if unityPath == "" {
+			unityPath = signals.unityPlayerPath
+		}
+		for _, api := range resolveUnityAPIs(unityPath) {
+			apis[api] = true
+		}
+
+		return ExecutableCandidate{
+			Path:             c.path,
+			RelPath:          c.relPath,
+			TargetDir:        targetDir,
+			Arch:             c.arch,
+			GraphicsAPIs:     orderedAPIs(apis),
+			ExistingModFiles: slices.Clone(modFilesByDir[targetDir]),
+			Score:            c.score,
+		}
+	}
+
+	buildELFCandidate := func() ExecutableCandidate {
+		targetDir := filepath.Dir(signals.elfCandidate)
+		return ExecutableCandidate{
+			Path:             signals.elfCandidate,
+			RelPath:          signals.elfRelPath,
+			TargetDir:        targetDir,
+			Arch:             ArchUnknown,
+			IsNativeLinux:    true,
+			GraphicsAPIs:     orderedAPIs(signals.apiHints),
+			ExistingModFiles: slices.Clone(modFilesByDir[targetDir]),
+		}
+	}
+
 	if len(candidates) > 0 {
 		for i := range candidates {
 			_, hasUnitySibling := unityPlayerPaths[filepath.Dir(candidates[i].path)]
@@ -326,55 +455,32 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			}
 		}
 
-		if useELF {
-			result.PrimaryExe = signals.elfCandidate
-			result.PrimaryRelExe = signals.elfRelPath
-			result.TargetDir = filepath.Dir(signals.elfCandidate)
-			result.IsNativeLinux = true
-			result.GraphicsAPIs = orderedAPIs(signals.apiHints)
-		} else {
-			result.PrimaryExe = best.path
-			result.PrimaryRelExe = best.relPath
-			result.TargetDir = filepath.Dir(best.path)
-			result.Arch = best.arch
-
-			apis := make(map[GraphicsAPI]bool, len(signals.apiHints))
-			for api := range signals.apiHints {
-				apis[api] = true
-			}
-			if peInfo, peErr := InspectPE(best.path); peErr == nil {
-				for _, api := range DetectAPIsFromImports(peInfo.ImportedDLLs) {
-					apis[api] = true
-				}
-			}
-
-			// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.
-			// Prefer UnityPlayer.dll located directly inside TargetDir.
-			unityPath := unityPlayerPaths[result.TargetDir]
-			if unityPath == "" {
-				unityPath = signals.unityPlayerPath
-			}
-			if unityPath != "" {
-				if upInfo, err := InspectPE(unityPath); err == nil {
-					for _, api := range DetectAPIsFromImports(upInfo.ImportedDLLs) {
-						apis[api] = true
-					}
-				}
-			}
-
-			result.GraphicsAPIs = orderedAPIs(apis)
+		peLimit := maxExecutableCandidates
+		if signals.elfCandidate != "" {
+			peLimit = maxExecutableCandidates - 1
 		}
-	} else if signals.elfCandidate != "" {
-		result.PrimaryExe = signals.elfCandidate
-		result.PrimaryRelExe = signals.elfRelPath
-		result.TargetDir = filepath.Dir(signals.elfCandidate)
-		result.IsNativeLinux = true
-		result.GraphicsAPIs = orderedAPIs(signals.apiHints)
-	}
+		if len(candidates) > peLimit {
+			candidates = candidates[:peLimit]
+		}
 
-	if found := modFilesByDir[result.TargetDir]; len(found) > 0 {
-		slices.Sort(found)
-		result.ExistingModFiles = found
+		resolved := make([]ExecutableCandidate, 0, len(candidates)+1)
+		if useELF {
+			resolved = append(resolved, buildELFCandidate())
+		}
+		for _, c := range candidates {
+			resolved = append(resolved, buildPECandidate(c))
+		}
+		if !useELF && signals.elfCandidate != "" {
+			resolved = append(resolved, buildELFCandidate())
+		}
+		result.Candidates = resolved
+		result = result.withCandidate(resolved[0])
+	} else if signals.elfCandidate != "" {
+		elfCand := buildELFCandidate()
+		result.Candidates = []ExecutableCandidate{elfCand}
+		result = result.withCandidate(elfCand)
+	} else if found := modFilesByDir[result.TargetDir]; len(found) > 0 {
+		result.ExistingModFiles = slices.Clone(found)
 	}
 
 	return result, nil

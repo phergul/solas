@@ -79,6 +79,10 @@ func Build(cfg config.GameConfig, analysis inspect.Analysis) Plan {
 // Defaults to dxgi.dll when unknown. Overrides that collide with chained/dependency DLLs
 // are ignored in favor of the detected API proxy.
 func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) string {
+	if cfg.TargetExe != "" {
+		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+	}
+
 	// If ProxyDLL was auto-persisted from an earlier scan and we have live API analysis now,
 	// re-detect from analysis so game API updates aren't permanently stuck on an old proxy.
 	if !(cfg.Mods.ProxyDLLAuto && len(analysis.GraphicsAPIs) > 0) {

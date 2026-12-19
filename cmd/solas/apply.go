@@ -60,6 +60,9 @@ func runApply(args []string) int {
 		fmt.Fprintf(os.Stderr, "solas apply: %v\n", err)
 		return 1
 	}
+	if cfg.TargetExe != "" {
+		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+	}
 
 	ctx, stop := cliContext()
 	defer stop()

@@ -348,6 +348,18 @@ func (d *Detail) performReset() {
 		}
 	}
 	d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
+	resolved, _ := d.current.Analysis.ResolveTarget("")
+	if resolved.PrimaryRelExe != d.current.Analysis.PrimaryRelExe || resolved.Arch != d.current.Analysis.Arch {
+		d.current.Analysis = resolved
+		if d.catalogIdx.HasRenoDXData() {
+			g := d.current.Game
+			d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
+		}
+		if d.onAnalysisUpdated != nil {
+			d.onAnalysisUpdated(d.current.Game.AppID, resolved)
+		}
+		d.populateHeroBadges(d.current)
+	}
 	if d.current.Configured {
 		d.current.Configured = false
 		if d.onConfiguredUpdated != nil {
@@ -355,6 +367,7 @@ func (d *Detail) performReset() {
 		}
 	}
 	d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+	d.preview.renderInspection(d.current, d.currentCfg.TargetExe)
 	d.refreshPreview()
 	d.toast("Reset preferences for " + d.current.Game.Name)
 }

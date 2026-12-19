@@ -18,10 +18,6 @@ Choose the Proton version per game from the UI, and download and manage communit
 
 Record what `solas run` executed on the last launch (resolved env, wrappers, argv) for troubleshooting, and offer per-game toggles for `PROTON_LOG` and the DXVK HUD.
 
-## Multi-Executable Target Selector
-
-Surface top-scored executables from `inspect.Analyze` (`internal/inspect/inspect.go`) instead of discarding all but `candidates[0]` so users can pick target executables for multi-API or collection titles (e.g., BG3 DX11 vs Vulkan, Halo MCC).
-
 ## CLI Config Subcommand
 
 Add a `solas config` CLI subcommand to inspect and toggle per-game tweaks, mods, extra env vars, and extra args headlessly without editing `~/.config/solas/games/<appid>.json` by hand.

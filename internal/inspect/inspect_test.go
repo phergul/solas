@@ -442,3 +442,79 @@ func buildMinimalPE(is64 bool, imports []string) []byte {
 
 	return buf
 }
+
+func TestAnalyzeMultiExecutableCandidatesAndResolveTarget(t *testing.T) {
+	root := t.TempDir()
+
+	// Multi-API game layout (e.g. Vulkan vs DX11 in bin/, plus an x86 DX9 binary in legacy/).
+	vkExe := filepath.Join(root, "bin", "bg3.exe")
+	dx11Exe := filepath.Join(root, "bin", "bg3_dx11.exe")
+	legacyExe := filepath.Join(root, "legacy", "classic_dx9.exe")
+
+	writePEFile(t, vkExe, true, []string{"vulkan-1.dll"}, 12*1024*1024)
+	writePEFile(t, dx11Exe, true, []string{"d3d11.dll", "dxgi.dll"}, 8*1024*1024)
+	writePEFile(t, legacyExe, false, []string{"d3d9.dll"}, 2*1024*1024)
+
+	// Distinct existing mod files in different directories.
+	writeFile(t, filepath.Join(root, "bin", "dxgi.dll"), []byte("proxy"))
+	writeFile(t, filepath.Join(root, "legacy", "d3d9.dll"), []byte("dx9-proxy"))
+
+	got, err := Analyze(root)
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+	if len(got.Candidates) != 3 {
+		t.Fatalf("len(Candidates) = %d, want 3: %+v", len(got.Candidates), got.Candidates)
+	}
+	if got.PrimaryRelExe != "bin/bg3.exe" {
+		t.Fatalf("default PrimaryRelExe = %q, want bin/bg3.exe", got.PrimaryRelExe)
+	}
+	if !slices.Equal(got.GraphicsAPIs, []GraphicsAPI{APIVulkan}) {
+		t.Errorf("default GraphicsAPIs = %v, want [Vulkan]", got.GraphicsAPIs)
+	}
+
+	// Override to DX11 candidate (exact match).
+	dx11, ok := got.ResolveTarget("bin/bg3_dx11.exe")
+	if !ok {
+		t.Fatalf("ResolveTarget(bin/bg3_dx11.exe) returned ok=false")
+	}
+	if dx11.PrimaryExe != dx11Exe || dx11.PrimaryRelExe != "bin/bg3_dx11.exe" {
+		t.Errorf("dx11 Primary = (%q, %q)", dx11.PrimaryExe, dx11.PrimaryRelExe)
+	}
+	if !slices.Equal(dx11.GraphicsAPIs, []GraphicsAPI{APIDX11}) {
+		t.Errorf("dx11 GraphicsAPIs = %v, want [DX11]", dx11.GraphicsAPIs)
+	}
+	if !slices.Equal(dx11.ExistingModFiles, []string{"dxgi.dll"}) {
+		t.Errorf("dx11 ExistingModFiles = %v, want [dxgi.dll]", dx11.ExistingModFiles)
+	}
+
+	// Override to legacy x86 candidate in a different TargetDir (case-insensitive match).
+	legacy, ok := dx11.ResolveTarget("LEGACY/Classic_DX9.exe")
+	if !ok {
+		t.Fatalf("ResolveTarget(LEGACY/Classic_DX9.exe) returned ok=false")
+	}
+	if legacy.Arch != ArchX86 || legacy.TargetDir != filepath.Join(root, "legacy") {
+		t.Errorf("legacy = (arch=%q, target=%q)", legacy.Arch, legacy.TargetDir)
+	}
+	if !slices.Equal(legacy.GraphicsAPIs, []GraphicsAPI{APIDX9}) {
+		t.Errorf("legacy GraphicsAPIs = %v, want [DX9]", legacy.GraphicsAPIs)
+	}
+	if !slices.Equal(legacy.ExistingModFiles, []string{"d3d9.dll"}) {
+		t.Errorf("legacy ExistingModFiles = %v, want [d3d9.dll]", legacy.ExistingModFiles)
+	}
+
+	// Empty target restores automatic primary candidate (Candidates[0]).
+	auto, ok := legacy.ResolveTarget("")
+	if !ok || auto.PrimaryRelExe != "bin/bg3.exe" || auto.Arch != ArchX64 {
+		t.Errorf("ResolveTarget('') = (%q, %q, ok=%v), want bin/bg3.exe x64", auto.PrimaryRelExe, auto.Arch, ok)
+	}
+
+	// Missing target falls back to Candidates[0] and reports ok=false.
+	missing, ok := legacy.ResolveTarget("bin/removed.exe")
+	if ok {
+		t.Errorf("ResolveTarget(missing) returned ok=true, want false")
+	}
+	if missing.PrimaryRelExe != "bin/bg3.exe" {
+		t.Errorf("ResolveTarget(missing) fallback = %q, want bin/bg3.exe", missing.PrimaryRelExe)
+	}
+}

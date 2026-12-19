@@ -688,6 +688,27 @@ Adw.ApplicationWindow main_window {
                                     use-markup: false;
                                   }
                                 }
+
+                                Adw.ExpanderRow row_mod_target_exe {
+                                  title: "Target Executable";
+                                  subtitle: "Automatic";
+                                  visible: false;
+                                  expanded: false;
+                                  use-markup: false;
+
+                                  [suffix]
+                                  Button btn_target_exe_reset {
+                                    icon-name: "edit-undo-symbolic";
+                                    tooltip-text: "Use automatic executable detection";
+                                    valign: center;
+                                    visible: false;
+                                    styles ["flat"]
+
+                                    accessibility {
+                                      label: "Reset target executable to automatic";
+                                    }
+                                  }
+                                }
                               }
                             }
                           }

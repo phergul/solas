@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -48,6 +49,7 @@ type detailModOps struct {
 	busyGameName  string
 	busyLabel     string
 	lastPlan      planner.Plan
+	targetDir     string
 	currentAppID  string
 	currentStatus ModStatus
 
@@ -225,8 +227,23 @@ func (m *detailModOps) popdownDrift() {
 	}
 }
 
+func (m *detailModOps) targetDirMoved() bool {
+	if !m.currentStatus.Applied || m.lastPlan.PrimaryProxy.Filename == "" {
+		return false
+	}
+	appliedDir := strings.TrimSpace(m.currentStatus.TargetDir)
+	plannedDir := strings.TrimSpace(m.targetDir)
+	if appliedDir == "" || plannedDir == "" {
+		return false
+	}
+	return filepath.Clean(appliedDir) != filepath.Clean(plannedDir)
+}
+
 func (m *detailModOps) hasPendingChanges() bool {
-	return m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary)
+	if m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary) {
+		return true
+	}
+	return m.targetDirMoved()
 }
 
 func (m *detailModOps) hasDrift() bool {
@@ -237,8 +254,9 @@ func (m *detailModOps) canReapplyDrift() bool {
 	return m.hasDrift() && !m.currentStatus.TargetDirMissing && m.lastPlan.PrimaryProxy.Filename != ""
 }
 
-func (m *detailModOps) syncState(plan planner.Plan) {
+func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
 	m.lastPlan = plan
+	m.targetDir = targetDir
 	m.renderStatus()
 	m.renderDriftDetails()
 
@@ -372,7 +390,9 @@ func (m *detailModOps) renderStatus() {
 	if m.hasPendingChanges() {
 		m.lblModStatus.SetText("Pending")
 		m.lblModStatus.AddCssClass("status-pill-pending")
-		if m.currentStatus.Applied {
+		if m.targetDirMoved() {
+			m.lblModStatus.SetTooltipText("Selected target executable is in a different directory than currently applied mods")
+		} else if m.currentStatus.Applied {
 			m.lblModStatus.SetTooltipText("Selected mods differ from currently applied files")
 		} else {
 			m.lblModStatus.SetTooltipText("Selected mods have not been applied yet")
@@ -423,7 +443,7 @@ func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn 
 	if m.onBusyChanged != nil {
 		m.onBusyChanged(true)
 	}
-	m.syncState(m.lastPlan)
+	m.syncState(m.lastPlan, m.targetDir)
 
 	gen := m.opSlot.nextGen()
 	progGen := m.progressSlot.nextGen()
@@ -494,7 +514,7 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 		} else {
 			m.toast("Apply failed: " + res.err.Error())
 		}
-		m.syncState(m.lastPlan)
+		m.syncState(m.lastPlan, m.targetDir)
 		return
 	}
 
@@ -510,7 +530,7 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 	if res.wasRestore && m.onRestored != nil {
 		m.onRestored(res.appID)
 	}
-	m.syncState(m.lastPlan)
+	m.syncState(m.lastPlan, m.targetDir)
 
 	if res.outcome.Message != "" {
 		m.toast(res.outcome.Message)

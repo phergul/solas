@@ -29,6 +29,7 @@ type ScanFunc func(ctx context.Context) ([]GameEntry, error)
 // ModStatus summarizes the persisted deployment state for a game.
 type ModStatus struct {
 	Applied          bool
+	TargetDir        string
 	Summary          string
 	Signature        string
 	Files            []string

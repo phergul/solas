@@ -76,6 +76,9 @@ func runPreview(args []string) int {
 	)
 	if g, a, findErr := app.FindInstalledGame(*steamRoot, appID); findErr == nil {
 		foundGame = &g
+		if cfg.TargetExe != "" {
+			a, _ = a.ResolveTarget(cfg.TargetExe)
+		}
 		analysis = a
 	} else if !errors.Is(findErr, app.ErrGameNotFound) {
 		fmt.Fprintf(os.Stderr, "solas preview: warning: failed to inspect installed game %s: %v\n", appID, findErr)
@@ -126,13 +129,24 @@ func runPreview(args []string) int {
 		return 0
 	}
 
-	printPreview(os.Stdout, appID, foundGame, analysis, renodxMatch, configured, modState, plan)
+	printPreview(os.Stdout, appID, foundGame, analysis, cfg, renodxMatch, configured, modState, plan)
 	return 0
 }
 
-func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, renodxMatch *catalog.RenoDXMatch, configured bool, modState apply.State, plan planner.Plan) {
+func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, cfg config.GameConfig, renodxMatch *catalog.RenoDXMatch, configured bool, modState apply.State, plan planner.Plan) {
 	if game != nil {
 		fmt.Fprintf(w, "Game:             %s (AppID %s)\n", game.Name, appID)
+		if analysis.PrimaryRelExe != "" {
+			exeLabel := analysis.PrimaryRelExe
+			if cfg.TargetExe != "" {
+				if _, ok := analysis.ResolveTarget(cfg.TargetExe); ok {
+					exeLabel += " (manual override)"
+				} else {
+					exeLabel += " (fallback)"
+				}
+			}
+			fmt.Fprintf(w, "Executable:       %s\n", exeLabel)
+		}
 		if analysis.TargetDir != "" {
 			fmt.Fprintf(w, "Target Dir:       %s\n", analysis.TargetDir)
 		}

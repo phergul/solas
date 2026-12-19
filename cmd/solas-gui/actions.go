@@ -274,14 +274,18 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 	if err != nil {
 		return ui.ApplyOutcome{}, err
 	}
-	_, plan, renodxMatch := app.PrepareGamePlan(ctx, cfg, entry.Game, entry.Analysis, entry.RenoDX, false)
+	analysis := entry.Analysis
+	if cfg.TargetExe != "" {
+		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+	}
+	_, plan, renodxMatch := app.PrepareGamePlan(ctx, cfg, entry.Game, analysis, entry.RenoDX, false)
 	res, err := mgr.Apply(ctx, apply.Request{
 		AppID:          entry.Game.AppID,
 		GameName:       entry.Game.Name,
-		TargetDir:      entry.Analysis.TargetDir,
+		TargetDir:      analysis.TargetDir,
 		PrefixPath:     entry.Game.PrefixPath,
-		Arch:           entry.Analysis.Arch,
-		Analysis:       entry.Analysis,
+		Arch:           analysis.Arch,
+		Analysis:       analysis,
 		Plan:           plan,
 		RenoDXMatch:    renodxMatch,
 		AllowAntiCheat: allowAntiCheat,
@@ -294,6 +298,9 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 	var refreshed *inspect.Analysis
 	if entry.Game.InstallDir != "" {
 		if a, aErr := inspect.Analyze(entry.Game.InstallDir); aErr == nil {
+			if cfg.TargetExe != "" {
+				a, _ = a.ResolveTarget(cfg.TargetExe)
+			}
 			refreshed = &a
 		}
 	}
@@ -363,6 +370,7 @@ func modStatusFromState(state apply.State) ui.ModStatus {
 	}
 	status := ui.ModStatus{
 		Applied:   true,
+		TargetDir: state.Manifest.TargetDir,
 		Summary:   state.Manifest.PlanSummary,
 		Signature: sig,
 		Files:     files,

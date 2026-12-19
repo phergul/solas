@@ -27,6 +27,7 @@ const (
 	WarnOptiScalerX86         = "optiscaler_x86_unsupported"
 	WarnFSR4NonDX12           = "fsr4_non_dx12"
 	WarnProxyDLLCollision     = "proxy_dll_collision"
+	WarnTargetExeNotFound     = "target_exe_not_found"
 )
 
 // Warning describes a safety or compatibility notice computed for a Plan.
@@ -79,6 +80,20 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 				Code:     WarnProxyDLLCollision,
 				Severity: SeverityWarning,
 				Message:  fmt.Sprintf("Configured proxy DLL %q collides with a chained mod DLL; using %s instead.", p, plan.PrimaryProxy.Filename),
+			})
+		}
+	}
+
+	if cfg.TargetExe != "" && len(analysis.Candidates) > 0 {
+		if _, ok := analysis.ResolveTarget(cfg.TargetExe); !ok {
+			fallback := analysis.PrimaryRelExe
+			if fallback == "" {
+				fallback = "automatic detection"
+			}
+			plan.Warnings = append(plan.Warnings, Warning{
+				Code:     WarnTargetExeNotFound,
+				Severity: SeverityWarning,
+				Message:  fmt.Sprintf("Configured target executable %q was not found; falling back to %s.", cfg.TargetExe, fallback),
 			})
 		}
 	}

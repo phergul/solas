@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -47,6 +48,7 @@ func (m ModsConfig) AnyEnabled() bool {
 // GameConfig is the persisted per-game desired state in ~/.config/solas/games/<appid>.json.
 type GameConfig struct {
 	AppID     string            `json:"app_id"`
+	TargetExe string            `json:"target_exe,omitempty"`
 	Tweaks    map[string]any    `json:"tweaks,omitempty"`
 	Mods      ModsConfig        `json:"mods,omitzero"`
 	ExtraEnv  map[string]string `json:"extra_env,omitempty"`
@@ -63,6 +65,7 @@ type legacyGamescopeConfig struct {
 
 type gameConfigWire struct {
 	AppID     string            `json:"app_id"`
+	TargetExe string            `json:"target_exe,omitempty"`
 	Tweaks    map[string]any    `json:"tweaks,omitempty"`
 	Mods      ModsConfig        `json:"mods,omitzero"`
 	ExtraEnv  map[string]string `json:"extra_env,omitempty"`
@@ -87,6 +90,7 @@ func (c *GameConfig) UnmarshalJSON(data []byte) error {
 	}
 
 	c.AppID = wire.AppID
+	c.TargetExe = wire.TargetExe
 	c.Tweaks = wire.Tweaks
 	c.Mods = wire.Mods
 	c.ExtraEnv = wire.ExtraEnv
@@ -211,6 +215,7 @@ func (c GameConfig) TweakString(id string) string {
 // Normalize canonicalizes field values in-place.
 func (c *GameConfig) Normalize() {
 	c.AppID = strings.TrimSpace(c.AppID)
+	c.TargetExe = NormalizeRelPath(c.TargetExe)
 
 	reg := tweaks.Default()
 	if len(c.Tweaks) > 0 {
@@ -315,6 +320,34 @@ func (c GameConfig) WithRenoDXFallback(fallbackAddon string) GameConfig {
 	return c
 }
 
+// NormalizeRelPath validates and canonicalizes a slash-separated relative path
+// (such as a target executable override), returning "" if invalid or unsafe.
+func NormalizeRelPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for i := range len(s) {
+		c := s[i]
+		if c == '\\' || c < 0x20 || c == 0x7f {
+			return ""
+		}
+	}
+	if strings.HasPrefix(s, "/") {
+		return ""
+	}
+	for seg := range strings.SplitSeq(s, "/") {
+		if seg == ".." {
+			return ""
+		}
+	}
+	cleaned := path.Clean(s)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return ""
+	}
+	return cleaned
+}
+
 // IsValidFilename reports whether name is a safe single base filename with no path
 // separators, traversal segments, or control characters.
 func IsValidFilename(name string) bool {
@@ -344,7 +377,8 @@ func (c GameConfig) IsDefault() bool {
 			}
 		}
 	}
-	return c.Mods == (ModsConfig{}) &&
+	return c.TargetExe == "" &&
+		c.Mods == (ModsConfig{}) &&
 		len(c.ExtraEnv) == 0 &&
 		len(c.ExtraArgs) == 0
 }

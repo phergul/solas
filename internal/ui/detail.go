@@ -266,12 +266,21 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	}
 	d.currentCfg = cfg
 
-	d.renderHero(entry)
-	d.controls.populate(cfg, analysis, entry.RenoDX)
+	resolvedAnalysis, _ := analysis.ResolveTarget(cfg.TargetExe)
+	if resolvedAnalysis.PrimaryRelExe != analysis.PrimaryRelExe || resolvedAnalysis.Arch != analysis.Arch {
+		d.current.Analysis = resolvedAnalysis
+		if d.catalogIdx.HasRenoDXData() {
+			d.current.RenoDX = d.catalogIdx.MatchGame(game.AppID, game.Name, game.InstallDir, resolvedAnalysis)
+		}
+	}
+	analysis = d.current.Analysis
+
+	d.renderHero(d.current)
+	d.controls.populate(cfg, analysis, d.current.RenoDX)
 	d.updateHookStatus()
 	d.modOps.loadForGame(game.AppID)
 	d.refreshPreview()
-	d.preview.renderInspection(entry)
+	d.preview.renderInspection(d.current, cfg.TargetExe)
 
 	if d.scroll != nil {
 		if vadj := d.scroll.GetVadjustment(); vadj != nil {
@@ -288,6 +297,21 @@ func (d *Detail) handleControlsChanged() {
 		return
 	}
 	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
+	if cfg.TargetExe != d.currentCfg.TargetExe {
+		resolved, _ := d.current.Analysis.ResolveTarget(cfg.TargetExe)
+		d.current.Analysis = resolved
+		if d.catalogIdx.HasRenoDXData() {
+			g := d.current.Game
+			d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
+		}
+		d.controls.updateAnalysis(d.current.Analysis, cfg.TargetExe, d.current.RenoDX, cfg.Mods.RenoDX)
+		cfg = d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
+		d.populateHeroBadges(d.current)
+		d.preview.renderInspection(d.current, cfg.TargetExe)
+		if d.onAnalysisUpdated != nil {
+			d.onAnalysisUpdated(d.current.Game.AppID, d.current.Analysis)
+		}
+	}
 	d.currentCfg = cfg
 	configured := !cfg.IsDefault()
 	if d.current.Configured != configured {
@@ -386,7 +410,7 @@ func (d *Detail) UpdateRenoDX(match *catalog.RenoDXMatch) {
 	d.current.RenoDX = match
 	d.populateHeroBadges(d.current)
 	d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, match)
-	d.preview.renderInspection(d.current)
+	d.preview.renderInspection(d.current, d.currentCfg.TargetExe)
 	d.refreshPreview()
 }
 
@@ -406,7 +430,7 @@ func (d *Detail) refreshPreview() {
 		d.btnReset.SetSensitive(!d.currentCfg.IsDefault() && !busy)
 	}
 	if d.modOps != nil {
-		d.modOps.syncState(plan)
+		d.modOps.syncState(plan, d.current.Analysis.TargetDir)
 	}
 	d.updateHookStatus()
 }
@@ -469,6 +493,9 @@ func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
 }
 
 func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis) {
+	if d.hasCurrent && d.current.Game.AppID == appID {
+		analysis, _ = analysis.ResolveTarget(d.currentCfg.TargetExe)
+	}
 	if d.onAnalysisUpdated != nil {
 		d.onAnalysisUpdated(appID, analysis)
 	}
@@ -476,7 +503,16 @@ func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis
 		return
 	}
 	d.current.Analysis = analysis
-	d.preview.renderInspection(d.current)
+	if d.catalogIdx.HasRenoDXData() {
+		g := d.current.Game
+		d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, analysis)
+	}
+	if d.controls != nil {
+		d.controls.populateTargetExe(d.currentCfg.TargetExe, analysis, true)
+		d.controls.updateAnalysis(analysis, d.currentCfg.TargetExe, d.current.RenoDX, d.currentCfg.Mods.RenoDX)
+	}
+	d.populateHeroBadges(d.current)
+	d.preview.renderInspection(d.current, d.currentCfg.TargetExe)
 	d.refreshPreview()
 }
 
