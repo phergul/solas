@@ -15,7 +15,7 @@ GOBUILD := CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)
 DIST_ARCHES := amd64 arm64
 
 .DEFAULT_GOAL := help
-.PHONY: help ui build run scan test lint validate install uninstall dist clean
+.PHONY: help ui build completions run scan test lint validate install uninstall dist clean
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -26,6 +26,12 @@ ui: ## Compile Blueprint UI files
 build: ui ## Compile Blueprint UI and build bin/solas and bin/solas-gui
 	$(GOBUILD) -o bin/solas ./cmd/solas
 	$(GOBUILD) -o bin/solas-gui ./cmd/solas-gui
+
+completions: build ## Generate bash, zsh, and fish shell completions in bin/completions/
+	mkdir -p bin/completions
+	./bin/solas completion bash > bin/completions/solas.bash
+	./bin/solas completion zsh > bin/completions/_solas
+	./bin/solas completion fish > bin/completions/solas.fish
 
 run: build ## Build and launch the GUI
 	./bin/solas
@@ -44,12 +50,15 @@ validate: ## Validate desktop entry and AppStream metainfo
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 
-install: build ## Install binaries, desktop entry, metainfo, and icon
+install: build completions ## Install binaries, desktop files, icon, and shell completions
 	install -Dm755 bin/solas $(DESTDIR)$(PREFIX)/bin/solas
 	install -Dm755 bin/solas-gui $(DESTDIR)$(LIBEXECDIR)/solas-gui
 	install -Dm644 data/$(APP_ID).desktop $(DESTDIR)$(PREFIX)/share/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DESTDIR)$(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+	install -Dm644 bin/completions/solas.bash $(DESTDIR)$(PREFIX)/share/bash-completion/completions/solas
+	install -Dm644 bin/completions/_solas $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_solas
+	install -Dm644 bin/completions/solas.fish $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/solas.fish
 
 uninstall: ## Remove installed files
 	rm -f $(DESTDIR)$(PREFIX)/bin/solas
@@ -57,8 +66,11 @@ uninstall: ## Remove installed files
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/$(APP_ID).desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+	rm -f $(DESTDIR)$(PREFIX)/share/bash-completion/completions/solas
+	rm -f $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_solas
+	rm -f $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/solas.fish
 
-dist: ui ## Build release tarballs and SHA256SUMS in dist/
+dist: completions ## Build release tarballs and SHA256SUMS in dist/
 	rm -rf dist
 	@set -e; for arch in $(DIST_ARCHES); do \
 		name=solas-$(VERSION)-linux-$$arch; \
@@ -69,6 +81,9 @@ dist: ui ## Build release tarballs and SHA256SUMS in dist/
 		install -Dm644 data/$(APP_ID).desktop $$root/share/applications/$(APP_ID).desktop; \
 		install -Dm644 data/$(APP_ID).metainfo.xml $$root/share/metainfo/$(APP_ID).metainfo.xml; \
 		install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $$root/share/icons/hicolor/scalable/apps/$(APP_ID).svg; \
+		install -Dm644 bin/completions/solas.bash $$root/share/bash-completion/completions/solas; \
+		install -Dm644 bin/completions/_solas $$root/share/zsh/site-functions/_solas; \
+		install -Dm644 bin/completions/solas.fish $$root/share/fish/vendor_completions.d/solas.fish; \
 		install -Dm755 scripts/install.sh $$root/install.sh; \
 		install -Dm644 LICENSE README.md -t $$root; \
 		tar -C dist -czf dist/$$name.tar.gz $$name; \

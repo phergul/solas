@@ -1,155 +1,107 @@
 package main
 
 import (
-	"errors"
-	"flag"
-	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/phergul/solas/internal/app"
-	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/steam"
 )
 
-func runHook(args []string) int {
-	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	asJSON := fs.Bool("json", false, "output hook result as JSON")
-	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
-	configDir := fs.String("config-dir", "", "override Solas config directory")
-	solasBin := fs.String("solas-bin", "", "explicit solas binary path to use in LaunchOptions")
+const hookLong = `Back up localconfig.vdf, save the game's previous LaunchOptions for symmetric
+unhooking, and patch Steam LaunchOptions to invoke 'solas run -- %command%'.
 
-	if err := fs.Parse(reorderFlagsFirst(args, fs)); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+Steam must not be running while localconfig.vdf is modified.`
+
+func newHookCmd(opts *cliOptions) *cobra.Command {
+	var (
+		asJSON    bool
+		steamRoot string
+		configDir string
+		solasBin  string
+	)
+
+	cmd := &cobra.Command{
+		Use:               "hook <appid>",
+		GroupID:           groupSteam,
+		Short:             "Set Steam LaunchOptions to 'solas run -- %command%'",
+		Long:              hookLong,
+		Example:           `solas hook 1091500`,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeAppID,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			appID := strings.TrimSpace(args[0])
+			out := cmd.OutOrStdout()
+
+			defer initCLILogging()()
+
+			store, err := openConfigStore(configDir)
+			if err != nil {
+				return runtimeErr("%v", err)
+			}
+
+			game, err := app.FindGameByAppID(steamRoot, appID)
+			if err != nil {
+				return runtimeErr("%v", err)
+			}
+
+			res, err := app.HookLocalConfigForGame(store, game, solasBin)
+			if err != nil {
+				slog.Error("CLI hook failed", "app_id", appID, "game", game.Name, "err", err)
+				return runtimeErr("%v", err)
+			}
+
+			if asJSON {
+				return emitJSON(out, res)
+			}
+
+			printHookResult(out, game.Name, appID, res, false, opts.style(out))
+			return nil
+		},
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: solas hook [flags] <appid>")
-		return 2
-	}
-	appID := strings.TrimSpace(fs.Arg(0))
 
-	_, cleanupLog, _ := config.InitLogging(config.LogOptions{MirrorStderr: false})
-	defer cleanupLog()
+	addJSONFlag(cmd, &asJSON, "output hook result as JSON")
+	addSteamRootFlag(cmd, &steamRoot)
+	addConfigDirFlag(cmd, &configDir)
+	addFileFlag(cmd, &solasBin, "solas-bin", "explicit solas binary path to use in LaunchOptions")
 
-	store, err := openConfigStore(*configDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas hook: %v\n", err)
-		return 1
-	}
-
-	game, err := app.FindGameByAppID(*steamRoot, appID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas hook: %v\n", err)
-		return 1
-	}
-
-	res, err := app.HookLocalConfigForGame(store, game, *solasBin)
-	if err != nil {
-		slog.Error("CLI hook failed", "app_id", appID, "game", game.Name, "err", err)
-		fmt.Fprintf(os.Stderr, "solas hook: %v\n", err)
-		return 1
-	}
-
-	if *asJSON {
-		if err := writeJSON(os.Stdout, res); err != nil {
-			fmt.Fprintf(os.Stderr, "solas hook: encode json: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-
-	printHookResult(os.Stdout, game.Name, appID, res, false)
-	return 0
+	return cmd
 }
 
-func runUnhook(args []string) int {
-	fs := flag.NewFlagSet("unhook", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	asJSON := fs.Bool("json", false, "output unhook result as JSON")
-	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
-	configDir := fs.String("config-dir", "", "override Solas config directory")
-	clearSaved := fs.Bool("clear", false, "clear LaunchOptions instead of restoring previously saved custom options")
-
-	if err := fs.Parse(reorderFlagsFirst(args, fs)); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: solas unhook [flags] <appid>")
-		return 2
-	}
-	appID := strings.TrimSpace(fs.Arg(0))
-
-	_, cleanupLog, _ := config.InitLogging(config.LogOptions{MirrorStderr: false})
-	defer cleanupLog()
-
-	store, err := openConfigStore(*configDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas unhook: %v\n", err)
-		return 1
+func printHookResult(w io.Writer, gameName, appID string, res steam.HookResult, unhook bool, st cliStyle) {
+	pairs := []kvPair{
+		{"Game", formatGameLabel(gameName, appID, st)},
+		{"VDF", res.VDFPath},
 	}
 
-	game, err := app.FindGameByAppID(*steamRoot, appID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas unhook: %v\n", err)
-		return 1
-	}
-
-	res, err := app.UnhookLocalConfigForGame(store, game, *clearSaved)
-	if err != nil {
-		slog.Error("CLI unhook failed", "app_id", appID, "game", game.Name, "err", err)
-		fmt.Fprintf(os.Stderr, "solas unhook: %v\n", err)
-		return 1
-	}
-
-	if *asJSON {
-		if err := writeJSON(os.Stdout, res); err != nil {
-			fmt.Fprintf(os.Stderr, "solas unhook: encode json: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-
-	printHookResult(os.Stdout, game.Name, appID, res, true)
-	return 0
-}
-
-func printHookResult(w io.Writer, gameName, appID string, res steam.HookResult, unhook bool) {
-	if gameName != "" {
-		fmt.Fprintf(w, "Game:     %s (AppID %s)\n", gameName, appID)
-	} else {
-		fmt.Fprintf(w, "Game:     AppID %s\n", appID)
-	}
-	fmt.Fprintf(w, "VDF:      %s\n", res.VDFPath)
+	var status string
 	switch {
 	case !res.Changed && unhook:
-		fmt.Fprintln(w, "Status:   Not hooked by Solas (no changes)")
+		status = st.dim("Not hooked by Solas (no changes)")
 	case !res.Changed:
-		fmt.Fprintln(w, "Status:   Already hooked (no changes)")
+		status = st.dim("Already hooked (no changes)")
 	case unhook && res.NewOptions != "":
-		fmt.Fprintln(w, "Status:   Unhooked (restored previous launch options)")
+		status = st.green("Unhooked (restored previous launch options)")
 	case unhook:
-		fmt.Fprintln(w, "Status:   Unhooked (cleared launch options)")
+		status = st.green("Unhooked (cleared launch options)")
 	default:
-		fmt.Fprintln(w, "Status:   Hooked")
+		status = st.green("Hooked")
 	}
+	pairs = append(pairs, kvPair{"Status", status})
+
 	if res.PreviousOptions != "" {
-		fmt.Fprintf(w, "Previous: %s\n", res.PreviousOptions)
+		pairs = append(pairs, kvPair{"Previous", res.PreviousOptions})
 	}
 	if res.NewOptions != "" {
-		fmt.Fprintf(w, "Current:  %s\n", res.NewOptions)
+		pairs = append(pairs, kvPair{"Current", res.NewOptions})
 	} else {
-		fmt.Fprintln(w, "Current:  (empty)")
+		pairs = append(pairs, kvPair{"Current", st.dim("(empty)")})
 	}
 	if res.BackupPath != "" {
-		fmt.Fprintf(w, "Backup:   %s\n", res.BackupPath)
+		pairs = append(pairs, kvPair{"Backup", res.BackupPath})
 	}
+	writeKV(w, pairs, st)
 }

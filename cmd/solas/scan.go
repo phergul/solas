@@ -1,65 +1,74 @@
 package main
 
 import (
-	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"os"
-	"text/tabwriter"
+
+	"github.com/spf13/cobra"
 
 	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/inspect"
 )
 
-func runScan(args []string) int {
-	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	asJSON := fs.Bool("json", false, "output scan results as JSON")
-	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
-	backupDir := fs.String("backup-dir", "", "override Solas backups directory")
+const scanLong = `Scan Steam libraries, inspect installed game executables (PE architecture,
+graphics APIs, engine, upscalers, anti-cheat), and report applied mod status.`
 
-	if err := fs.Parse(reorderFlagsFirst(args, fs)); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+func newScanCmd(opts *cliOptions) *cobra.Command {
+	var (
+		asJSON    bool
+		steamRoot string
+		backupDir string
+	)
+
+	cmd := &cobra.Command{
+		Use:     "scan",
+		GroupID: groupGame,
+		Short:   "Scan Steam libraries and inspect game binaries",
+		Long:    scanLong,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := cliContext()
+			defer stop()
+
+			entries, err := app.ScanLibraryWithBackups(ctx, steamRoot, backupDir)
+			if err != nil {
+				return runtimeErr("%v", err)
+			}
+
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return emitJSON(out, entries)
+			}
+
+			if len(entries) == 0 {
+				fmt.Fprintln(out, "No Steam games found.")
+				return nil
+			}
+
+			printScanTable(out, entries, opts.style(out))
+			return nil
+		},
 	}
-	if fs.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "solas scan: unexpected argument %q\nusage: solas scan [flags]\n", fs.Arg(0))
-		return 2
-	}
 
-	ctx, stop := cliContext()
-	defer stop()
+	addJSONFlag(cmd, &asJSON, "output scan results as JSON")
+	addSteamRootFlag(cmd, &steamRoot)
+	addBackupDirFlag(cmd, &backupDir)
 
-	entries, err := app.ScanLibraryWithBackups(ctx, *steamRoot, *backupDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas scan: %v\n", err)
-		return 1
-	}
-
-	if *asJSON {
-		if err := writeJSON(os.Stdout, entries); err != nil {
-			fmt.Fprintf(os.Stderr, "solas scan: encode json: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-
-	if len(entries) == 0 {
-		fmt.Println("No Steam games found.")
-		return 0
-	}
-
-	printScanTable(os.Stdout, entries)
-	return 0
+	return cmd
 }
 
-func printScanTable(w io.Writer, entries []app.ScannedGame) {
-	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "APPID\tNAME\tARCH\tAPI\tENGINE\tUPSCALERS\tRENODX\tANTI-CHEAT\tMODS\tEXECUTABLE")
+func printScanTable(w io.Writer, entries []app.ScannedGame, st cliStyle) {
+	headers := []string{"APPID", "NAME", "ARCH", "API", "ENGINE", "UPSCALERS", "RENODX", "ANTI-CHEAT", "MODS", "EXECUTABLE"}
+	rows := make([][]tableCell, 0, len(entries))
 	driftedCount := 0
+
+	dash := func(v string) tableCell {
+		if v == "-" {
+			return styledCell(v, st.dim)
+		}
+		return plainCell(v)
+	}
+
 	for _, e := range entries {
 		arch := string(e.Analysis.Arch)
 		if e.Analysis.IsNativeLinux {
@@ -75,6 +84,7 @@ func printScanTable(w io.Writer, entries []app.ScannedGame) {
 			engine = "-"
 		}
 		upscalers := joinStringTypes(e.Analysis.Upscalers, ",", "-")
+
 		renodx := "-"
 		if e.RenoDX != nil {
 			renodx = e.RenoDX.AddonName
@@ -82,38 +92,47 @@ func printScanTable(w io.Writer, entries []app.ScannedGame) {
 				renodx += " (generic)"
 			}
 		}
+
 		antiCheat := joinStringTypes(e.Analysis.AntiCheat, ",", "-")
-		mods := "-"
+		antiCheatCell := dash(antiCheat)
+		if antiCheat != "-" {
+			antiCheatCell = styledCell(antiCheat, st.yellow)
+		}
+
+		modsCell := styledCell("-", st.dim)
 		if e.Applied {
 			if e.Drift != nil && e.Drift.Drifted {
-				mods = "Drifted"
+				modsCell = styledCell("Drifted", st.yellow)
 				driftedCount++
 			} else {
-				mods = "Applied"
+				modsCell = styledCell("Applied", st.green)
 			}
 		}
+
 		exe := e.Analysis.PrimaryRelExe
 		if exe == "" {
 			exe = "-"
 		}
 
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			e.Game.AppID,
-			e.Game.Name,
-			arch,
-			apis,
-			engine,
-			upscalers,
-			renodx,
-			antiCheat,
-			mods,
-			exe,
-		)
+		rows = append(rows, []tableCell{
+			styledCell(e.Game.AppID, st.accent),
+			plainCell(e.Game.Name),
+			dash(arch),
+			dash(apis),
+			dash(engine),
+			dash(upscalers),
+			dash(renodx),
+			antiCheatCell,
+			modsCell,
+			dash(exe),
+		})
 	}
-	_ = tw.Flush()
+
+	writeTable(w, headers, rows, st)
+
 	if driftedCount == 1 {
-		fmt.Fprintln(w, "\n1 game has drifted mod files. Run 'solas preview <appid>' to inspect or 'solas apply <appid>' to re-apply.")
+		fmt.Fprintf(w, "\n%s\n", st.yellow("1 game has drifted mod files. Run 'solas preview <appid>' to inspect or 'solas apply <appid>' to re-apply."))
 	} else if driftedCount > 1 {
-		fmt.Fprintf(w, "\n%d games have drifted mod files. Run 'solas preview <appid>' to inspect or 'solas apply <appid>' to re-apply.\n", driftedCount)
+		fmt.Fprintf(w, "\n%s\n", st.yellow(fmt.Sprintf("%d games have drifted mod files. Run 'solas preview <appid>' to inspect or 'solas apply <appid>' to re-apply.", driftedCount)))
 	}
 }

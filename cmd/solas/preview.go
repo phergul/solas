@@ -2,11 +2,11 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
+
+	"github.com/spf13/cobra"
 
 	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/apply"
@@ -16,6 +16,13 @@ import (
 	"github.com/phergul/solas/internal/planner"
 	"github.com/phergul/solas/internal/steam"
 )
+
+const previewLong = `Show the computed mod DLL proxy chain, INI patches, Wine overrides,
+environment variables, and launch command for a Steam game without making
+any changes.`
+
+const previewExample = `solas preview 1091500
+solas preview 1091500 --json`
 
 type previewOutput struct {
 	AppID      string               `json:"app_id"`
@@ -31,127 +38,130 @@ type previewOutput struct {
 	DLLChain   string               `json:"dll_chain_summary"`
 }
 
-func runPreview(args []string) int {
-	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	asJSON := fs.Bool("json", false, "output plan preview as JSON")
-	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
-	configDir := fs.String("config-dir", "", "override Solas config directory")
-	backupDir := fs.String("backup-dir", "", "override Solas backups directory")
-
-	// Allow <appid> either before or after flags (e.g. `solas preview 1091500 --json`).
-	reordered := reorderFlagsFirst(args, fs)
-	if err := fs.Parse(reordered); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-
-	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: solas preview [flags] <appid>")
-		return 2
-	}
-	appID := strings.TrimSpace(fs.Arg(0))
-
-	store, err := openConfigStore(*configDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas preview: %v\n", err)
-		return 1
-	}
-
-	cfg, configured, err := store.Load(appID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "solas preview: %v\n", err)
-		return 1
-	}
-
-	ctx, stop := cliContext()
-	defer stop()
-
+func newPreviewCmd(opts *cliOptions) *cobra.Command {
 	var (
-		foundGame   *steam.Game
-		analysis    inspect.Analysis
-		renodxMatch *catalog.RenoDXMatch
+		asJSON    bool
+		steamRoot string
+		configDir string
+		backupDir string
 	)
-	if g, a, findErr := app.FindInstalledGame(*steamRoot, appID); findErr == nil {
-		foundGame = &g
-		if cfg.TargetExe != "" {
-			a, _ = a.ResolveTarget(cfg.TargetExe)
-		}
-		analysis = a
-	} else if !errors.Is(findErr, app.ErrGameNotFound) {
-		fmt.Fprintf(os.Stderr, "solas preview: warning: failed to inspect installed game %s: %v\n", appID, findErr)
+
+	cmd := &cobra.Command{
+		Use:               "preview <appid>",
+		GroupID:           groupGame,
+		Short:             "Preview planned DLL chain, env, and command",
+		Long:              previewLong,
+		Example:           previewExample,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeAppID,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			appID := strings.TrimSpace(args[0])
+			out := cmd.OutOrStdout()
+			errOut := cmd.ErrOrStderr()
+			errStyle := opts.style(errOut)
+
+			store, err := openConfigStore(configDir)
+			if err != nil {
+				return runtimeErr("%v", err)
+			}
+
+			cfg, configured, err := store.Load(appID)
+			if err != nil {
+				return runtimeErr("%v", err)
+			}
+
+			ctx, stop := cliContext()
+			defer stop()
+
+			var (
+				foundGame   *steam.Game
+				analysis    inspect.Analysis
+				renodxMatch *catalog.RenoDXMatch
+			)
+			if g, a, findErr := app.FindInstalledGame(steamRoot, appID); findErr == nil {
+				foundGame = &g
+				if cfg.TargetExe != "" {
+					a, _ = a.ResolveTarget(cfg.TargetExe)
+				}
+				analysis = a
+			} else if !errors.Is(findErr, app.ErrGameNotFound) && !asJSON {
+				printWarning(errOut, cmd.CommandPath(), errStyle, "failed to inspect installed game %s: %v", appID, findErr)
+			}
+
+			if foundGame == nil && !configured {
+				return runtimeErr("app %s not found in Steam libraries and has no saved config", appID)
+			}
+
+			var plan planner.Plan
+			if foundGame != nil {
+				cfg, plan, renodxMatch = app.PrepareGamePlan(ctx, cfg, *foundGame, analysis, nil, true)
+			} else {
+				plan = planner.Build(cfg, analysis)
+			}
+
+			var modState apply.State
+			if mgr, mgrErr := app.OpenBackupManager(backupDir); mgrErr == nil {
+				if st, stErr := mgr.Status(appID); stErr == nil {
+					modState = st
+				} else if !asJSON {
+					printWarning(errOut, cmd.CommandPath(), errStyle, "failed to check mod status for %s: %v", appID, stErr)
+				}
+			}
+
+			if asJSON {
+				payload := previewOutput{
+					AppID:      appID,
+					Game:       foundGame,
+					RenoDX:     renodxMatch,
+					Configured: configured,
+					Applied:    modState.Applied,
+					Drift:      modState.Drift,
+					Config:     cfg,
+					Plan:       plan,
+					Command:    plan.CommandPreview(),
+					DLLChain:   plan.DLLChainSummary(),
+				}
+				if foundGame != nil {
+					a := analysis
+					payload.Analysis = &a
+				}
+				return emitJSON(out, payload)
+			}
+
+			printPreview(out, appID, foundGame, analysis, cfg, renodxMatch, configured, modState, plan, opts.style(out))
+			return nil
+		},
 	}
 
-	if foundGame == nil && !configured {
-		fmt.Fprintf(os.Stderr, "solas preview: app %s not found in Steam libraries and has no saved config\n", appID)
-		return 1
-	}
+	addJSONFlag(cmd, &asJSON, "output plan preview as JSON")
+	addSteamRootFlag(cmd, &steamRoot)
+	addConfigDirFlag(cmd, &configDir)
+	addBackupDirFlag(cmd, &backupDir)
 
-	var plan planner.Plan
-	if foundGame != nil {
-		cfg, plan, renodxMatch = app.PrepareGamePlan(ctx, cfg, *foundGame, analysis, nil, true)
-	} else {
-		plan = planner.Build(cfg, analysis)
-	}
-
-	var modState apply.State
-	if mgr, mgrErr := app.OpenBackupManager(*backupDir); mgrErr == nil {
-		if st, stErr := mgr.Status(appID); stErr == nil {
-			modState = st
-		} else {
-			fmt.Fprintf(os.Stderr, "solas preview: warning: failed to check mod status for %s: %v\n", appID, stErr)
-		}
-	}
-
-	if *asJSON {
-		out := previewOutput{
-			AppID:      appID,
-			Game:       foundGame,
-			RenoDX:     renodxMatch,
-			Configured: configured,
-			Applied:    modState.Applied,
-			Drift:      modState.Drift,
-			Config:     cfg,
-			Plan:       plan,
-			Command:    plan.CommandPreview(),
-			DLLChain:   plan.DLLChainSummary(),
-		}
-		if foundGame != nil {
-			a := analysis
-			out.Analysis = &a
-		}
-		if err := writeJSON(os.Stdout, out); err != nil {
-			fmt.Fprintf(os.Stderr, "solas preview: encode json: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-
-	printPreview(os.Stdout, appID, foundGame, analysis, cfg, renodxMatch, configured, modState, plan)
-	return 0
+	return cmd
 }
 
-func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, cfg config.GameConfig, renodxMatch *catalog.RenoDXMatch, configured bool, modState apply.State, plan planner.Plan) {
+func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, cfg config.GameConfig, renodxMatch *catalog.RenoDXMatch, configured bool, modState apply.State, plan planner.Plan, st cliStyle) {
+	var pairs []kvPair
+
 	if game != nil {
-		fmt.Fprintf(w, "Game:             %s (AppID %s)\n", game.Name, appID)
+		pairs = append(pairs, kvPair{"Game", formatGameLabel(game.Name, appID, st)})
 		if analysis.PrimaryRelExe != "" {
 			exeLabel := analysis.PrimaryRelExe
 			if cfg.TargetExe != "" {
 				if _, ok := analysis.ResolveTarget(cfg.TargetExe); ok {
-					exeLabel += " (manual override)"
+					exeLabel += " " + st.dim("(manual override)")
 				} else {
-					exeLabel += " (fallback)"
+					exeLabel += " " + st.yellow("(fallback)")
 				}
 			}
-			fmt.Fprintf(w, "Executable:       %s\n", exeLabel)
+			pairs = append(pairs, kvPair{"Executable", exeLabel})
 		}
 		if analysis.TargetDir != "" {
-			fmt.Fprintf(w, "Target Dir:       %s\n", analysis.TargetDir)
+			pairs = append(pairs, kvPair{"Target Dir", analysis.TargetDir})
 		}
 		if len(analysis.GraphicsAPIs) > 0 {
-			fmt.Fprintf(w, "Graphics APIs:    %s (%s)\n", joinStringTypes(analysis.GraphicsAPIs, ",", "-"), analysis.Arch)
+			pairs = append(pairs, kvPair{"Graphics APIs", fmt.Sprintf("%s (%s)", joinStringTypes(analysis.GraphicsAPIs, ",", "-"), analysis.Arch)})
 		}
 		if renodxMatch != nil {
 			label := renodxMatch.AddonName
@@ -160,69 +170,76 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 			} else if renodxMatch.Status != "" {
 				label = fmt.Sprintf("%s (%s)", label, renodxMatch.Status)
 			}
-			fmt.Fprintf(w, "RenoDX Match:     %s\n", label)
+			pairs = append(pairs, kvPair{"RenoDX Match", label})
 		} else {
-			fmt.Fprintln(w, "RenoDX Match:     None")
+			pairs = append(pairs, kvPair{"RenoDX Match", st.dim("None")})
 		}
-		hookStatus := "Not hooked"
+		hookStatus := st.dim("Not hooked")
 		if steam.IsHooked(game.LaunchOptions) {
-			hookStatus = "Hooked (" + game.LaunchOptions + ")"
+			hookStatus = st.green("Hooked") + " " + st.dim("("+game.LaunchOptions+")")
 		} else if strings.TrimSpace(game.LaunchOptions) != "" {
-			hookStatus = "Not hooked (current: " + game.LaunchOptions + ")"
+			hookStatus = st.dim("Not hooked (current: " + game.LaunchOptions + ")")
 		}
-		fmt.Fprintf(w, "Steam Hook:       %s\n", hookStatus)
+		pairs = append(pairs, kvPair{"Steam Hook", hookStatus})
 	} else {
-		fmt.Fprintf(w, "Game:             AppID %s (not installed locally)\n", appID)
+		pairs = append(pairs, kvPair{"Game", fmt.Sprintf("AppID %s %s", appID, st.dim("(not installed locally)"))})
 	}
 
 	if configured {
-		fmt.Fprintln(w, "Config State:     Saved")
+		pairs = append(pairs, kvPair{"Config State", st.green("Saved")})
 	} else {
-		fmt.Fprintln(w, "Config State:     Default (unconfigured)")
+		pairs = append(pairs, kvPair{"Config State", st.dim("Default (unconfigured)")})
 	}
 
 	switch {
 	case !modState.Applied:
-		fmt.Fprintln(w, "Mod State:        Not applied")
+		pairs = append(pairs, kvPair{"Mod State", st.dim("Not applied")})
 	case modState.IsDrifted():
-		fmt.Fprintf(w, "Mod State:        Drifted (%s)\n", modState.Drift.Summary())
+		pairs = append(pairs, kvPair{"Mod State", st.yellow("Drifted") + " " + st.dim("("+modState.Drift.Summary()+")")})
 	default:
-		fmt.Fprintln(w, "Mod State:        Applied")
+		pairs = append(pairs, kvPair{"Mod State", st.green("Applied")})
 	}
 
-	fmt.Fprintf(w, "DLL Chain:        %s\n", plan.DLLChainSummary())
-	if plan.WineDLLOverrides != "" {
-		fmt.Fprintf(w, "WINEDLLOVERRIDES: %s\n", plan.WineDLLOverrides)
-	} else {
-		fmt.Fprintln(w, "WINEDLLOVERRIDES: None")
+	dllChain := plan.DLLChainSummary()
+	if dllChain == "None" {
+		dllChain = st.dim(dllChain)
 	}
+	pairs = append(pairs, kvPair{"DLL Chain", dllChain})
+
+	if plan.WineDLLOverrides != "" {
+		pairs = append(pairs, kvPair{"WINEDLLOVERRIDES", plan.WineDLLOverrides})
+	} else {
+		pairs = append(pairs, kvPair{"WINEDLLOVERRIDES", st.dim("None")})
+	}
+
 	if len(plan.INIEdits) > 0 {
 		edits := make([]string, len(plan.INIEdits))
 		for i, e := range plan.INIEdits {
 			edits[i] = e.File + " (" + e.Summary + ")"
 		}
-		fmt.Fprintf(w, "Planned INI:      %s\n", strings.Join(edits, "; "))
+		pairs = append(pairs, kvPair{"Planned INI", strings.Join(edits, "; ")})
 	}
 
+	pairs = append(pairs, kvPair{"Command Preview", plan.CommandPreview()})
+	writeKV(w, pairs, st)
+
 	if keys := plan.EnvKeys(); len(keys) > 0 {
-		fmt.Fprintln(w, "Environment:")
+		fmt.Fprintf(w, "\n%s\n", st.heading("Environment:"))
 		for _, k := range keys {
-			fmt.Fprintf(w, "  %s=%s\n", k, plan.Env[k])
+			fmt.Fprintf(w, "  %s=%s\n", st.accent(k), plan.Env[k])
 		}
 	}
 
-	fmt.Fprintf(w, "Command Preview:  %s\n", plan.CommandPreview())
-
 	if len(plan.Warnings) > 0 || modState.IsDrifted() {
-		fmt.Fprintln(w, "Warnings:")
+		fmt.Fprintf(w, "\n%s\n", st.heading("Warnings:"))
 		for _, warn := range plan.Warnings {
-			fmt.Fprintf(w, "  [%s] %s\n", strings.ToUpper(string(warn.Severity)), warn.Message)
+			fmt.Fprintf(w, "  %s %s\n", formatSeverityTag(string(warn.Severity), st), warn.Message)
 		}
 		if modState.IsDrifted() {
 			if modState.Drift.TargetDirMissing {
-				fmt.Fprintf(w, "  [WARN] Deployed mod target directory is missing; run 'solas restore %s' to clear stale backups.\n", appID)
+				fmt.Fprintf(w, "  %s Deployed mod target directory is missing; run 'solas restore %s' to clear stale backups.\n", st.yellow("[WARN]"), appID)
 			} else {
-				fmt.Fprintf(w, "  [WARN] Deployed mod files drifted (%s); run 'solas apply %s' to re-apply.\n", modState.Drift.Summary(), appID)
+				fmt.Fprintf(w, "  %s Deployed mod files drifted (%s); run 'solas apply %s' to re-apply.\n", st.yellow("[WARN]"), modState.Drift.Summary(), appID)
 			}
 		}
 	}

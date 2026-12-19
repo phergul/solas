@@ -24,7 +24,7 @@ Glue:
 ## Package Layout
 
 ```text
-cmd/solas/main.go           # Headless CLI, Steam run wrapper, and solas-gui exec handoff
+cmd/solas/                  # Headless CLI (Cobra), Steam run wrapper, and solas-gui exec handoff
 cmd/solas-gui/main.go       # GTK4 / Libadwaita GUI entrypoint and UI action wiring
 data/                       # .desktop, AppStream metainfo, hicolor app icon
 internal/
@@ -58,10 +58,12 @@ internal/
 ## Approved Dependencies
 
 - `codeberg.org/puregotk/puregotk`: GTK4 / Libadwaita bindings (`CGO_ENABLED=0`)
+- `github.com/spf13/cobra` (+ `github.com/spf13/pflag`): CLI subcommands, flag parsing, and shell completions (`solas run` fast-paths before Cobra init)
 - `github.com/bodgit/sevenzip`: Pure-Go `.7z` extraction (OptiScaler)
 - `github.com/andygrunwald/vdf`: Read-only Steam VDF/ACF parsing
 - `golang.org/x/sync/errgroup`: Bounded concurrent scans and downloads
 
 Stdlib-only by rule:
-- `debug/pe` (binary inspection), `archive/zip` (ReShade `.exe` zip extraction), `net/http`, `crypto/sha256`, `encoding/json`, `flag`, `log/slog`, `syscall`.
+- `debug/pe` (binary inspection), `archive/zip` (ReShade `.exe` zip extraction), `net/http`, `crypto/sha256`, `encoding/json`, `log/slog`, `syscall`.
 - Custom surgical line-preserving editors for `localconfig.vdf`, `.ini`, and Wine `user.reg`.
+- TTY-aware ANSI styling (`cmd/solas/style.go`) without third-party TUI/styling libraries.

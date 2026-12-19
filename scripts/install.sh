@@ -108,7 +108,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
 		"${LIBEXECDIR}/solas-gui" \
 		"${PREFIX}/share/applications/${APP_ID}.desktop" \
 		"${PREFIX}/share/metainfo/${APP_ID}.metainfo.xml" \
-		"${PREFIX}/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
+		"${PREFIX}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" \
+		"${PREFIX}/share/bash-completion/completions/solas" \
+		"${PREFIX}/share/zsh/site-functions/_solas" \
+		"${PREFIX}/share/fish/vendor_completions.d/solas.fish"
 	refresh_desktop_caches
 	info "Uninstalled Solas from ${PREFIX}."
 	info "User data in ~/.config/solas and ~/.local/share/solas was preserved."
@@ -210,6 +213,15 @@ install_from_dir() {
 	fi
 	if [ -f "${src_root}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" ]; then
 		install_file "${src_root}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" "${PREFIX}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" 0644
+	fi
+	if [ -f "${src_root}/share/bash-completion/completions/solas" ]; then
+		install_file "${src_root}/share/bash-completion/completions/solas" "${PREFIX}/share/bash-completion/completions/solas" 0644
+	fi
+	if [ -f "${src_root}/share/zsh/site-functions/_solas" ]; then
+		install_file "${src_root}/share/zsh/site-functions/_solas" "${PREFIX}/share/zsh/site-functions/_solas" 0644
+	fi
+	if [ -f "${src_root}/share/fish/vendor_completions.d/solas.fish" ]; then
+		install_file "${src_root}/share/fish/vendor_completions.d/solas.fish" "${PREFIX}/share/fish/vendor_completions.d/solas.fish" 0644
 	fi
 	refresh_desktop_caches
 }
