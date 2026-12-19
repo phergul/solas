@@ -2,10 +2,9 @@
 
 ## Binary Modes
 
-One `CGO_ENABLED=0` Go binary serves three entrypoints:
-- `solas`: GTK4 / Libadwaita GUI
-- `solas run -- %command%`: Steam launch wrapper (`syscall.Exec`, `<2ms`)
-- `solas scan` / `solas preview <appid>` / `solas apply <appid>` / `solas restore <appid>` / `solas shaders <subcommand>` - CLI
+Two `CGO_ENABLED=0` Go binaries keep GTK4/Libadwaita out of the launch-wrapper and CLI startup path:
+- `bin/solas` (`cmd/solas`): headless CLI (`scan`, `preview`, `apply`, `restore`, `shaders`) and `<2ms` Steam launch wrapper (`solas run -- %command%`, `syscall.Exec`). Invoking `solas` with no arguments execs `solas-gui`.
+- `libexec/solas-gui` (`cmd/solas-gui`): GTK4 / Libadwaita GUI.
 
 ## Domains
 
@@ -25,10 +24,11 @@ Glue:
 ## Package Layout
 
 ```text
-cmd/solas/main.go           # Subcommand dispatch (GUI, run, CLI)
-cmd/solas/version.go        # Build-time version (-ldflags -X main.version) with build-info fallback
+cmd/solas/main.go           # Headless CLI, Steam run wrapper, and solas-gui exec handoff
+cmd/solas-gui/main.go       # GTK4 / Libadwaita GUI entrypoint and UI action wiring
 data/                       # .desktop, AppStream metainfo, hicolor app icon
 internal/
+├── app/                    # Shared CLI/GUI orchestration (version, scan, plan prep, backup manager)
 ├── steam/                  # Steam paths, VDF/ACF scanning, artwork, compatdata, hooks
 ├── inspect/                # PE analysis (debug/pe), engine/upscaler/anti-cheat detection
 ├── host/                   # Wayland/X11, GPU vendor, schema-driven host tool probes

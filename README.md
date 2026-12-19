@@ -2,13 +2,29 @@
 
 Linux Steam Proton launch and graphics mod manager
 
-## Install
+## Usage
 
-Requires `gtk4` and `libadwaita`. Download a release archive (`amd64` or `arm64`) from the [releases page](https://github.com/phergul/solas/releases):
+Requires `gtk4` and `libadwaita`.
+
+### Install / Update
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/phergul/solas/main/scripts/install.sh | sh
+```
+
+### Uninstall
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/phergul/solas/main/scripts/install.sh | sh -s -- --uninstall
+```
+
+### Manual Release Archive
+
+Download a release archive (`amd64` or `arm64`) from the [releases page](https://github.com/phergul/solas/releases), extract it, and run the bundled installer:
 
 ```bash
 tar -xzf solas-<version>-linux-<arch>.tar.gz
-cp -r solas-<version>-linux-<arch>/bin solas-<version>-linux-<arch>/share ~/.local/
+./solas-<version>-linux-<arch>/install.sh
 ```
 
 ## Development Prerequisites

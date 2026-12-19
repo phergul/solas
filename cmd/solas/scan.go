@@ -1,27 +1,16 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
-	"strings"
 	"text/tabwriter"
-	"time"
 
-	"github.com/phergul/solas/internal/catalog"
+	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/inspect"
-	"github.com/phergul/solas/internal/steam"
 )
-
-type scanOutputEntry struct {
-	Game     steam.Game           `json:"game"`
-	Analysis inspect.Analysis     `json:"analysis"`
-	RenoDX   *catalog.RenoDXMatch `json:"renodx,omitempty"`
-}
 
 func runScan(args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -43,7 +32,7 @@ func runScan(args []string) int {
 	ctx, stop := cliContext()
 	defer stop()
 
-	entries, err := scanLibrary(ctx, *steamRoot)
+	entries, err := app.ScanLibrary(ctx, *steamRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas scan: %v\n", err)
 		return 1
@@ -66,58 +55,7 @@ func runScan(args []string) int {
 	return 0
 }
 
-func scanGames(steamRoot string) ([]steam.Game, error) {
-	if strings.TrimSpace(steamRoot) != "" {
-		return steam.ScanRoot(steamRoot)
-	}
-	return steam.Scan()
-}
-
-func scanLibrary(ctx context.Context, steamRoot string) ([]scanOutputEntry, error) {
-	games, err := scanGames(steamRoot)
-	if err != nil {
-		return nil, err
-	}
-	if len(games) == 0 {
-		return nil, nil
-	}
-
-	dirs := make([]string, len(games))
-	for i, g := range games {
-		dirs[i] = g.InstallDir
-	}
-	analyses := inspect.AnalyzeAll(ctx, dirs)
-	catIdx := loadRenoDXCatalog(ctx)
-	matcher := catIdx.NewRenoDXMatcher()
-
-	entries := make([]scanOutputEntry, len(games))
-	for i := range games {
-		g := games[i]
-		entries[i] = scanOutputEntry{
-			Game:     g,
-			Analysis: analyses[i],
-			RenoDX:   matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analyses[i]),
-		}
-	}
-	return entries, nil
-}
-
-func loadRenoDXCatalog(ctx context.Context) catalog.Index {
-	c, err := catalog.DefaultClient()
-	if err != nil {
-		slog.Warn("failed to open catalog client", "err", err)
-		return catalog.Index{}
-	}
-	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	idx, err := c.LoadOrRefreshRenoDX(refreshCtx)
-	if err != nil {
-		slog.Warn("failed to refresh RenoDX catalog", "err", err)
-	}
-	return idx
-}
-
-func printScanTable(w io.Writer, entries []scanOutputEntry) {
+func printScanTable(w io.Writer, entries []app.ScannedGame) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "APPID\tNAME\tARCH\tAPI\tENGINE\tUPSCALERS\tRENODX\tANTI-CHEAT\tEXECUTABLE")
 	for _, e := range entries {

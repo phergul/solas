@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/apply"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
@@ -49,7 +50,7 @@ func buildUIActions(logPath string) ui.Actions {
 
 func scanLibraryForUI(ctx context.Context) ([]ui.GameEntry, error) {
 	slog.Info("scanning Steam library")
-	scanned, err := scanLibrary(ctx, "")
+	scanned, err := app.ScanLibrary(ctx, "")
 	if err != nil {
 		slog.Error("Steam library scan failed", "err", err)
 		return nil, err
@@ -70,8 +71,27 @@ func resolveSolasBin() string {
 	if _, err := exec.LookPath("solas"); err == nil {
 		return "solas"
 	}
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		return exe
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return "solas"
+	}
+	var bases []string
+	bases = append(bases, exe)
+	if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" && resolved != exe {
+		bases = append(bases, resolved)
+	}
+	for _, base := range bases {
+		dir := filepath.Dir(base)
+		for _, cand := range []string{
+			filepath.Join(dir, "solas"),
+			filepath.Join(dir, "..", "bin", "solas"),
+			filepath.Join(dir, "..", "..", "bin", "solas"),
+		} {
+			clean := filepath.Clean(cand)
+			if fi, sErr := os.Stat(clean); sErr == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+				return clean
+			}
+		}
 	}
 	return "solas"
 }
@@ -254,7 +274,7 @@ func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
 }
 
 func queryModStatus(appID string) (ui.ModStatus, error) {
-	mgr, err := openBackupManager("")
+	mgr, err := app.OpenBackupManager("")
 	if err != nil {
 		return ui.ModStatus{}, err
 	}
@@ -270,7 +290,7 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 	if err != nil {
 		return ui.ApplyOutcome{}, err
 	}
-	_, plan, renodxMatch := prepareGamePlan(ctx, cfg, entry.Game, entry.Analysis, entry.RenoDX, false)
+	_, plan, renodxMatch := app.PrepareGamePlan(ctx, cfg, entry.Game, entry.Analysis, entry.RenoDX, false)
 	res, err := mgr.Apply(ctx, apply.Request{
 		AppID:          entry.Game.AppID,
 		GameName:       entry.Game.Name,
@@ -315,7 +335,7 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 }
 
 func restoreGameMods(_ context.Context, entry ui.GameEntry) (ui.ApplyOutcome, error) {
-	mgr, err := openBackupManager("")
+	mgr, err := app.OpenBackupManager("")
 	if err != nil {
 		return ui.ApplyOutcome{}, err
 	}

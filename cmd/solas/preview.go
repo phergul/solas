@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
@@ -69,10 +70,10 @@ func runPreview(args []string) int {
 		analysis    inspect.Analysis
 		renodxMatch *catalog.RenoDXMatch
 	)
-	if g, a, findErr := findInstalledGame(*steamRoot, appID); findErr == nil {
+	if g, a, findErr := app.FindInstalledGame(*steamRoot, appID); findErr == nil {
 		foundGame = &g
 		analysis = a
-	} else if !errors.Is(findErr, errGameNotFound) {
+	} else if !errors.Is(findErr, app.ErrGameNotFound) {
 		fmt.Fprintf(os.Stderr, "solas preview: warning: failed to inspect installed game %s: %v\n", appID, findErr)
 	}
 
@@ -83,7 +84,7 @@ func runPreview(args []string) int {
 
 	var plan planner.Plan
 	if foundGame != nil {
-		cfg, plan, renodxMatch = prepareGamePlan(ctx, cfg, *foundGame, analysis, nil, true)
+		cfg, plan, renodxMatch = app.PrepareGamePlan(ctx, cfg, *foundGame, analysis, nil, true)
 	} else {
 		plan = planner.Build(cfg, analysis)
 	}

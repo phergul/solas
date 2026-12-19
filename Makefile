@@ -4,11 +4,12 @@ ifeq ($(VERSION),)
 VERSION := dev
 endif
 
-PREFIX  ?= $(HOME)/.local
-DESTDIR ?=
-GOARCH  ?= $(shell go env GOARCH)
+PREFIX     ?= $(HOME)/.local
+LIBEXECDIR ?= $(PREFIX)/libexec
+DESTDIR    ?=
+GOARCH     ?= $(shell go env GOARCH)
 
-LDFLAGS := -s -w -X main.version=$(VERSION)
+LDFLAGS := -s -w -X github.com/phergul/solas/internal/app.Version=$(VERSION)
 GOBUILD := CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)"
 
 DIST_ARCHES := amd64 arm64
@@ -22,8 +23,9 @@ help: ## Show available commands
 ui: ## Compile Blueprint UI files
 	blueprint-compiler batch-compile internal/ui/blueprint internal/ui/blueprint internal/ui/blueprint/*.blp
 
-build: ui ## Compile Blueprint UI and build bin/solas
+build: ui ## Compile Blueprint UI and build bin/solas and bin/solas-gui
 	$(GOBUILD) -o bin/solas ./cmd/solas
+	$(GOBUILD) -o bin/solas-gui ./cmd/solas-gui
 
 run: build ## Build and launch the GUI
 	./bin/solas
@@ -42,14 +44,16 @@ validate: ## Validate desktop entry and AppStream metainfo
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 
-install: build ## Install binary, desktop entry, metainfo, and icon
+install: build ## Install binaries, desktop entry, metainfo, and icon
 	install -Dm755 bin/solas $(DESTDIR)$(PREFIX)/bin/solas
+	install -Dm755 bin/solas-gui $(DESTDIR)$(LIBEXECDIR)/solas-gui
 	install -Dm644 data/$(APP_ID).desktop $(DESTDIR)$(PREFIX)/share/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DESTDIR)$(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
 
 uninstall: ## Remove installed files
 	rm -f $(DESTDIR)$(PREFIX)/bin/solas
+	rm -f $(DESTDIR)$(LIBEXECDIR)/solas-gui
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/$(APP_ID).desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
@@ -61,9 +65,11 @@ dist: ui ## Build release tarballs and SHA256SUMS in dist/
 		root=dist/$$name; \
 		echo "==> $$name"; \
 		GOOS=linux GOARCH=$$arch $(GOBUILD) -o $$root/bin/solas ./cmd/solas; \
+		GOOS=linux GOARCH=$$arch $(GOBUILD) -o $$root/libexec/solas-gui ./cmd/solas-gui; \
 		install -Dm644 data/$(APP_ID).desktop $$root/share/applications/$(APP_ID).desktop; \
 		install -Dm644 data/$(APP_ID).metainfo.xml $$root/share/metainfo/$(APP_ID).metainfo.xml; \
 		install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $$root/share/icons/hicolor/scalable/apps/$(APP_ID).svg; \
+		install -Dm755 scripts/install.sh $$root/install.sh; \
 		install -Dm644 LICENSE README.md -t $$root; \
 		tar -C dist -czf dist/$$name.tar.gz $$name; \
 		rm -rf $$root; \

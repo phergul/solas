@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,12 +9,10 @@ import (
 	"os"
 	"strings"
 
+	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/apply"
-	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
-	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
-	"github.com/phergul/solas/internal/steam"
 )
 
 func runApply(args []string) int {
@@ -58,7 +55,7 @@ func runApply(args []string) int {
 		return 1
 	}
 
-	game, analysis, err := findInstalledGame(*steamRoot, appID)
+	game, analysis, err := app.FindInstalledGame(*steamRoot, appID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas apply: %v\n", err)
 		return 1
@@ -68,7 +65,7 @@ func runApply(args []string) int {
 	defer stop()
 
 	savedCfg := cfg
-	cfg, plan, renodxMatch := prepareGamePlan(ctx, cfg, game, analysis, nil, false)
+	cfg, plan, renodxMatch := app.PrepareGamePlan(ctx, cfg, game, analysis, nil, false)
 	if !*asJSON {
 		for _, w := range plan.Warnings {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", strings.ToUpper(string(w.Severity)), w.Message)
@@ -153,7 +150,7 @@ func runRestore(args []string) int {
 	_, cleanupLog, _ := config.InitLogging(config.LogOptions{MirrorStderr: false})
 	defer cleanupLog()
 
-	mgr, err := openBackupManager(*backupDir)
+	mgr, err := app.OpenBackupManager(*backupDir)
 	if err != nil {
 		slog.Error("CLI restore failed", "app_id", appID, "err", err)
 		fmt.Fprintf(os.Stderr, "solas restore: %v\n", err)
@@ -188,58 +185,6 @@ func runRestore(args []string) int {
 
 	printRestoreResult(os.Stdout, res)
 	return 0
-}
-
-func openBackupManager(backupDir string) (*apply.Manager, error) {
-	bDir := strings.TrimSpace(backupDir)
-	if bDir == "" {
-		var err error
-		bDir, err = apply.DefaultBackupsDir()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return apply.NewManager(bDir, "", nil), nil
-}
-
-// prepareGamePlan resolves the RenoDX match (when enabled or requested), applies any fallback
-// addon name onto cfg, and builds the shared planner.Plan used by CLI preview/apply and GUI apply.
-func prepareGamePlan(
-	ctx context.Context,
-	cfg config.GameConfig,
-	game steam.Game,
-	analysis inspect.Analysis,
-	existingMatch *catalog.RenoDXMatch,
-	alwaysMatchRenoDX bool,
-) (config.GameConfig, planner.Plan, *catalog.RenoDXMatch) {
-	renodxMatch := existingMatch
-	if renodxMatch == nil && (cfg.Mods.RenoDX || alwaysMatchRenoDX) {
-		catIdx := loadRenoDXCatalog(ctx)
-		renodxMatch = catIdx.MatchGame(game.AppID, game.Name, game.InstallDir, analysis)
-	}
-	if renodxMatch != nil {
-		cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
-	}
-	return cfg, planner.Build(cfg, analysis), renodxMatch
-}
-
-var errGameNotFound = errors.New("not found in Steam libraries")
-
-func findInstalledGame(steamRoot, appID string) (steam.Game, inspect.Analysis, error) {
-	games, err := scanGames(steamRoot)
-	if err != nil {
-		return steam.Game{}, inspect.Analysis{}, err
-	}
-	for i := range games {
-		if games[i].AppID == appID {
-			analysis, aErr := inspect.Analyze(games[i].InstallDir)
-			if aErr != nil {
-				return steam.Game{}, inspect.Analysis{}, fmt.Errorf("inspect %s: %w", games[i].InstallDir, aErr)
-			}
-			return games[i], analysis, nil
-		}
-	}
-	return steam.Game{}, inspect.Analysis{}, fmt.Errorf("app %s %w", appID, errGameNotFound)
 }
 
 func printApplyResult(w io.Writer, gameName string, res apply.ApplyResult) {

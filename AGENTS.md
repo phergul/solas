@@ -2,7 +2,7 @@
 
 ## Stack & Constraints
 
-- Pure Go (`CGO_ENABLED=0`) single binary: GUI, CLI, and `<2ms` Steam launch wrapper.
+- Pure Go (`CGO_ENABLED=0`): headless `solas` CLI + `<2ms` Steam launch wrapper (`cmd/solas`) and `solas-gui` GTK4/Libadwaita binary (`cmd/solas-gui`, installed to `libexec/`).
 - UI toolkit: GTK4 + Libadwaita via `codeberg.org/puregotk/puregotk` and Blueprint (`.blp`).
 - App ID: `io.github.phergul.Solas`.
 - State: plain XDG JSON files (`~/.config/solas/`). No SQLite, no ORM, no background daemon, no webview.
