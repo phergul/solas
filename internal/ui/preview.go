@@ -148,20 +148,50 @@ func (p *detailPreview) renderPlan(plan planner.Plan) {
 func (p *detailPreview) renderHookStatus(launchOptions string, hasOverrides bool) {
 	opts := strings.TrimSpace(launchOptions)
 	hooked := steam.IsHooked(opts)
+
 	if p.lblHookBadge != nil {
-		p.lblHookBadge.SetVisible(!hooked && hasOverrides)
+		p.lblHookBadge.RemoveCssClass("status-pill-pending")
+		p.lblHookBadge.RemoveCssClass("status-pill-applied")
+		switch {
+		case hooked:
+			p.lblHookBadge.SetText("Linked")
+			p.lblHookBadge.AddCssClass("status-pill-applied")
+			p.lblHookBadge.SetTooltipText("Steam launch options set to: " + opts)
+		case hasOverrides:
+			p.lblHookBadge.SetText("Action Needed")
+			p.lblHookBadge.AddCssClass("status-pill-pending")
+			p.lblHookBadge.SetTooltipText("Link Steam so HDR and runtime overrides take effect")
+		default:
+			p.lblHookBadge.SetText("Not Linked")
+			if opts != "" {
+				p.lblHookBadge.SetTooltipText("Steam currently has custom launch options")
+			} else {
+				p.lblHookBadge.SetTooltipText("Steam launches this game directly")
+			}
+		}
+		p.lblHookBadge.SetVisible(true)
+	}
+
+	if p.rowHookStatus == nil {
+		return
 	}
 	switch {
 	case hooked:
-		setRowSubtitle(p.rowHookStatus, "Linked: "+opts)
+		p.rowHookStatus.SetVisible(false)
 	case opts != "" && hasOverrides:
-		setRowSubtitle(p.rowHookStatus, "Not linked (current: "+opts+") - link Steam to apply launch overrides")
+		p.rowHookStatus.SetTitle("Steam Launch Not Linked")
+		setRowSubtitle(p.rowHookStatus, "Current Steam options: "+opts+" (Set in Steam will replace this)")
+		p.rowHookStatus.SetVisible(true)
 	case opts != "":
-		setRowSubtitle(p.rowHookStatus, "Not linked (current: "+opts+")")
+		p.rowHookStatus.SetTitle("Existing Steam Launch Options")
+		setRowSubtitle(p.rowHookStatus, opts)
+		p.rowHookStatus.SetVisible(true)
 	case hasOverrides:
-		setRowSubtitle(p.rowHookStatus, "Not linked - link Steam so HDR and runtime overrides take effect")
+		p.rowHookStatus.SetTitle("Steam Launch Not Linked")
+		setRowSubtitle(p.rowHookStatus, "Use Set in Steam or Copy so HDR and runtime overrides take effect")
+		p.rowHookStatus.SetVisible(true)
 	default:
-		setRowSubtitle(p.rowHookStatus, "Not linked")
+		p.rowHookStatus.SetVisible(false)
 	}
 }
 

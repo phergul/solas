@@ -207,68 +207,73 @@ Adw.PreferencesDialog preferences_dialog {
           }
         }
 
-        Revealer shaders_progress_revealer {
-          transition-type: slide_down;
-          reveal-child: false;
+        Box {
+          orientation: vertical;
 
-          child: Box {
-            orientation: vertical;
-            spacing: 6;
-            styles ["progress-box"]
+          Revealer shaders_progress_revealer {
+            transition-type: slide_down;
+            reveal-child: false;
 
-            Label shaders_progress_label {
-              label: "";
-              xalign: 0;
-              ellipsize: end;
-              styles ["caption", "dimmed"]
-            }
-
-            ProgressBar shaders_progress_bar {
-              hexpand: true;
-            }
-          };
-        }
-
-        Stack shaders_stack {
-          StackPage {
-            name: "loading";
             child: Box {
               orientation: vertical;
-              spacing: 12;
-              valign: center;
-              halign: center;
-              margin-top: 24;
-              margin-bottom: 24;
+              spacing: 6;
+              margin-bottom: 12;
+              styles ["progress-box"]
 
-              Adw.Spinner {
-                width-request: 28;
-                height-request: 28;
+              Label shaders_progress_label {
+                label: "";
+                xalign: 0;
+                ellipsize: end;
+                styles ["caption", "dimmed"]
               }
 
-              Label {
-                label: "Fetching shader packs…";
-                styles ["dimmed"]
+              ProgressBar shaders_progress_bar {
+                hexpand: true;
               }
             };
           }
 
-          StackPage {
-            name: "list";
-            child: ListBox shaders_list {
-              selection-mode: none;
-              valign: start;
-              styles ["boxed-list"]
-            };
-          }
+          Stack shaders_stack {
+            StackPage {
+              name: "loading";
+              child: Box {
+                orientation: vertical;
+                spacing: 12;
+                valign: center;
+                halign: center;
+                margin-top: 24;
+                margin-bottom: 24;
 
-          StackPage {
-            name: "empty";
-            child: Adw.StatusPage shaders_empty {
-              icon-name: "applications-graphics-symbolic";
-              title: "No Shader Packs";
-              description: "Click Refresh to fetch shader packs from ReShade EffectPackages.ini.";
-              styles ["compact"]
-            };
+                Adw.Spinner {
+                  width-request: 28;
+                  height-request: 28;
+                }
+
+                Label {
+                  label: "Fetching shader packs…";
+                  styles ["dimmed"]
+                }
+              };
+            }
+
+            StackPage {
+              name: "list";
+              child: ListBox shaders_list {
+                selection-mode: none;
+                valign: start;
+                styles ["boxed-list"]
+              };
+            }
+
+            StackPage {
+              name: "empty";
+              child: Adw.StatusPage shaders_empty {
+                icon-name: "applications-graphics-symbolic";
+                title: "No Shader Packs";
+                description: "Click Refresh to fetch shader packs from ReShade EffectPackages.ini.";
+                styles ["compact"]
+              };
+            }
           }
         }
       }

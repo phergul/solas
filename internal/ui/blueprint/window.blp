@@ -340,64 +340,88 @@ Adw.ApplicationWindow main_window {
                         }
                       }
 
-                      Adw.PreferencesGroup {
-                        title: "Steam Launch";
+                      Box {
+                        orientation: vertical;
+                        spacing: 6;
 
-                        header-suffix: Box {
-                          orientation: horizontal;
-                          spacing: 6;
-                          valign: center;
+                        Adw.WrapBox {
+                          child-spacing: 8;
+                          line-spacing: 6;
 
-                          Button btn_copy_hook {
-                            label: "_Copy";
-                            use-underline: true;
-                            tooltip-text: "Copy 'solas run -- %command%' to clipboard";
-                          }
-
-                          Button btn_auto_hook {
-                            label: "_Set in Steam";
-                            use-underline: true;
-                            tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
-                          }
-                        };
-
-                        Adw.ActionRow row_hook_status {
-                          title: "Steam Integration";
-                          subtitle: "Not linked";
-                          subtitle-selectable: true;
-                          use-markup: false;
-                          styles ["property"]
-
-                          [suffix]
-                          Label lbl_hook_badge {
-                            label: "Action Needed";
-                            visible: false;
+                          Box {
+                            orientation: horizontal;
+                            spacing: 8;
+                            hexpand: true;
                             valign: center;
-                            styles ["caption", "status-pill", "status-pill-pending"]
+
+                            Label lbl_steam_launch_heading {
+                              label: "Steam Launch";
+                              xalign: 0;
+                              styles ["heading"]
+                            }
+
+                            Label lbl_hook_badge {
+                              label: "Not Linked";
+                              valign: center;
+                              styles ["caption", "status-pill"]
+                            }
+                          }
+
+                          Box {
+                            orientation: horizontal;
+                            spacing: 6;
+                            halign: end;
+                            valign: center;
+
+                            Button btn_copy_hook {
+                              label: "_Copy";
+                              use-underline: true;
+                              tooltip-text: "Copy 'solas run -- %command%' to clipboard";
+                            }
+
+                            Button btn_auto_hook {
+                              label: "_Set in Steam";
+                              use-underline: true;
+                              tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
+                            }
                           }
                         }
 
-                        Adw.ExpanderRow row_launch_preview {
-                          title: "Launch Preview";
-                          subtitle: "No launch overrides configured";
-                          expanded: false;
-                          use-markup: false;
-
-                          Adw.ActionRow row_preview_command {
-                            title: "Effective Command";
-                            subtitle: "%command%";
-                            subtitle-selectable: true;
-                            use-markup: false;
-                            styles ["property", "monospace"]
+                        Adw.PreferencesGroup {
+                          accessibility {
+                            labelled-by: lbl_steam_launch_heading;
                           }
 
-                          Adw.ActionRow row_preview_dll_chain {
-                            title: "DLL Chain";
-                            subtitle: "None";
+                          Adw.ActionRow row_hook_status {
+                            title: "Steam Launch Not Linked";
+                            subtitle: "";
                             subtitle-selectable: true;
                             visible: false;
                             use-markup: false;
-                            styles ["property"]
+                          }
+
+                          Adw.ExpanderRow row_launch_preview {
+                            title: "Launch Preview";
+                            subtitle: "No launch overrides configured";
+                            expanded: false;
+                            use-markup: false;
+
+                            Adw.ActionRow row_preview_command {
+                              title: "Effective Command";
+                              subtitle: "%command%";
+                              subtitle-selectable: true;
+                              use-markup: false;
+                              styles ["property", "monospace"]
+                            }
+
+                            Adw.ActionRow row_preview_dll_chain {
+                              title: "DLL Chain";
+                              subtitle: "None";
+                              subtitle-selectable: true;
+                              visible: false;
+                              use-markup: false;
+                              styles ["property"]
+                            }
                           }
                         }
                       }
@@ -474,128 +498,133 @@ Adw.ApplicationWindow main_window {
                               }
                             }
 
-                            Revealer mod_progress_revealer {
-                              transition-type: slide_down;
-                              reveal-child: false;
+                            Box {
+                              orientation: vertical;
 
-                              child: Box {
-                                orientation: vertical;
-                                spacing: 6;
-                                styles ["progress-box"]
+                              Revealer mod_progress_revealer {
+                                transition-type: slide_down;
+                                reveal-child: false;
 
-                                Label mod_progress_label {
-                                  label: "";
-                                  xalign: 0;
-                                  ellipsize: end;
-                                  styles ["caption", "dimmed"]
-                                }
+                                child: Box {
+                                  orientation: vertical;
+                                  spacing: 6;
+                                  margin-bottom: 6;
+                                  styles ["progress-box"]
 
-                                ProgressBar mod_progress_bar {
-                                  hexpand: true;
-                                }
-                              };
-                            }
+                                  Label mod_progress_label {
+                                    label: "";
+                                    xalign: 0;
+                                    ellipsize: end;
+                                    styles ["caption", "dimmed"]
+                                  }
 
-                            Adw.PreferencesGroup {
-                              accessibility {
-                                labelled-by: lbl_graphics_mods_heading;
-                              }
-
-                              Adw.ComboRow row_mod_reshade {
-                                title: "ReShade";
-                                subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
-                                use-markup: false;
-                                model: StringList {
-                                  strings [
-                                    "Off",
-                                    "Standard",
-                                    "Addon Support"
-                                  ]
+                                  ProgressBar mod_progress_bar {
+                                    hexpand: true;
+                                  }
                                 };
                               }
 
-                              Adw.ActionRow row_mod_reshade_shaders {
-                                title: "Shader Packs";
-                                subtitle: "No shader packs installed";
-                                activatable: true;
-                                use-markup: false;
-
-                                [suffix]
-                                Image {
-                                  icon-name: "go-next-symbolic";
-                                  valign: center;
-                                  styles ["dimmed"]
-                                }
-                              }
-
-                              Adw.ExpanderRow row_mod_renodx {
-                                title: "RenoDX";
-                                subtitle: "Native HDR tone-mapping addon";
-                                show-enable-switch: true;
-                                use-markup: false;
-
-                                [suffix]
-                                Button btn_renodx_browse {
-                                  icon-name: "system-search-symbolic";
-                                  tooltip-text: "Browse RenoDX addons…";
-                                  valign: center;
-                                  visible: false;
-                                  styles ["flat"]
-
-                                  accessibility {
-                                    label: "Browse RenoDX addons";
-                                  }
+                              Adw.PreferencesGroup {
+                                accessibility {
+                                  labelled-by: lbl_graphics_mods_heading;
                                 }
 
-                                Adw.ActionRow row_mod_renodx_addon {
-                                  title: "Addon";
-                                  subtitle: "Automatic";
+                                Adw.ComboRow row_mod_reshade {
+                                  title: "ReShade";
+                                  subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
+                                  use-markup: false;
+                                  model: StringList {
+                                    strings [
+                                      "Off",
+                                      "Standard",
+                                      "Addon Support"
+                                    ]
+                                  };
+                                }
+
+                                Adw.ActionRow row_mod_reshade_shaders {
+                                  title: "Shader Packs";
+                                  subtitle: "No shader packs installed";
                                   activatable: true;
                                   use-markup: false;
 
                                   [suffix]
-                                  Box {
-                                    orientation: horizontal;
-                                    spacing: 6;
+                                  Image {
+                                    icon-name: "go-next-symbolic";
                                     valign: center;
+                                    styles ["dimmed"]
+                                  }
+                                }
 
-                                    Button btn_renodx_addon_reset {
-                                      icon-name: "edit-undo-symbolic";
-                                      tooltip-text: "Use automatic match";
-                                      valign: center;
-                                      visible: false;
-                                      styles ["flat"]
+                                Adw.ExpanderRow row_mod_renodx {
+                                  title: "RenoDX";
+                                  subtitle: "Native HDR tone-mapping addon";
+                                  show-enable-switch: true;
+                                  use-markup: false;
 
-                                      accessibility {
-                                        label: "Reset RenoDX addon to automatic match";
-                                      }
+                                  [suffix]
+                                  Button btn_renodx_browse {
+                                    icon-name: "system-search-symbolic";
+                                    tooltip-text: "Browse RenoDX addons…";
+                                    valign: center;
+                                    visible: false;
+                                    styles ["flat"]
+
+                                    accessibility {
+                                      label: "Browse RenoDX addons";
                                     }
+                                  }
 
-                                    Image {
-                                      icon-name: "go-next-symbolic";
+                                  Adw.ActionRow row_mod_renodx_addon {
+                                    title: "Addon";
+                                    subtitle: "Automatic";
+                                    activatable: true;
+                                    use-markup: false;
+
+                                    [suffix]
+                                    Box {
+                                      orientation: horizontal;
+                                      spacing: 6;
                                       valign: center;
-                                      styles ["dimmed"]
+
+                                      Button btn_renodx_addon_reset {
+                                        icon-name: "edit-undo-symbolic";
+                                        tooltip-text: "Use automatic match";
+                                        valign: center;
+                                        visible: false;
+                                        styles ["flat"]
+
+                                        accessibility {
+                                          label: "Reset RenoDX addon to automatic match";
+                                        }
+                                      }
+
+                                      Image {
+                                        icon-name: "go-next-symbolic";
+                                        valign: center;
+                                        styles ["dimmed"]
+                                      }
                                     }
                                   }
                                 }
-                              }
 
-                              Adw.ExpanderRow row_mod_optiscaler {
-                                title: "OptiScaler";
-                                subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
-                                show-enable-switch: true;
-                                use-markup: false;
-
-                                Adw.SwitchRow row_mod_alt_proxy {
-                                  title: "Alt Proxy Fallback (winmm.dll)";
-                                  subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
+                                Adw.ExpanderRow row_mod_optiscaler {
+                                  title: "OptiScaler";
+                                  subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
+                                  show-enable-switch: true;
                                   use-markup: false;
-                                }
 
-                                Adw.SwitchRow row_mod_optiscaler_nvapi {
-                                  title: "Expose DLSS on AMD/Intel (NVAPI)";
-                                  subtitle: "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games";
-                                  use-markup: false;
+                                  Adw.SwitchRow row_mod_alt_proxy {
+                                    title: "Alt Proxy Fallback (winmm.dll)";
+                                    subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
+                                    use-markup: false;
+                                  }
+
+                                  Adw.SwitchRow row_mod_optiscaler_nvapi {
+                                    title: "Expose DLSS on AMD/Intel (NVAPI)";
+                                    subtitle: "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games";
+                                    use-markup: false;
+                                  }
                                 }
                               }
                             }

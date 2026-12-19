@@ -458,12 +458,14 @@ func (d *Detail) updateHookStatus() {
 		return
 	}
 	hasOverrides := !d.currentCfg.IsDefault()
+	hooked := steam.IsHooked(d.current.Game.LaunchOptions)
 	d.preview.renderHookStatus(d.current.Game.LaunchOptions, hasOverrides)
 
 	if d.btnAutoHook != nil {
+		d.btnAutoHook.SetVisible(!hooked)
 		canAutoHook := !d.hookBusy &&
 			(d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != "") &&
-			!steam.IsHooked(d.current.Game.LaunchOptions)
+			!hooked
 		d.btnAutoHook.SetSensitive(canAutoHook)
 	}
 }
