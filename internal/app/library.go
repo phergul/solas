@@ -19,11 +19,14 @@ import (
 // ErrGameNotFound indicates that an AppID is not installed in any scanned Steam library.
 var ErrGameNotFound = errors.New("not found in Steam libraries")
 
-// ScannedGame bundles Steam library discovery, PE inspection, and RenoDX catalog matching.
+// ScannedGame bundles Steam library discovery, PE inspection, RenoDX catalog matching,
+// and deployed mod drift status.
 type ScannedGame struct {
 	Game     steam.Game           `json:"game"`
 	Analysis inspect.Analysis     `json:"analysis"`
 	RenoDX   *catalog.RenoDXMatch `json:"renodx,omitempty"`
+	Applied  bool                 `json:"applied,omitempty"`
+	Drift    *apply.DriftReport   `json:"drift,omitempty"`
 }
 
 // ScanGames discovers installed Steam games, optionally restricting to steamRoot.
@@ -34,8 +37,15 @@ func ScanGames(steamRoot string) ([]steam.Game, error) {
 	return steam.Scan()
 }
 
-// ScanLibrary scans Steam libraries, inspects installed binaries, and matches RenoDX addons.
+// ScanLibrary scans Steam libraries, inspects installed binaries, matches RenoDX addons,
+// and checks deployed mod manifests for drift using the default backups directory.
 func ScanLibrary(ctx context.Context, steamRoot string) ([]ScannedGame, error) {
+	return ScanLibraryWithBackups(ctx, steamRoot, "")
+}
+
+// ScanLibraryWithBackups scans Steam libraries, inspects installed binaries, matches RenoDX addons,
+// and checks deployed mod manifests for drift under backupDir (or default XDG backups when empty).
+func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([]ScannedGame, error) {
 	games, err := ScanGames(steamRoot)
 	if err != nil {
 		return nil, err
@@ -45,21 +55,37 @@ func ScanLibrary(ctx context.Context, steamRoot string) ([]ScannedGame, error) {
 	}
 
 	dirs := make([]string, len(games))
+	appIDs := make([]string, len(games))
 	for i, g := range games {
 		dirs[i] = g.InstallDir
+		appIDs[i] = g.AppID
 	}
 	analyses := inspect.AnalyzeAll(ctx, dirs)
 	catIdx := LoadRenoDXCatalog(ctx)
 	matcher := catIdx.NewRenoDXMatcher()
 
+	var modStates []apply.State
+	if mgr, mgrErr := OpenBackupManager(backupDir); mgrErr == nil {
+		modStates = mgr.CheckAllStatus(ctx, appIDs)
+	} else {
+		slog.Warn("failed to open backup manager during scan", "err", mgrErr)
+	}
+
 	entries := make([]ScannedGame, len(games))
 	for i := range games {
 		g := games[i]
-		entries[i] = ScannedGame{
+		entry := ScannedGame{
 			Game:     g,
 			Analysis: analyses[i],
 			RenoDX:   matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analyses[i]),
 		}
+		if i < len(modStates) && modStates[i].Applied {
+			entry.Applied = true
+			if modStates[i].IsDrifted() {
+				entry.Drift = modStates[i].Drift
+			}
+		}
+		entries[i] = entry
 	}
 	return entries, nil
 }

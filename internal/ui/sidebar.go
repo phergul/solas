@@ -28,6 +28,7 @@ type sidebarRowWidgets struct {
 	fallbackIcon *gtk.Image
 	nameLbl      *gtk.Label
 	subLbl       *gtk.Label
+	driftIcon    *gtk.Image
 	appID        string
 	capsule      string
 }
@@ -279,6 +280,8 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.capsule = ""
 		rw.nameLbl.SetText("")
 		rw.subLbl.SetVisible(false)
+		rw.driftIcon.SetVisible(false)
+		rw.driftIcon.SetTooltipText("")
 		rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
 		rw.pic.SetVisible(false)
 		rw.fallbackIcon.SetVisible(true)
@@ -295,6 +298,18 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.subLbl.SetVisible(true)
 	} else {
 		rw.subLbl.SetVisible(false)
+	}
+
+	if entry.Drifted {
+		tip := "Deployed mod files drifted. Select game to re-apply."
+		if entry.DriftSummary != "" {
+			tip = "Deployed mod files drifted (" + entry.DriftSummary + "). Select game to re-apply."
+		}
+		rw.driftIcon.SetTooltipText(tip)
+		rw.driftIcon.SetVisible(true)
+	} else {
+		rw.driftIcon.SetVisible(false)
+		rw.driftIcon.SetTooltipText("")
 	}
 
 	if rw.capsule == "" {
@@ -427,6 +442,24 @@ func (s *Sidebar) UpdateAnalysis(appID string, analysis inspect.Analysis) {
 	}
 	if entry, ok := s.entriesByID[appID]; ok {
 		entry.Analysis = analysis
+		s.entriesByID[appID] = entry
+		if rw := s.boundByAppID[appID]; rw != nil {
+			s.bindRowWidgets(rw, appID)
+		}
+	}
+}
+
+func (s *Sidebar) UpdateDrift(appID string, drifted bool, summary string) {
+	for i := range s.allEntries {
+		if s.allEntries[i].Game.AppID == appID {
+			s.allEntries[i].Drifted = drifted
+			s.allEntries[i].DriftSummary = summary
+			break
+		}
+	}
+	if entry, ok := s.entriesByID[appID]; ok {
+		entry.Drifted = drifted
+		entry.DriftSummary = summary
 		s.entriesByID[appID] = entry
 		if rw := s.boundByAppID[appID]; rw != nil {
 			s.bindRowWidgets(rw, appID)
@@ -594,11 +627,19 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 
 	outer.Append(&textBox.Widget)
 
+	driftIcon := gtk.NewImageFromIconName("dialog-warning-symbolic")
+	driftIcon.SetPixelSize(16)
+	driftIcon.SetValign(gtk.AlignCenterValue)
+	driftIcon.AddCssClass("sidebar-drift-icon")
+	driftIcon.SetVisible(false)
+	outer.Append(&driftIcon.Widget)
+
 	return outer, &sidebarRowWidgets{
 		pic:          pic,
 		fallbackIcon: fallbackIcon,
 		nameLbl:      nameLbl,
 		subLbl:       subLbl,
+		driftIcon:    driftIcon,
 	}
 }
 

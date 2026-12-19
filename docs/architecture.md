@@ -12,7 +12,7 @@ Two `CGO_ENABLED=0` Go binaries keep GTK4/Libadwaita out of the launch-wrapper a
 | :--- | :--- | :--- |
 | **Discovery & Inspection** | Steam libraries, artwork, `compatdata`, PE binary analysis, Linux host probe | Nothing (read-only) |
 | **Catalog & Artifacts** | Remote manifests (`EffectPackages.ini`, RenoDX index, GitHub releases), ReShade/OptiScaler/shader pack/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
-| **Game Files & DLL Injection** | Proxy chaining, `OptiScaler.ini` / `ReShade.ini` patching, atomic backup & restore | Game install dir, `~/.local/share/solas/backups/` |
+| **Game Files & DLL Injection** | Proxy chaining, `OptiScaler.ini` / `ReShade.ini` patching, atomic backup, drift detection & restore | Game install dir, `~/.local/share/solas/backups/` |
 | **Wine / Proton Prefix** | `user.reg` `[Software\\Wine\\DllOverrides]`, prefix AppData configs (e.g. UE `Engine.ini`) | `compatdata/<appid>/pfx/` |
 | **Launch Environment & Wrappers** | HDR/Proton env vars, `gamescope`/`gamemoderun`/`mangohud`, extra game args | Nothing (runtime `execve`) |
 | **Launcher / Compatibility Integration** | `localconfig.vdf` `LaunchOptions` hook or `compatibilitytools.d` wrapper | Steam config (explicit user action) |

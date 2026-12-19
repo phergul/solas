@@ -10,7 +10,8 @@ import (
 	"github.com/phergul/solas/internal/config"
 )
 
-// Status checks whether appID currently has an active Solas deployment manifest.
+// Status checks whether appID currently has an active Solas deployment manifest
+// and verifies whether deployed mod files on disk still match it.
 func (m *Manager) Status(appID string) (State, error) {
 	path, err := ManifestPath(m.BackupsDir, appID)
 	if err != nil {
@@ -23,11 +24,18 @@ func (m *Manager) Status(appID string) (State, error) {
 		}
 		return State{}, err
 	}
-	return State{
+	st := State{
 		Applied:      true,
 		Manifest:     manifest,
 		ManifestPath: path,
-	}, nil
+	}
+	drift, driftErr := CheckDrift(manifest)
+	if driftErr != nil {
+		slog.Warn("failed to check mod drift", "app_id", appID, "target_dir", manifest.TargetDir, "err", driftErr)
+	} else if drift.Drifted {
+		st.Drift = &drift
+	}
+	return st, nil
 }
 
 // Restore reverses all file deployments and Wine user.reg overrides recorded in appID's

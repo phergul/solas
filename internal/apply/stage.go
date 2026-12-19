@@ -57,6 +57,13 @@ func (s *fileStager) stageFile(relPath, provider, role string, isINI bool) (Mani
 		prev.RelPath = relPath
 		prev.Provider = provider
 		prev.Role = role
+		if !isINI && prev.AppliedSHA256 != "" {
+			updated, err := s.refreshDriftedBackup(prev)
+			if err != nil {
+				return ManifestFile{}, err
+			}
+			prev = updated
+		}
 		return prev, nil
 	}
 
@@ -105,6 +112,63 @@ func (s *fileStager) stageFile(relPath, provider, role string, isINI bool) (Mani
 		OriginalSHA256: origSHA,
 		OriginalMode:   fi.Mode().Perm(),
 	}, nil
+}
+
+// refreshDriftedBackup preserves a Steam-updated or newly-added game file on disk before
+// re-applying over a drifted deployment so a later Restore recovers the updated game original.
+func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, error) {
+	dstPath := filepath.Join(s.targetDir, prev.RelPath)
+	lfi, lstatErr := os.Lstat(dstPath)
+	if lstatErr != nil {
+		if errors.Is(lstatErr, os.ErrNotExist) {
+			return prev, nil
+		}
+		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", dstPath, lstatErr)
+	}
+	fi := lfi
+	if lfi.Mode()&os.ModeSymlink != 0 {
+		targetFI, statErr := os.Stat(dstPath)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return prev, nil
+			}
+			return ManifestFile{}, fmt.Errorf("target path %s is a broken symlink: %w", dstPath, statErr)
+		}
+		fi = targetFI
+	}
+	if fi.IsDir() {
+		return ManifestFile{}, fmt.Errorf("target path %s is a directory", dstPath)
+	}
+
+	dstSHA, hashErr := fetch.SHA256File(dstPath)
+	if hashErr != nil {
+		return ManifestFile{}, fmt.Errorf("hash target file %s: %w", dstPath, hashErr)
+	}
+	if strings.EqualFold(dstSHA, prev.AppliedSHA256) {
+		return prev, nil
+	}
+	if prev.Action == ActionReplaced && prev.OriginalSHA256 != "" && strings.EqualFold(dstSHA, prev.OriginalSHA256) {
+		return prev, nil
+	}
+
+	backupName := prev.BackupFile
+	isNewBackup := backupName == ""
+	if isNewBackup {
+		backupName = prev.RelPath
+	}
+	backupDst := filepath.Join(s.backupFilesDir, backupName)
+	newOrigSHA, copyErr := copyFileAtomic(dstPath, backupDst, fi.Mode().Perm())
+	if copyErr != nil {
+		return ManifestFile{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, copyErr)
+	}
+	if isNewBackup {
+		s.createdBackupFiles = append(s.createdBackupFiles, backupDst)
+	}
+	prev.Action = ActionReplaced
+	prev.BackupFile = backupName
+	prev.OriginalSHA256 = newOrigSHA
+	prev.OriginalMode = fi.Mode().Perm()
+	return prev, nil
 }
 
 func (m *Manager) rollbackIfFresh(appID string, prevManifest *Manifest, applyErr error) (ApplyResult, error) {

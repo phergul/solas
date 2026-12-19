@@ -64,6 +64,7 @@ type Detail struct {
 	showError         errorDialogPresenter
 	onEntryUpdated    func(GameEntry)
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis)
+	onDriftUpdated    func(appID string, drifted bool, summary string)
 
 	hasCurrent bool
 	current    GameEntry
@@ -103,6 +104,7 @@ func newDetail(
 	showError errorDialogPresenter,
 	onEntryUpdated func(GameEntry),
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis),
+	onDriftUpdated func(appID string, drifted bool, summary string),
 	onOpenShaders func(),
 ) *Detail {
 	d := &Detail{
@@ -117,6 +119,7 @@ func newDetail(
 		showError:         showError,
 		onEntryUpdated:    onEntryUpdated,
 		onAnalysisUpdated: onAnalysisUpdated,
+		onDriftUpdated:    onDriftUpdated,
 	}
 	d.artSlot.init(d.applyPendingHeroArt)
 	d.onSaveTimer = func(_ uintptr) bool {
@@ -178,6 +181,7 @@ func newDetail(
 		d.handleAnalysisRefreshed,
 		d.handleModBusyChanged,
 		d.handleModsRestored,
+		d.handleDriftChanged,
 	)
 	d.wireActionButtons()
 
@@ -203,6 +207,9 @@ func (d *Detail) ShowEmpty(title, description string) {
 	}
 	if d.preview != nil {
 		d.preview.renderWarnings(nil)
+	}
+	if d.modOps != nil {
+		d.modOps.popdownDrift()
 	}
 	if d.emptyPage != nil {
 		if title != "" {
@@ -447,6 +454,16 @@ func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis
 	d.current.Analysis = analysis
 	d.preview.renderInspection(d.current)
 	d.refreshPreview()
+}
+
+func (d *Detail) handleDriftChanged(appID string, drifted bool, summary string) {
+	if d.hasCurrent && d.current.Game.AppID == appID {
+		d.current.Drifted = drifted
+		d.current.DriftSummary = summary
+	}
+	if d.onDriftUpdated != nil {
+		d.onDriftUpdated(appID, drifted, summary)
+	}
 }
 
 func (d *Detail) updateHookStatus() {

@@ -51,9 +51,10 @@ func (d *Detail) wireActionButtons() {
 			d.FlushPendingSave()
 
 			hasPendingMods := d.modOps != nil && d.modOps.hasPendingChanges()
+			hasDrift := d.modOps != nil && d.modOps.hasDrift()
 			needsSteamLink := !d.currentCfg.IsDefault() && !steam.IsHooked(d.current.Game.LaunchOptions)
-			if (hasPendingMods || needsSteamLink) && d.parentWindow != nil {
-				d.confirmPlayWithWarnings(hasPendingMods, needsSteamLink)
+			if (hasPendingMods || hasDrift || needsSteamLink) && d.parentWindow != nil {
+				d.confirmPlayWithWarnings(hasPendingMods, hasDrift, needsSteamLink)
 				return
 			}
 			d.launchCurrentGame()
@@ -215,16 +216,28 @@ func (d *Detail) launchCurrentGame() {
 	d.toast("Launching " + d.current.Game.Name + " via Steam")
 }
 
-func (d *Detail) confirmPlayWithWarnings(hasPendingMods, needsSteamLink bool) {
+func (d *Detail) confirmPlayWithWarnings(hasPendingMods, hasDrift, needsSteamLink bool) {
 	if d.playWarnDialog != nil {
 		return
 	}
 	var heading, body string
 	switch {
+	case hasDrift && needsSteamLink:
+		heading = "Mod Files Drifted and Steam Not Linked"
+		body = fmt.Sprintf(
+			"Deployed mod files for %s changed on disk and Steam launch options are not linked to Solas. Re-apply mods and link Steam before launching so all settings take effect.",
+			d.current.Game.Name,
+		)
 	case hasPendingMods && needsSteamLink:
 		heading = "Unapplied Changes and Steam Not Linked"
 		body = fmt.Sprintf(
 			"%s has unapplied mod changes and Steam launch options are not linked to Solas. Your mod and runtime settings will not take effect until you apply mods and link Steam.",
+			d.current.Game.Name,
+		)
+	case hasDrift:
+		heading = "Mod Files Drifted"
+		body = fmt.Sprintf(
+			"Deployed mod files for %s were modified or removed (likely by a Steam update). Launch anyway without re-applying?",
 			d.current.Game.Name,
 		)
 	case hasPendingMods:

@@ -17,6 +17,7 @@ func runScan(args []string) int {
 	fs.SetOutput(os.Stderr)
 	asJSON := fs.Bool("json", false, "output scan results as JSON")
 	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
+	backupDir := fs.String("backup-dir", "", "override Solas backups directory")
 
 	if err := fs.Parse(reorderFlagsFirst(args, fs)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -32,7 +33,7 @@ func runScan(args []string) int {
 	ctx, stop := cliContext()
 	defer stop()
 
-	entries, err := app.ScanLibrary(ctx, *steamRoot)
+	entries, err := app.ScanLibraryWithBackups(ctx, *steamRoot, *backupDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "solas scan: %v\n", err)
 		return 1
@@ -57,7 +58,8 @@ func runScan(args []string) int {
 
 func printScanTable(w io.Writer, entries []app.ScannedGame) {
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "APPID\tNAME\tARCH\tAPI\tENGINE\tUPSCALERS\tRENODX\tANTI-CHEAT\tEXECUTABLE")
+	fmt.Fprintln(tw, "APPID\tNAME\tARCH\tAPI\tENGINE\tUPSCALERS\tRENODX\tANTI-CHEAT\tMODS\tEXECUTABLE")
+	driftedCount := 0
 	for _, e := range entries {
 		arch := string(e.Analysis.Arch)
 		if e.Analysis.IsNativeLinux {
@@ -81,12 +83,21 @@ func printScanTable(w io.Writer, entries []app.ScannedGame) {
 			}
 		}
 		antiCheat := joinStringTypes(e.Analysis.AntiCheat, ",", "-")
+		mods := "-"
+		if e.Applied {
+			if e.Drift != nil && e.Drift.Drifted {
+				mods = "Drifted"
+				driftedCount++
+			} else {
+				mods = "Applied"
+			}
+		}
 		exe := e.Analysis.PrimaryRelExe
 		if exe == "" {
 			exe = "-"
 		}
 
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			e.Game.AppID,
 			e.Game.Name,
 			arch,
@@ -95,8 +106,14 @@ func printScanTable(w io.Writer, entries []app.ScannedGame) {
 			upscalers,
 			renodx,
 			antiCheat,
+			mods,
 			exe,
 		)
 	}
 	_ = tw.Flush()
+	if driftedCount == 1 {
+		fmt.Fprintln(w, "\n1 game has drifted mod files. Run 'solas preview <appid>' to inspect or 'solas apply <appid>' to re-apply.")
+	} else if driftedCount > 1 {
+		fmt.Fprintf(w, "\n%d games have drifted mod files. Run 'solas preview <appid>' to inspect or 'solas apply <appid>' to re-apply.\n", driftedCount)
+	}
 }

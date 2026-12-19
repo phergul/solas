@@ -488,6 +488,34 @@ Adw.ApplicationWindow main_window {
                                   valign: center;
                                   styles ["caption", "status-pill"]
                                 }
+
+                                MenuButton btn_drift_details {
+                                  visible: false;
+                                  valign: center;
+                                  tooltip-text: "Inspect drifted mod files";
+                                  popover: mod_drift_popover;
+                                  styles ["flat", "drift-pill-button"]
+
+                                  accessibility {
+                                    label: "Drifted mod files details";
+                                  }
+
+                                  child: Box {
+                                    orientation: horizontal;
+                                    spacing: 5;
+                                    valign: center;
+
+                                    Image {
+                                      icon-name: "info-outline-symbolic";
+                                      pixel-size: 13;
+                                    }
+
+                                    Label {
+                                      label: "Drifted";
+                                      styles ["caption"]
+                                    }
+                                  };
+                                }
                               }
 
                               Box {
@@ -827,6 +855,47 @@ Popover existing_launch_opts_popover {
 
     Label {
       label: "Set in Steam replaces these options after backing up localconfig.vdf.";
+      xalign: 0;
+      wrap: true;
+      max-width-chars: 52;
+      styles ["caption", "dimmed"]
+    }
+  };
+}
+
+Popover mod_drift_popover {
+  autohide: true;
+  has-arrow: true;
+
+  child: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-top: 6;
+    margin-bottom: 6;
+    margin-start: 8;
+    margin-end: 8;
+
+    Label {
+      label: "Drifted Mod Files";
+      xalign: 0;
+      styles ["heading"]
+    }
+
+    Box {
+      styles ["existing-opts-code"]
+
+      Label lbl_mod_drift_details {
+        label: "";
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+        max-width-chars: 52;
+        styles ["monospace"]
+      }
+    }
+
+    Label lbl_mod_drift_hint {
+      label: "Re-apply restores mod files and updates backups, or Restore reverts to original game files.";
       xalign: 0;
       wrap: true;
       max-width-chars: 52;

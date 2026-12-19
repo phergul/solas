@@ -11,11 +11,14 @@ import (
 	"github.com/phergul/solas/internal/steam"
 )
 
-// GameEntry pairs read-only Steam discovery metadata with binary inspection and catalog matches.
+// GameEntry pairs read-only Steam discovery metadata with binary inspection, catalog matches,
+// and deployed mod drift status.
 type GameEntry struct {
-	Game     steam.Game
-	Analysis inspect.Analysis
-	RenoDX   *catalog.RenoDXMatch
+	Game         steam.Game
+	Analysis     inspect.Analysis
+	RenoDX       *catalog.RenoDXMatch
+	Drifted      bool
+	DriftSummary string
 }
 
 // ScanFunc loads read-only Steam games and binary analyses for the UI to present.
@@ -23,10 +26,13 @@ type ScanFunc func(ctx context.Context) ([]GameEntry, error)
 
 // ModStatus summarizes the persisted deployment state for a game.
 type ModStatus struct {
-	Applied   bool
-	Summary   string
-	Signature string
-	Files     []string
+	Applied          bool
+	Summary          string
+	Signature        string
+	Files            []string
+	Drifted          bool
+	DriftSummary     string
+	TargetDirMissing bool
 }
 
 // ApplyOutcome reports the result of an ApplyMods or RestoreMods action.

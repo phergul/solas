@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/phergul/solas/internal/app"
+	"github.com/phergul/solas/internal/apply"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
@@ -22,6 +23,8 @@ type previewOutput struct {
 	Analysis   *inspect.Analysis    `json:"analysis,omitempty"`
 	RenoDX     *catalog.RenoDXMatch `json:"renodx,omitempty"`
 	Configured bool                 `json:"configured"`
+	Applied    bool                 `json:"applied"`
+	Drift      *apply.DriftReport   `json:"drift,omitempty"`
 	Config     config.GameConfig    `json:"config"`
 	Plan       planner.Plan         `json:"plan"`
 	Command    string               `json:"command_preview"`
@@ -34,6 +37,7 @@ func runPreview(args []string) int {
 	asJSON := fs.Bool("json", false, "output plan preview as JSON")
 	steamRoot := fs.String("steam-root", "", "explicit Steam root directory to scan")
 	configDir := fs.String("config-dir", "", "override Solas config directory")
+	backupDir := fs.String("backup-dir", "", "override Solas backups directory")
 
 	// Allow <appid> either before or after flags (e.g. `solas preview 1091500 --json`).
 	reordered := reorderFlagsFirst(args, fs)
@@ -89,12 +93,23 @@ func runPreview(args []string) int {
 		plan = planner.Build(cfg, analysis)
 	}
 
+	var modState apply.State
+	if mgr, mgrErr := app.OpenBackupManager(*backupDir); mgrErr == nil {
+		if st, stErr := mgr.Status(appID); stErr == nil {
+			modState = st
+		} else {
+			fmt.Fprintf(os.Stderr, "solas preview: warning: failed to check mod status for %s: %v\n", appID, stErr)
+		}
+	}
+
 	if *asJSON {
 		out := previewOutput{
 			AppID:      appID,
 			Game:       foundGame,
 			RenoDX:     renodxMatch,
 			Configured: configured,
+			Applied:    modState.Applied,
+			Drift:      modState.Drift,
 			Config:     cfg,
 			Plan:       plan,
 			Command:    plan.CommandPreview(),
@@ -111,11 +126,11 @@ func runPreview(args []string) int {
 		return 0
 	}
 
-	printPreview(os.Stdout, appID, foundGame, analysis, renodxMatch, configured, plan)
+	printPreview(os.Stdout, appID, foundGame, analysis, renodxMatch, configured, modState, plan)
 	return 0
 }
 
-func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, renodxMatch *catalog.RenoDXMatch, configured bool, plan planner.Plan) {
+func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, renodxMatch *catalog.RenoDXMatch, configured bool, modState apply.State, plan planner.Plan) {
 	if game != nil {
 		fmt.Fprintf(w, "Game:             %s (AppID %s)\n", game.Name, appID)
 		if analysis.TargetDir != "" {
@@ -152,6 +167,15 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 		fmt.Fprintln(w, "Config State:     Default (unconfigured)")
 	}
 
+	switch {
+	case !modState.Applied:
+		fmt.Fprintln(w, "Mod State:        Not applied")
+	case modState.IsDrifted():
+		fmt.Fprintf(w, "Mod State:        Drifted (%s)\n", modState.Drift.Summary())
+	default:
+		fmt.Fprintln(w, "Mod State:        Applied")
+	}
+
 	fmt.Fprintf(w, "DLL Chain:        %s\n", plan.DLLChainSummary())
 	if plan.WineDLLOverrides != "" {
 		fmt.Fprintf(w, "WINEDLLOVERRIDES: %s\n", plan.WineDLLOverrides)
@@ -175,10 +199,17 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 
 	fmt.Fprintf(w, "Command Preview:  %s\n", plan.CommandPreview())
 
-	if len(plan.Warnings) > 0 {
+	if len(plan.Warnings) > 0 || modState.IsDrifted() {
 		fmt.Fprintln(w, "Warnings:")
 		for _, warn := range plan.Warnings {
 			fmt.Fprintf(w, "  [%s] %s\n", strings.ToUpper(string(warn.Severity)), warn.Message)
+		}
+		if modState.IsDrifted() {
+			if modState.Drift.TargetDirMissing {
+				fmt.Fprintf(w, "  [WARN] Deployed mod target directory is missing; run 'solas restore %s' to clear stale backups.\n", appID)
+			} else {
+				fmt.Fprintf(w, "  [WARN] Deployed mod files drifted (%s); run 'solas apply %s' to re-apply.\n", modState.Drift.Summary(), appID)
+			}
 		}
 	}
 }

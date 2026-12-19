@@ -58,10 +58,17 @@ func scanLibraryForUI(ctx context.Context) ([]ui.GameEntry, error) {
 	slog.Info("Steam library scan complete", "games", len(scanned))
 	entries := make([]ui.GameEntry, len(scanned))
 	for i, s := range scanned {
+		drifted := s.Applied && s.Drift != nil && s.Drift.Drifted
+		driftSummary := ""
+		if drifted {
+			driftSummary = s.Drift.Summary()
+		}
 		entries[i] = ui.GameEntry{
-			Game:     s.Game,
-			Analysis: s.Analysis,
-			RenoDX:   s.RenoDX,
+			Game:         s.Game,
+			Analysis:     s.Analysis,
+			RenoDX:       s.RenoDX,
+			Drifted:      drifted,
+			DriftSummary: driftSummary,
 		}
 	}
 	return entries, nil
@@ -377,10 +384,16 @@ func modStatusFromState(state apply.State) ui.ModStatus {
 	if sig == "" {
 		sig = state.Manifest.PlanSummary
 	}
-	return ui.ModStatus{
+	status := ui.ModStatus{
 		Applied:   true,
 		Summary:   state.Manifest.PlanSummary,
 		Signature: sig,
 		Files:     files,
 	}
+	if state.IsDrifted() {
+		status.Drifted = true
+		status.DriftSummary = state.Drift.Summary()
+		status.TargetDirMissing = state.Drift.TargetDirMissing
+	}
+	return status
 }

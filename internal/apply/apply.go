@@ -91,9 +91,15 @@ type RestoreResult struct {
 
 // State reports whether Solas currently has an applied deployment manifest for a game.
 type State struct {
-	Applied      bool      `json:"applied"`
-	Manifest     *Manifest `json:"manifest,omitempty"`
-	ManifestPath string    `json:"manifest_path,omitempty"`
+	Applied      bool         `json:"applied"`
+	Manifest     *Manifest    `json:"manifest,omitempty"`
+	ManifestPath string       `json:"manifest_path,omitempty"`
+	Drift        *DriftReport `json:"drift,omitempty"`
+}
+
+// IsDrifted reports whether this applied deployment has drifted from its recorded manifest.
+func (s State) IsDrifted() bool {
+	return s.Applied && s.Drift != nil && s.Drift.Drifted
 }
 
 // NewManager creates a Manager with explicit paths and artifact resolver.

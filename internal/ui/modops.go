@@ -23,21 +23,25 @@ type modOpResult struct {
 
 // detailModOps manages async Apply/Restore buttons, deployment status display, and anti-cheat confirmation.
 type detailModOps struct {
-	parentWindow  *adw.ApplicationWindow
-	appCtx        context.Context
-	actions       Actions
-	notifyToast   func(string)
-	showError     errorDialogPresenter
-	getState      func() (GameEntry, config.GameConfig, bool)
-	onAnalysis    func(appID string, analysis inspect.Analysis)
-	onBusyChanged func(busy bool)
-	onRestored    func(appID string)
+	parentWindow   *adw.ApplicationWindow
+	appCtx         context.Context
+	actions        Actions
+	notifyToast    func(string)
+	showError      errorDialogPresenter
+	getState       func() (GameEntry, config.GameConfig, bool)
+	onAnalysis     func(appID string, analysis inspect.Analysis)
+	onBusyChanged  func(busy bool)
+	onRestored     func(appID string)
+	onDriftChanged func(appID string, drifted bool, summary string)
 
-	btnApply      *gtk.Button
-	btnRestore    *gtk.Button
-	lblModStatus  *gtk.Label
-	spinnerStatus *adw.Spinner
-	progress      *progressView
+	btnApply        *gtk.Button
+	btnRestore      *gtk.Button
+	lblModStatus    *gtk.Label
+	btnDriftDetails *gtk.MenuButton
+	lblDriftDetails *gtk.Label
+	lblDriftHint    *gtk.Label
+	spinnerStatus   *adw.Spinner
+	progress        *progressView
 
 	busy          bool
 	busyAppID     string
@@ -70,23 +74,34 @@ func newDetailModOps(
 	onAnalysis func(appID string, analysis inspect.Analysis),
 	onBusyChanged func(busy bool),
 	onRestored func(appID string),
+	onDriftChanged func(appID string, drifted bool, summary string),
 ) *detailModOps {
 	m := &detailModOps{
-		parentWindow:  parentWindow,
-		appCtx:        appCtx,
-		actions:       actions,
-		notifyToast:   notifyToast,
-		showError:     showError,
-		getState:      getState,
-		onAnalysis:    onAnalysis,
-		onBusyChanged: onBusyChanged,
-		onRestored:    onRestored,
+		parentWindow:   parentWindow,
+		appCtx:         appCtx,
+		actions:        actions,
+		notifyToast:    notifyToast,
+		showError:      showError,
+		getState:       getState,
+		onAnalysis:     onAnalysis,
+		onBusyChanged:  onBusyChanged,
+		onRestored:     onRestored,
+		onDriftChanged: onDriftChanged,
 	}
 
 	m.btnApply = getButton(builder, "btn_apply_mods")
 	m.btnRestore = getButton(builder, "btn_restore_mods")
 	if obj := builder.GetObject("lbl_mod_status"); obj != nil {
 		m.lblModStatus = gtk.LabelNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("btn_drift_details"); obj != nil {
+		m.btnDriftDetails = gtk.MenuButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("lbl_mod_drift_details"); obj != nil {
+		m.lblDriftDetails = gtk.LabelNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("lbl_mod_drift_hint"); obj != nil {
+		m.lblDriftHint = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("spinner_mod_status"); obj != nil {
 		m.spinnerStatus = adw.SpinnerNewFromInternalPtr(obj.GoPointer())
@@ -117,35 +132,43 @@ func newDetailModOps(
 func (m *detailModOps) wireButtons() {
 	if m.btnApply != nil {
 		m.cbApplyClicked = func(_ gtk.Button) {
-			if m.busy || m.actions.ApplyMods == nil || m.getState == nil {
-				return
-			}
-			entry, cfg, ok := m.getState()
-			if !ok {
-				return
-			}
-			if entry.Analysis.HasAntiCheat() && cfg.Mods.AnyEnabled() {
-				m.confirmAntiCheatApply(entry, cfg)
-				return
-			}
-			m.startApply(entry, cfg, false)
+			m.triggerApply()
 		}
 		m.btnApply.ConnectClicked(&m.cbApplyClicked)
 	}
 
 	if m.btnRestore != nil {
 		m.cbRestoreClicked = func(_ gtk.Button) {
-			if m.busy || m.actions.RestoreMods == nil || m.getState == nil {
-				return
-			}
-			entry, _, ok := m.getState()
-			if !ok {
-				return
-			}
-			m.startRestore(entry)
+			m.triggerRestore()
 		}
 		m.btnRestore.ConnectClicked(&m.cbRestoreClicked)
 	}
+}
+
+func (m *detailModOps) triggerApply() {
+	if m.busy || m.actions.ApplyMods == nil || m.getState == nil {
+		return
+	}
+	entry, cfg, ok := m.getState()
+	if !ok {
+		return
+	}
+	if entry.Analysis.HasAntiCheat() && cfg.Mods.AnyEnabled() {
+		m.confirmAntiCheatApply(entry, cfg)
+		return
+	}
+	m.startApply(entry, cfg, false)
+}
+
+func (m *detailModOps) triggerRestore() {
+	if m.busy || m.actions.RestoreMods == nil || m.getState == nil {
+		return
+	}
+	entry, _, ok := m.getState()
+	if !ok {
+		return
+	}
+	m.startRestore(entry)
 }
 
 func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameConfig) {
@@ -179,6 +202,7 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 }
 
 func (m *detailModOps) loadForGame(appID string) {
+	m.popdownDrift()
 	m.currentAppID = appID
 	m.currentStatus = ModStatus{Applied: false}
 
@@ -189,6 +213,15 @@ func (m *detailModOps) loadForGame(appID string) {
 			return
 		}
 		m.currentStatus = status
+		if m.onDriftChanged != nil {
+			m.onDriftChanged(appID, status.Applied && status.Drifted, status.DriftSummary)
+		}
+	}
+}
+
+func (m *detailModOps) popdownDrift() {
+	if m.btnDriftDetails != nil {
+		m.btnDriftDetails.Popdown()
 	}
 }
 
@@ -196,27 +229,49 @@ func (m *detailModOps) hasPendingChanges() bool {
 	return m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary)
 }
 
+func (m *detailModOps) hasDrift() bool {
+	return m.currentStatus.Applied && m.currentStatus.Drifted
+}
+
+func (m *detailModOps) canReapplyDrift() bool {
+	return m.hasDrift() && !m.currentStatus.TargetDirMissing && m.lastPlan.PrimaryProxy.Filename != ""
+}
+
 func (m *detailModOps) syncState(plan planner.Plan) {
 	m.lastPlan = plan
 	m.renderStatus()
+	m.renderDriftDetails()
 
 	pending := m.hasPendingChanges()
-	canApply := !m.busy && m.actions.ApplyMods != nil && pending
+	reapplyDrift := m.canReapplyDrift()
+	canApply := !m.busy && m.actions.ApplyMods != nil && (pending || reapplyDrift)
 	busyOther := m.busy && m.busyAppID != m.currentAppID
 	busyTip := ""
 	if busyOther {
 		busyTip = fmt.Sprintf("Waiting for %s (%s) to finish", strings.TrimSuffix(m.busyLabel, "…"), m.busyGameName)
 	}
 	if m.btnApply != nil {
+		if reapplyDrift && !pending {
+			m.btnApply.SetLabel("_Re-apply")
+		} else {
+			m.btnApply.SetLabel("_Apply")
+		}
 		m.btnApply.SetSensitive(canApply)
 		if canApply {
 			m.btnApply.AddCssClass("suggested-action")
 		} else {
 			m.btnApply.RemoveCssClass("suggested-action")
 		}
-		if busyOther {
+		switch {
+		case busyOther:
 			m.btnApply.SetTooltipText(busyTip)
-		} else {
+		case reapplyDrift && !pending:
+			tip := "Re-deploy missing or modified mod files"
+			if m.currentStatus.DriftSummary != "" {
+				tip = fmt.Sprintf("Re-deploy drifted mod files (%s)", m.currentStatus.DriftSummary)
+			}
+			m.btnApply.SetTooltipText(tip)
+		default:
 			m.btnApply.SetTooltipText("Download, verify, and deploy planned mod files with automatic backups")
 		}
 	}
@@ -236,7 +291,39 @@ func (m *detailModOps) syncState(plan planner.Plan) {
 }
 
 func (m *detailModOps) canApplyNow() bool {
-	return !m.busy && m.actions.ApplyMods != nil && m.hasPendingChanges()
+	return !m.busy && m.actions.ApplyMods != nil && (m.hasPendingChanges() || m.canReapplyDrift())
+}
+
+func (m *detailModOps) renderDriftDetails() {
+	if m.btnDriftDetails == nil {
+		return
+	}
+	if !m.hasDrift() || m.busy {
+		m.btnDriftDetails.Popdown()
+		m.btnDriftDetails.SetVisible(false)
+		return
+	}
+
+	details := strings.ReplaceAll(m.currentStatus.DriftSummary, "; ", "\n")
+	if details == "" {
+		details = "Deployed mod files no longer match the backup manifest."
+	}
+	if m.lblDriftDetails != nil {
+		m.lblDriftDetails.SetText(details)
+	}
+	if m.lblDriftHint != nil {
+		if m.currentStatus.TargetDirMissing {
+			m.lblDriftHint.SetText("The mod target directory no longer exists. Click Restore to clear the stale backup manifest.")
+		} else {
+			m.lblDriftHint.SetText("Re-apply restores mod files and updates backups, or Restore reverts to original game files.")
+		}
+	}
+	if m.currentStatus.DriftSummary != "" {
+		m.btnDriftDetails.SetTooltipText("Drifted files: " + m.currentStatus.DriftSummary)
+	} else {
+		m.btnDriftDetails.SetTooltipText("Inspect drifted mod files")
+	}
+	m.btnDriftDetails.SetVisible(true)
 }
 
 func (m *detailModOps) renderStatus() {
@@ -245,6 +332,7 @@ func (m *detailModOps) renderStatus() {
 	}
 	m.lblModStatus.RemoveCssClass("status-pill-pending")
 	m.lblModStatus.RemoveCssClass("status-pill-applied")
+	m.lblModStatus.RemoveCssClass("status-pill-drifted")
 
 	if m.spinnerStatus != nil {
 		m.spinnerStatus.SetVisible(m.busy)
@@ -260,6 +348,22 @@ func (m *detailModOps) renderStatus() {
 		} else {
 			m.lblModStatus.SetText("Busy")
 			m.lblModStatus.SetTooltipText(fmt.Sprintf("%s %s in progress", strings.TrimSuffix(m.busyLabel, "…"), m.busyGameName))
+		}
+		m.lblModStatus.SetVisible(true)
+		return
+	}
+
+	if m.hasDrift() {
+		if m.btnDriftDetails != nil {
+			m.lblModStatus.SetVisible(false)
+			return
+		}
+		m.lblModStatus.SetText("Drifted")
+		m.lblModStatus.AddCssClass("status-pill-drifted")
+		if m.currentStatus.DriftSummary != "" {
+			m.lblModStatus.SetTooltipText("Deployed mod files changed on disk: " + m.currentStatus.DriftSummary)
+		} else {
+			m.lblModStatus.SetTooltipText("Deployed mod files no longer match the backup manifest")
 		}
 		m.lblModStatus.SetVisible(true)
 		return
@@ -396,6 +500,9 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 
 	if res.appID == m.currentAppID {
 		m.currentStatus = res.outcome.Status
+	}
+	if m.onDriftChanged != nil {
+		m.onDriftChanged(res.appID, res.outcome.Status.Applied && res.outcome.Status.Drifted, res.outcome.Status.DriftSummary)
 	}
 	if res.outcome.RefreshedAnalysis != nil && m.onAnalysis != nil {
 		m.onAnalysis(res.appID, *res.outcome.RefreshedAnalysis)

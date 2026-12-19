@@ -192,7 +192,7 @@ func (a *App) activate() {
 	}
 
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
-	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showToastWithAction, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.openShadersPreferences)
+	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showToastWithAction, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.handleDriftUpdated, a.openShadersPreferences)
 	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.handleSidebarEmpty, func() {
 		a.startScan(true)
 	})
@@ -371,6 +371,12 @@ func (a *App) handleEntryUpdated(updated GameEntry) {
 func (a *App) handleAnalysisUpdated(appID string, analysis inspect.Analysis) {
 	if a.sidebar != nil {
 		a.sidebar.UpdateAnalysis(appID, analysis)
+	}
+}
+
+func (a *App) handleDriftUpdated(appID string, drifted bool, summary string) {
+	if a.sidebar != nil {
+		a.sidebar.UpdateDrift(appID, drifted, summary)
 	}
 }
 
