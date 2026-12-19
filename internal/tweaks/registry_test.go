@@ -7,14 +7,14 @@ func TestEmbeddedRegistryValidatesAndDefaults(t *testing.T) {
 	if reg == nil {
 		t.Fatal("Default() returned nil")
 	}
-	if len(reg.Groups) != 3 {
-		t.Fatalf("len(Groups) = %d, want 3", len(reg.Groups))
+	if len(reg.Groups) != 4 {
+		t.Fatalf("len(Groups) = %d, want 4", len(reg.Groups))
 	}
 	if !reg.IsPresetGroup("presets") {
 		t.Errorf("expected presets group to have Preset=true")
 	}
-	if reg.IsPresetGroup("display") || reg.IsPresetGroup("runtime") {
-		t.Errorf("expected display and runtime groups to have Preset=false")
+	if reg.IsPresetGroup("display") || reg.IsPresetGroup("upscaling") || reg.IsPresetGroup("runtime") {
+		t.Errorf("expected display, upscaling, and runtime groups to have Preset=false")
 	}
 
 	requiredIDs := []string{

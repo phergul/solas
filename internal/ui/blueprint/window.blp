@@ -736,59 +736,69 @@ Adw.ApplicationWindow main_window {
 
                         Box detail_col_right {
                           orientation: vertical;
-                          spacing: 20;
+                          spacing: 14;
                           hexpand: true;
                           valign: start;
 
-                          Adw.PreferencesGroup group_tweaks {
-                            title: "Tweaks";
+                          Box {
+                            orientation: vertical;
+                            spacing: 8;
 
-                            Box {
-                              orientation: vertical;
-                              spacing: 10;
+                            Adw.WrapBox {
+                              child-spacing: 8;
+                              line-spacing: 6;
 
-                              SearchEntry tweaks_search {
-                                placeholder-text: "Filter tweaks…";
+                              Label lbl_tweaks_heading {
+                                label: "Tweaks";
+                                xalign: 0;
                                 hexpand: true;
+                                valign: center;
+                                styles ["heading"]
+                              }
+
+                              Adw.ToggleGroup tweaks_filter_tabs {
+                                homogeneous: false;
+                                can-shrink: true;
+                                halign: end;
+                                valign: center;
 
                                 accessibility {
                                   label: "Filter tweaks";
                                 }
                               }
+                            }
 
-                              Adw.ToggleGroup tweaks_filter_tabs {
-                                homogeneous: true;
-                                can-shrink: true;
-                                hexpand: true;
+                            SearchEntry tweaks_search {
+                              placeholder-text: "Filter tweaks…";
+                              hexpand: true;
 
-                                accessibility {
-                                  label: "Filter tweaks by category";
-                                }
+                              accessibility {
+                                label: "Filter tweaks";
                               }
+                            }
+                          }
 
-                              Stack tweaks_stack {
-                                vhomogeneous: false;
-                                transition-type: crossfade;
+                          Stack tweaks_stack {
+                            vhomogeneous: false;
+                            transition-type: crossfade;
 
-                                StackPage {
-                                  name: "list";
-                                  child: ListBox tweaks_list {
-                                    selection-mode: none;
-                                    valign: start;
-                                    styles ["boxed-list"]
-                                  };
-                                }
+                            StackPage {
+                              name: "list";
+                              child: Box tweaks_groups_box {
+                                orientation: vertical;
+                                spacing: 16;
+                                valign: start;
+                              };
+                            }
 
-                                StackPage {
-                                  name: "empty";
-                                  child: Adw.StatusPage tweaks_empty {
-                                    icon-name: "system-search-symbolic";
-                                    title: "No Matching Tweaks";
-                                    description: "Try a different search query or category filter.";
-                                    styles ["compact"]
-                                  };
-                                }
-                              }
+                            StackPage {
+                              name: "empty";
+                              child: Adw.StatusPage tweaks_empty {
+                                icon-name: "system-search-symbolic";
+                                title: "No Matching Tweaks";
+                                description: "Try a different search query or filter.";
+                                styles ["compact"]
+                              };
                             }
                           }
                         }

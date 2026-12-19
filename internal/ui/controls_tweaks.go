@@ -37,12 +37,19 @@ type tweakRowEntry struct {
 	search string
 }
 
-// tweakBindings owns dynamically constructed Libadwaita rows for presets and individual tweaks.
+type tweakGroupSection struct {
+	id        string
+	container *gtk.Box
+	listBox   *gtk.ListBox
+	rows      []tweakRowEntry
+}
+
+// tweakBindings owns dynamically constructed Libadwaita rows for presets and grouped tweaks.
 type tweakBindings struct {
 	owner      *detailControls
 	registry   *tweaks.Registry
 	widgets    map[string]*tweakWidget
-	tweakRows  []tweakRowEntry
+	groups     []*tweakGroupSection
 	userValues map[string]any
 	wasImplied map[string]bool
 	lastStates map[string]planner.TweakState
@@ -52,7 +59,7 @@ type tweakBindings struct {
 	filterTabs   *adw.ToggleGroup
 	activeToggle *adw.Toggle
 	stack        *gtk.Stack
-	listBox      *gtk.ListBox
+	groupsBox    *gtk.Box
 	emptyPage    *adw.StatusPage
 
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
@@ -89,14 +96,28 @@ func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
 	if obj := builder.GetObject("tweaks_stack"); obj != nil {
 		tb.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
 	}
-	if obj := builder.GetObject("tweaks_list"); obj != nil {
-		tb.listBox = gtk.ListBoxNewFromInternalPtr(obj.GoPointer())
+	if obj := builder.GetObject("tweaks_groups_box"); obj != nil {
+		tb.groupsBox = gtk.BoxNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("tweaks_empty"); obj != nil {
 		tb.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
 	}
 
 	tb.initFilterControls()
+
+	groupMap := make(map[string]*tweakGroupSection, len(tb.registry.Groups))
+	if tb.groupsBox != nil {
+		for i := range tb.registry.Groups {
+			g := &tb.registry.Groups[i]
+			if g.Preset {
+				continue
+			}
+			section := newTweakGroupSection(g.ID, g.Title)
+			tb.groupsBox.Append(&section.container.Widget)
+			tb.groups = append(tb.groups, section)
+			groupMap[g.ID] = section
+		}
+	}
 
 	presetCount := 0
 	for i := range tb.registry.Tweaks {
@@ -110,9 +131,9 @@ func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
 				tb.groupPresets.Add(widget)
 				presetCount++
 			}
-		} else if tb.listBox != nil {
-			tb.listBox.Append(widget)
-			tb.tweakRows = append(tb.tweakRows, tweakRowEntry{
+		} else if section, ok := groupMap[def.Group]; ok {
+			section.listBox.Append(widget)
+			section.rows = append(section.rows, tweakRowEntry{
 				def:    def,
 				widget: widget,
 				search: tb.buildSearchIndex(def),
@@ -126,6 +147,29 @@ func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
 	tb.applyFilter()
 }
 
+func newTweakGroupSection(id, title string) *tweakGroupSection {
+	container := gtk.NewBox(gtk.OrientationVerticalValue, 6)
+	container.SetValign(gtk.AlignStartValue)
+
+	heading := gtk.NewLabel(title)
+	heading.SetXalign(0)
+	heading.AddCssClass("caption-heading")
+	heading.AddCssClass("dimmed")
+	container.Append(&heading.Widget)
+
+	listBox := gtk.NewListBox()
+	listBox.SetSelectionMode(gtk.SelectionNoneValue)
+	listBox.SetValign(gtk.AlignStartValue)
+	listBox.AddCssClass("boxed-list")
+	container.Append(&listBox.Widget)
+
+	return &tweakGroupSection{
+		id:        id,
+		container: container,
+		listBox:   listBox,
+	}
+}
+
 func (tb *tweakBindings) initFilterControls() {
 	if tb.filterTabs != nil {
 		addTab := func(name, label string) *adw.Toggle {
@@ -137,13 +181,6 @@ func (tb *tweakBindings) initFilterControls() {
 		}
 
 		addTab(tweakFilterAll, "All")
-		for i := range tb.registry.Groups {
-			g := &tb.registry.Groups[i]
-			if g.Preset {
-				continue
-			}
-			addTab(g.ID, g.Title)
-		}
 		tb.activeToggle = addTab(tweakFilterActive, "Active")
 		tb.filterTabs.SetActiveName(tweakFilterAll)
 
@@ -421,9 +458,11 @@ func (tb *tweakBindings) isTweakActive(def *tweaks.TweakDef) bool {
 
 func (tb *tweakBindings) applyFilter() {
 	activeCount := 0
-	for _, row := range tb.tweakRows {
-		if tb.isTweakActive(row.def) {
-			activeCount++
+	for _, section := range tb.groups {
+		for _, row := range section.rows {
+			if tb.isTweakActive(row.def) {
+				activeCount++
+			}
 		}
 	}
 	if tb.activeToggle != nil {
@@ -434,11 +473,9 @@ func (tb *tweakBindings) applyFilter() {
 		}
 	}
 
-	activeTab := tweakFilterAll
+	activeOnly := false
 	if tb.filterTabs != nil {
-		if name := tb.filterTabs.GetActiveName(); name != "" {
-			activeTab = name
-		}
+		activeOnly = tb.filterTabs.GetActiveName() == tweakFilterActive
 	}
 
 	query := ""
@@ -447,23 +484,19 @@ func (tb *tweakBindings) applyFilter() {
 	}
 
 	visible := 0
-	for _, row := range tb.tweakRows {
-		matchesCat := false
-		switch activeTab {
-		case tweakFilterAll:
-			matchesCat = true
-		case tweakFilterActive:
-			matchesCat = tb.isTweakActive(row.def)
-		default:
-			matchesCat = row.def.Group == activeTab
+	for _, section := range tb.groups {
+		sectionVisible := 0
+		for _, row := range section.rows {
+			matchesTab := !activeOnly || tb.isTweakActive(row.def)
+			matchesQuery := query == "" || strings.Contains(row.search, query)
+			matches := matchesTab && matchesQuery
+			row.widget.SetVisible(matches)
+			if matches {
+				sectionVisible++
+			}
 		}
-
-		matchesQuery := query == "" || strings.Contains(row.search, query)
-		matches := matchesCat && matchesQuery
-		row.widget.SetVisible(matches)
-		if matches {
-			visible++
-		}
+		section.container.SetVisible(sectionVisible > 0)
+		visible += sectionVisible
 	}
 
 	if tb.stack == nil {
@@ -471,12 +504,12 @@ func (tb *tweakBindings) applyFilter() {
 	}
 	if visible == 0 {
 		if tb.emptyPage != nil {
-			if activeTab == tweakFilterActive && query == "" {
+			if activeOnly && query == "" {
 				tb.emptyPage.SetTitle("No Active Tweaks")
 				tb.emptyPage.SetDescription("Enable a tweak or select a preset to see active tweaks here.")
 			} else {
 				tb.emptyPage.SetTitle("No Matching Tweaks")
-				tb.emptyPage.SetDescription("Try a different search query or category filter.")
+				tb.emptyPage.SetDescription("Try a different search query or switch to All.")
 			}
 		}
 		tb.stack.SetVisibleChildName("empty")

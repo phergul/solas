@@ -33,7 +33,6 @@ type sidebarRowWidgets struct {
 	pic             *gtk.Picture
 	fallbackIcon    *gtk.Image
 	nameLbl         *gtk.Label
-	subLbl          *gtk.Label
 	badgesBox       *gtk.Box
 	badgeConfigured *gtk.Label
 	badgeModded     *gtk.Label
@@ -309,7 +308,6 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.appID = ""
 		rw.capsule = ""
 		rw.nameLbl.SetText("")
-		rw.subLbl.SetVisible(false)
 		rw.badgesBox.SetVisible(false)
 		rw.badgeConfigured.SetVisible(false)
 		rw.badgeModded.SetVisible(false)
@@ -327,12 +325,6 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 	s.boundByAppID[appID] = rw
 
 	rw.nameLbl.SetText(entry.Game.Name)
-	if sub := formatSidebarSubtitle(entry); sub != "" {
-		rw.subLbl.SetText(sub)
-		rw.subLbl.SetVisible(true)
-	} else {
-		rw.subLbl.SetVisible(false)
-	}
 
 	showModded := entry.Applied && !entry.Drifted
 	showConfigured := entry.Configured && !showModded
@@ -494,9 +486,6 @@ func (s *Sidebar) UpdateAnalysis(appID string, analysis inspect.Analysis) {
 	if entry, ok := s.entriesByID[appID]; ok {
 		entry.Analysis = analysis
 		s.entriesByID[appID] = entry
-		if rw := s.boundByAppID[appID]; rw != nil {
-			s.bindRowWidgets(rw, appID)
-		}
 	}
 }
 
@@ -705,14 +694,6 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 	nameLbl.AddCssClass("sidebar-row-title")
 	textBox.Append(&nameLbl.Widget)
 
-	subLbl := gtk.NewLabel("")
-	subLbl.SetXalign(0)
-	subLbl.SetEllipsize(pango.EllipsizeEndValue)
-	subLbl.AddCssClass("caption")
-	subLbl.AddCssClass("dimmed")
-	subLbl.SetVisible(false)
-	textBox.Append(&subLbl.Widget)
-
 	badgesBox := gtk.NewBox(gtk.OrientationHorizontalValue, 4)
 	badgesBox.AddCssClass("sidebar-badges")
 	badgesBox.SetVisible(false)
@@ -746,7 +727,6 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 		pic:             pic,
 		fallbackIcon:    fallbackIcon,
 		nameLbl:         nameLbl,
-		subLbl:          subLbl,
 		badgesBox:       badgesBox,
 		badgeConfigured: badgeConfigured,
 		badgeModded:     badgeModded,
@@ -778,17 +758,4 @@ func sidebarEmptyDescription(filter, query string) string {
 	default:
 		return "Try a different game title or App ID."
 	}
-}
-
-func formatSidebarSubtitle(entry GameEntry) string {
-	var parts []string
-	if len(entry.Analysis.GraphicsAPIs) > 0 {
-		parts = append(parts, string(entry.Analysis.GraphicsAPIs[0]))
-	} else if entry.Analysis.IsNativeLinux {
-		parts = append(parts, "Linux")
-	}
-	if entry.Analysis.Engine != "" && entry.Analysis.Engine != inspect.EngineUnknown {
-		parts = append(parts, string(entry.Analysis.Engine))
-	}
-	return strings.Join(parts, ", ")
 }
