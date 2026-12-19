@@ -455,10 +455,6 @@ Adw.ApplicationWindow main_window {
                           hexpand: true;
                           valign: start;
 
-                          Adw.PreferencesGroup group_presets {
-                            title: "Presets";
-                          }
-
                           Box {
                             orientation: vertical;
                             spacing: 6;
@@ -647,6 +643,10 @@ Adw.ApplicationWindow main_window {
                                 }
                               }
                             }
+                          }
+
+                          Adw.PreferencesGroup group_presets {
+                            title: "Presets";
                           }
 
                           Adw.PreferencesGroup group_custom_overrides {
