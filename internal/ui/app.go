@@ -229,7 +229,7 @@ func (a *App) activate() {
 	a.adwApp.AddAction(a.prefsAction)
 	a.adwApp.SetAccelsForAction("app.preferences", []string{"<Primary>comma"})
 
-	a.about = newAboutDialog(a.window, a.version)
+	a.about = newAboutDialog(a.window, a.version, a.hostInfo)
 	a.aboutAction = gio.NewSimpleAction("about", nil)
 	a.onAbout = func(_ gio.SimpleAction, _ uintptr) {
 		if a.about != nil {
