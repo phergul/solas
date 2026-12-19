@@ -365,6 +365,34 @@ Adw.ApplicationWindow main_window {
                               valign: center;
                               styles ["caption", "status-pill"]
                             }
+
+                            MenuButton btn_existing_launch_opts {
+                              visible: false;
+                              valign: center;
+                              tooltip-text: "Inspect existing Steam launch options";
+                              popover: existing_launch_opts_popover;
+                              styles ["flat", "custom-opts-button"]
+
+                              accessibility {
+                                label: "Inspect existing Steam launch options";
+                              }
+
+                              child: Box {
+                                orientation: horizontal;
+                                spacing: 5;
+                                valign: center;
+
+                                Image {
+                                  icon-name: "info-outline-symbolic";
+                                  pixel-size: 13;
+                                }
+
+                                Label {
+                                  label: "Custom Options";
+                                  styles ["caption"]
+                                }
+                              };
+                            }
                           }
 
                           Box {
@@ -392,14 +420,6 @@ Adw.ApplicationWindow main_window {
                             labelled-by: lbl_steam_launch_heading;
                           }
 
-                          Adw.ActionRow row_hook_status {
-                            title: "Steam Launch Not Linked";
-                            subtitle: "";
-                            subtitle-selectable: true;
-                            visible: false;
-                            use-markup: false;
-                          }
-
                           Adw.ExpanderRow row_launch_preview {
                             title: "Launch Preview";
                             subtitle: "No launch overrides configured";
@@ -418,7 +438,6 @@ Adw.ApplicationWindow main_window {
                               title: "DLL Chain";
                               subtitle: "None";
                               subtitle-selectable: true;
-                              visible: false;
                               use-markup: false;
                               styles ["property"]
                             }
@@ -754,4 +773,64 @@ menu primary_menu {
     item ("_Keyboard Shortcuts", "app.shortcuts")
     item ("_About", "app.about")
   }
+}
+
+Popover existing_launch_opts_popover {
+  autohide: true;
+  has-arrow: true;
+
+  child: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-top: 6;
+    margin-bottom: 6;
+    margin-start: 8;
+    margin-end: 8;
+
+    Box {
+      orientation: horizontal;
+      spacing: 12;
+      valign: center;
+
+      Label {
+        label: "Existing Steam Launch Options";
+        xalign: 0;
+        hexpand: true;
+        styles ["heading"]
+      }
+
+      Button btn_copy_existing_launch_opts {
+        icon-name: "edit-copy-symbolic";
+        tooltip-text: "Copy existing Steam launch options";
+        valign: center;
+        styles ["flat", "circular"]
+
+        accessibility {
+          label: "Copy existing Steam launch options";
+        }
+      }
+    }
+
+    Box {
+      styles ["existing-opts-code"]
+
+      Label lbl_existing_launch_opts {
+        label: "";
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+        selectable: true;
+        max-width-chars: 52;
+        styles ["monospace"]
+      }
+    }
+
+    Label {
+      label: "Set in Steam replaces these options after backing up localconfig.vdf.";
+      xalign: 0;
+      wrap: true;
+      max-width-chars: 52;
+      styles ["caption", "dimmed"]
+    }
+  };
 }

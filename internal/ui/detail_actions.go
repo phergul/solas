@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
@@ -32,6 +33,12 @@ func (d *Detail) wireActionButtons() {
 		d.resetDialog = nil
 		if response == "reset" {
 			d.performReset()
+		}
+	}
+	d.cbReplaceHookResponse = func(_ adw.AlertDialog, response string) {
+		d.replaceHookDialog = nil
+		if response == "replace" {
+			d.startAutoHook()
 		}
 	}
 
@@ -83,28 +90,68 @@ func (d *Detail) wireActionButtons() {
 			if !d.hasCurrent || d.hookBusy || d.actions.AutoHook == nil {
 				return
 			}
-			entry := d.current
-			d.hookBusy = true
-			d.btnAutoHook.SetSensitive(false)
-			gen := d.hookSlot.nextGen()
-			ctx := d.appCtx
-			if ctx == nil {
-				ctx = context.Background()
+			opts := strings.TrimSpace(d.current.Game.LaunchOptions)
+			if opts != "" && !steam.IsHooked(opts) && d.parentWindow != nil {
+				d.confirmReplaceHook(opts)
+				return
 			}
-			go func() {
-				res, err := d.actions.AutoHook(entry)
-				if ctx.Err() != nil {
-					return
-				}
-				d.hookSlot.deliver(gen, autoHookResult{
-					entry: entry,
-					res:   res,
-					err:   err,
-				})
-			}()
+			d.startAutoHook()
 		}
 		d.btnAutoHook.ConnectClicked(&d.cbAutoHookClicked)
 	}
+}
+
+func (d *Detail) startAutoHook() {
+	if !d.hasCurrent || d.hookBusy || d.actions.AutoHook == nil {
+		return
+	}
+	entry := d.current
+	d.hookBusy = true
+	if d.btnAutoHook != nil {
+		d.btnAutoHook.SetSensitive(false)
+	}
+	gen := d.hookSlot.nextGen()
+	ctx := d.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		res, err := d.actions.AutoHook(entry)
+		if ctx.Err() != nil {
+			return
+		}
+		d.hookSlot.deliver(gen, autoHookResult{
+			entry: entry,
+			res:   res,
+			err:   err,
+		})
+	}()
+}
+
+func (d *Detail) confirmReplaceHook(existingOpts string) {
+	if d.replaceHookDialog != nil || !d.hasCurrent {
+		return
+	}
+	hookCmd := "solas run -- %command%"
+	if d.actions.HookCommand != nil {
+		hookCmd = d.actions.HookCommand()
+	}
+	body := fmt.Sprintf(
+		"%s currently has custom Steam launch options:\n\n%s\n\nSetting Solas in Steam will replace them with:\n\n%s\n\nA backup of localconfig.vdf will be created first.",
+		d.current.Game.Name,
+		existingOpts,
+		hookCmd,
+	)
+	dlg := adw.NewAlertDialog("Replace Steam Launch Options?", body)
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse("replace", "Replace")
+	dlg.SetResponseAppearance("replace", adw.ResponseDestructiveValue)
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+
+	d.replaceHookDialog = dlg
+	dlg.ConnectResponse(&d.cbReplaceHookResponse)
+	dlg.Present(&d.parentWindow.Widget)
 }
 
 func (d *Detail) handlePendingAutoHook(out autoHookResult) {

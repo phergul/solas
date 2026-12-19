@@ -19,11 +19,13 @@ type detailPreview struct {
 	warningsBar *gtk.Box
 	warningsBox *gtk.Box
 
-	rowHookStatus      *adw.ActionRow
-	lblHookBadge       *gtk.Label
-	rowLaunchPreview   *adw.ExpanderRow
-	rowPreviewDLLChain *adw.ActionRow
-	rowPreviewCommand  *adw.ActionRow
+	lblHookBadge        *gtk.Label
+	btnExistingOpts     *gtk.MenuButton
+	lblExistingOpts     *gtk.Label
+	btnCopyExistingOpts *gtk.Button
+	rowLaunchPreview    *adw.ExpanderRow
+	rowPreviewDLLChain  *adw.ActionRow
+	rowPreviewCommand   *adw.ActionRow
 
 	rowExecutable   *adw.ActionRow
 	rowTargetDir    *adw.ActionRow
@@ -42,21 +44,25 @@ type detailPreview struct {
 	btnOpenInstallDir *gtk.Button
 	btnOpenPrefix     *gtk.Button
 
-	openPath     func(string) error
-	targetDir    string
-	installDir   string
-	prefixPath   string
-	lastWarnings []planner.Warning
+	openPath           func(string) error
+	notifyToast        func(string)
+	existingLaunchOpts string
+	targetDir          string
+	installDir         string
+	prefixPath         string
+	lastWarnings       []planner.Warning
 
 	// Retained GTK signal closures.
-	cbOpenTargetDir  func(gtk.Button)
-	cbOpenInstallDir func(gtk.Button)
-	cbOpenPrefix     func(gtk.Button)
+	cbCopyExistingOpts func(gtk.Button)
+	cbOpenTargetDir    func(gtk.Button)
+	cbOpenInstallDir   func(gtk.Button)
+	cbOpenPrefix       func(gtk.Button)
 }
 
-func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detailPreview {
+func newDetailPreview(builder *gtk.Builder, openPath func(string) error, notifyToast func(string)) *detailPreview {
 	p := &detailPreview{
-		openPath: openPath,
+		openPath:    openPath,
+		notifyToast: notifyToast,
 	}
 
 	if obj := builder.GetObject("info_dialog"); obj != nil {
@@ -69,10 +75,16 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detail
 		p.warningsBox = gtk.BoxNewFromInternalPtr(obj.GoPointer())
 	}
 
-	p.rowHookStatus = getActionRow(builder, "row_hook_status")
 	if obj := builder.GetObject("lbl_hook_badge"); obj != nil {
 		p.lblHookBadge = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
+	if obj := builder.GetObject("btn_existing_launch_opts"); obj != nil {
+		p.btnExistingOpts = gtk.MenuButtonNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("lbl_existing_launch_opts"); obj != nil {
+		p.lblExistingOpts = gtk.LabelNewFromInternalPtr(obj.GoPointer())
+	}
+	p.btnCopyExistingOpts = getButton(builder, "btn_copy_existing_launch_opts")
 	p.rowLaunchPreview = getExpanderRow(builder, "row_launch_preview")
 	p.rowPreviewDLLChain = getActionRow(builder, "row_preview_dll_chain")
 	p.rowPreviewCommand = getActionRow(builder, "row_preview_command")
@@ -94,6 +106,20 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error) *detail
 	p.btnOpenInstallDir = getButton(builder, "btn_open_install_dir")
 	p.btnOpenPrefix = getButton(builder, "btn_open_prefix")
 
+	if p.btnCopyExistingOpts != nil {
+		p.cbCopyExistingOpts = func(_ gtk.Button) {
+			if p.existingLaunchOpts == "" {
+				return
+			}
+			if p.btnExistingOpts != nil {
+				p.btnExistingOpts.Popdown()
+			}
+			if copyToClipboard(p.existingLaunchOpts) && p.notifyToast != nil {
+				p.notifyToast("Copied existing Steam launch options")
+			}
+		}
+		p.btnCopyExistingOpts.ConnectClicked(&p.cbCopyExistingOpts)
+	}
 	if p.btnOpenTargetDir != nil {
 		p.cbOpenTargetDir = func(_ gtk.Button) { p.openDirectory(p.targetDir) }
 		p.btnOpenTargetDir.ConnectClicked(&p.cbOpenTargetDir)
@@ -135,13 +161,7 @@ func (p *detailPreview) renderPlan(plan planner.Plan) {
 		p.rowLaunchPreview.SetSubtitle(plan.Summary())
 	}
 	setRowSubtitle(p.rowPreviewCommand, plan.CommandPreview())
-	if p.rowPreviewDLLChain != nil {
-		hasChain := plan.PrimaryProxy.Filename != ""
-		p.rowPreviewDLLChain.SetVisible(hasChain)
-		if hasChain {
-			p.rowPreviewDLLChain.SetSubtitle(plan.DLLChainSummary())
-		}
-	}
+	setRowSubtitle(p.rowPreviewDLLChain, plan.DLLChainSummary())
 	p.renderWarnings(plan.Warnings)
 }
 
@@ -172,26 +192,21 @@ func (p *detailPreview) renderHookStatus(launchOptions string, hasOverrides bool
 		p.lblHookBadge.SetVisible(true)
 	}
 
-	if p.rowHookStatus == nil {
-		return
+	hasCustom := !hooked && opts != ""
+	p.existingLaunchOpts = ""
+	if hasCustom {
+		p.existingLaunchOpts = opts
 	}
-	switch {
-	case hooked:
-		p.rowHookStatus.SetVisible(false)
-	case opts != "" && hasOverrides:
-		p.rowHookStatus.SetTitle("Steam Launch Not Linked")
-		setRowSubtitle(p.rowHookStatus, "Current Steam options: "+opts+" (Set in Steam will replace this)")
-		p.rowHookStatus.SetVisible(true)
-	case opts != "":
-		p.rowHookStatus.SetTitle("Existing Steam Launch Options")
-		setRowSubtitle(p.rowHookStatus, opts)
-		p.rowHookStatus.SetVisible(true)
-	case hasOverrides:
-		p.rowHookStatus.SetTitle("Steam Launch Not Linked")
-		setRowSubtitle(p.rowHookStatus, "Use Set in Steam or Copy so HDR and runtime overrides take effect")
-		p.rowHookStatus.SetVisible(true)
-	default:
-		p.rowHookStatus.SetVisible(false)
+	if p.lblExistingOpts != nil {
+		p.lblExistingOpts.SetText(p.existingLaunchOpts)
+	}
+	if p.btnExistingOpts != nil {
+		if !hasCustom {
+			p.btnExistingOpts.Popdown()
+		} else {
+			p.btnExistingOpts.SetTooltipText("Existing Steam launch options: " + opts)
+		}
+		p.btnExistingOpts.SetVisible(hasCustom)
 	}
 }
 
@@ -314,6 +329,20 @@ func (p *detailPreview) renderInspection(entry GameEntry) {
 	p.targetDir = strings.TrimSpace(analysis.TargetDir)
 	p.installDir = strings.TrimSpace(game.InstallDir)
 	p.prefixPath = strings.TrimSpace(game.PrefixPath)
+	if p.btnCopyExistingOpts != nil {
+		p.cbCopyExistingOpts = func(_ gtk.Button) {
+			if p.existingLaunchOpts == "" {
+				return
+			}
+			if p.btnExistingOpts != nil {
+				p.btnExistingOpts.Popdown()
+			}
+			if copyToClipboard(p.existingLaunchOpts) && p.notifyToast != nil {
+				p.notifyToast("Copied existing Steam launch options")
+			}
+		}
+		p.btnCopyExistingOpts.ConnectClicked(&p.cbCopyExistingOpts)
+	}
 	if p.btnOpenTargetDir != nil {
 		p.btnOpenTargetDir.SetSensitive(p.openPath != nil && p.targetDir != "")
 	}

@@ -76,18 +76,20 @@ type Detail struct {
 	hasPendingSave bool
 	pendingSaveCfg config.GameConfig
 
-	playWarnDialog *adw.AlertDialog
-	resetDialog    *adw.AlertDialog
+	playWarnDialog    *adw.AlertDialog
+	resetDialog       *adw.AlertDialog
+	replaceHookDialog *adw.AlertDialog
 
 	// Retained GTK/GLib signal closures.
-	cbInfoClicked      func(gtk.Button)
-	cbPlayClicked      func(gtk.Button)
-	cbResetClicked     func(gtk.Button)
-	cbCopyHookClicked  func(gtk.Button)
-	cbAutoHookClicked  func(gtk.Button)
-	cbPlayWarnResponse func(adw.AlertDialog, string)
-	cbResetResponse    func(adw.AlertDialog, string)
-	onSaveTimer        glib.SourceFunc
+	cbInfoClicked         func(gtk.Button)
+	cbPlayClicked         func(gtk.Button)
+	cbResetClicked        func(gtk.Button)
+	cbCopyHookClicked     func(gtk.Button)
+	cbAutoHookClicked     func(gtk.Button)
+	cbPlayWarnResponse    func(adw.AlertDialog, string)
+	cbResetResponse       func(adw.AlertDialog, string)
+	cbReplaceHookResponse func(adw.AlertDialog, string)
+	onSaveTimer           glib.SourceFunc
 }
 
 func newDetail(
@@ -164,7 +166,7 @@ func newDetail(
 	}
 
 	d.controls = newDetailControls(builder, parentWindow, hostInfo, d.handleControlsChanged, onOpenShaders)
-	d.preview = newDetailPreview(builder, actions.OpenPath)
+	d.preview = newDetailPreview(builder, actions.OpenPath, notifyToast)
 	d.modOps = newDetailModOps(
 		builder,
 		parentWindow,
@@ -396,13 +398,7 @@ func (d *Detail) handleModBusyChanged(_ bool) {
 		busy := d.modOps != nil && d.modOps.busy
 		d.btnReset.SetSensitive(!d.currentCfg.IsDefault() && !busy)
 	}
-	if d.btnPlay != nil && d.modOps != nil {
-		if d.modOps.canApplyNow() {
-			d.btnPlay.RemoveCssClass("suggested-action")
-		} else {
-			d.btnPlay.AddCssClass("suggested-action")
-		}
-	}
+	d.syncPlayButtonEmphasis()
 }
 
 func (d *Detail) handleModsRestored(appID string) {
@@ -467,5 +463,24 @@ func (d *Detail) updateHookStatus() {
 			(d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != "") &&
 			!hooked
 		d.btnAutoHook.SetSensitive(canAutoHook)
+		if canAutoHook && hasOverrides {
+			d.btnAutoHook.AddCssClass("suggested-action")
+		} else {
+			d.btnAutoHook.RemoveCssClass("suggested-action")
+		}
+	}
+	d.syncPlayButtonEmphasis()
+}
+
+func (d *Detail) syncPlayButtonEmphasis() {
+	if d.btnPlay == nil {
+		return
+	}
+	hasPendingMods := d.modOps != nil && d.modOps.canApplyNow()
+	needsSteamLink := !d.currentCfg.IsDefault() && !steam.IsHooked(d.current.Game.LaunchOptions)
+	if hasPendingMods || needsSteamLink {
+		d.btnPlay.RemoveCssClass("suggested-action")
+	} else {
+		d.btnPlay.AddCssClass("suggested-action")
 	}
 }

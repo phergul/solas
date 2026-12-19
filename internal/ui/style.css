@@ -92,6 +92,32 @@
   color: var(--success-color);
 }
 
+menubutton.custom-opts-button > button {
+  min-height: 0;
+  min-width: 0;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-weight: 600;
+  background-color: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  color: var(--accent-color);
+}
+
+menubutton.custom-opts-button > button:hover {
+  background-color: color-mix(in srgb, var(--accent-color) 24%, transparent);
+}
+
+menubutton.custom-opts-button > button:checked,
+menubutton.custom-opts-button > button:active {
+  background-color: color-mix(in srgb, var(--accent-color) 30%, transparent);
+}
+
+.existing-opts-code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
 row.combo popover.menu,
 menubutton popover.menu {
   padding: 6px 0;
