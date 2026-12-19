@@ -12,11 +12,13 @@ import (
 )
 
 // GameEntry pairs read-only Steam discovery metadata with binary inspection, catalog matches,
-// and deployed mod drift status.
+// saved config state, and deployed mod status.
 type GameEntry struct {
 	Game         steam.Game
 	Analysis     inspect.Analysis
 	RenoDX       *catalog.RenoDXMatch
+	Configured   bool
+	Applied      bool
 	Drifted      bool
 	DriftSummary string
 }
@@ -51,6 +53,7 @@ type Actions struct {
 	PlayGame             func(appID string) error
 	HookCommand          func() string
 	AutoHook             func(entry GameEntry) (steam.HookResult, error)
+	AutoUnhook           func(entry GameEntry) (steam.HookResult, error)
 	ModStatus            func(appID string) (ModStatus, error)
 	ApplyMods            func(ctx context.Context, entry GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ApplyOutcome, error)
 	RestoreMods          func(ctx context.Context, entry GameEntry) (ApplyOutcome, error)

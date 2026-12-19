@@ -131,6 +131,7 @@ func TestDiscoverRootsAndScanLibraries(t *testing.T) {
 	home := t.TempDir()
 	nativeRoot := filepath.Join(home, ".local", "share", "Steam")
 	flatpakRoot := filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam")
+	snapRoot := filepath.Join(home, "snap", "steam", "common", ".local", "share", "Steam")
 	extraLib := filepath.Join(t.TempDir(), "GamesDrive")
 
 	mustMkdirAll(t, filepath.Join(nativeRoot, "steamapps", "common", "Alpha Game"))
@@ -144,11 +145,16 @@ func TestDiscoverRootsAndScanLibraries(t *testing.T) {
 	writeTestFile(t, filepath.Join(extraLib, "steamapps", "compatdata", "2002", "version"), "GE-Proton9-22\n")
 
 	mustMkdirAll(t, filepath.Join(flatpakRoot, "steamapps", "common", "Gamma Game"))
+	mustMkdirAll(t, filepath.Join(snapRoot, "steamapps", "common", "Delta Game"))
 
-	// Create ~/.steam/steam symlink pointing to nativeRoot to verify deduplication.
+	// Create ~/.steam/steam and snap .steam/steam symlinks to verify deduplication.
 	mustMkdirAll(t, filepath.Join(home, ".steam"))
 	if err := os.Symlink(nativeRoot, filepath.Join(home, ".steam", "steam")); err != nil {
 		t.Fatalf("symlink failed: %v", err)
+	}
+	mustMkdirAll(t, filepath.Join(home, "snap", "steam", "common", ".steam"))
+	if err := os.Symlink(snapRoot, filepath.Join(home, "snap", "steam", "common", ".steam", "steam")); err != nil {
+		t.Fatalf("snap symlink failed: %v", err)
 	}
 
 	// Write libraryfolders.vdf pointing to both nativeRoot and extraLib.
@@ -204,20 +210,29 @@ func TestDiscoverRootsAndScanLibraries(t *testing.T) {
 	"SizeOnDisk" "4096"
 }`)
 
+	// App manifest in Snap root.
+	writeTestFile(t, filepath.Join(snapRoot, "steamapps", "appmanifest_4004.acf"), `"AppState"
+{
+	"appid" "4004"
+	"name" "Delta Game"
+	"installdir" "Delta Game"
+	"SizeOnDisk" "8192"
+}`)
+
 	roots := DiscoverRootsFromHome(home, "")
-	if len(roots) != 2 {
-		t.Fatalf("DiscoverRootsFromHome returned %d roots (%+v), want 2 (native deduped + flatpak)", len(roots), roots)
+	if len(roots) != 3 {
+		t.Fatalf("DiscoverRootsFromHome returned %d roots (%+v), want 3 (native deduped + flatpak + snap deduped)", len(roots), roots)
 	}
-	if roots[0].Type != InstallNative || roots[1].Type != InstallFlatpak {
-		t.Errorf("root types = [%s, %s], want [Native, Flatpak]", roots[0].Type, roots[1].Type)
+	if roots[0].Type != InstallNative || roots[1].Type != InstallFlatpak || roots[2].Type != InstallSnap {
+		t.Errorf("root types = [%s, %s, %s], want [Native, Flatpak, Snap]", roots[0].Type, roots[1].Type, roots[2].Type)
 	}
 
 	games, err := ScanRoots(roots)
 	if err != nil {
 		t.Fatalf("ScanRoots failed: %v", err)
 	}
-	if len(games) != 3 {
-		t.Fatalf("ScanRoots returned %d games (%+v), want 3", len(games), games)
+	if len(games) != 4 {
+		t.Fatalf("ScanRoots returned %d games (%+v), want 4", len(games), games)
 	}
 
 	if games[0].AppID != "1001" || games[0].ProtonVersion != "9.0-4" || games[0].PrefixPath == "" {
@@ -226,8 +241,11 @@ func TestDiscoverRootsAndScanLibraries(t *testing.T) {
 	if games[1].AppID != "2002" || games[1].ProtonVersion != "GE-Proton9-22" || games[1].PrefixPath == "" {
 		t.Errorf("unexpected game[1]: %+v", games[1])
 	}
-	if games[2].AppID != "3003" || games[2].PrefixPath != "" {
+	if games[2].AppID != "4004" || games[2].Name != "Delta Game" {
 		t.Errorf("unexpected game[2]: %+v", games[2])
+	}
+	if games[3].AppID != "3003" || games[3].PrefixPath != "" {
+		t.Errorf("unexpected game[3]: %+v", games[3])
 	}
 }
 

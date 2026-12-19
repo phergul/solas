@@ -22,9 +22,9 @@ Record what `solas run` executed on the last launch (resolved env, wrappers, arg
 
 Surface top-scored executables from `inspect.Analyze` (`internal/inspect/inspect.go`) instead of discarding all but `candidates[0]` so users can pick target executables for multi-API or collection titles (e.g., BG3 DX11 vs Vulkan, Halo MCC).
 
-## Symmetric Steam Unhook, Snap Steam Discovery, and CLI Subcommands
+## CLI Config Subcommand
 
-Add `UnhookLocalConfig` (restoring `PreviousOptions`), Snap Steam root discovery (`~/snap/steam/common/.local/share/Steam`), sidebar status badges/filters (configured, linked, applied, RenoDX match), and `solas hook` / `solas config` CLI subcommands.
+Add a `solas config` CLI subcommand to inspect and toggle per-game tweaks, mods, extra env vars, and extra args headlessly without editing `~/.config/solas/games/<appid>.json` by hand.
 
 ## Extensible Mod Provider Registry and Subpath Manifests
 

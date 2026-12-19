@@ -17,9 +17,10 @@ import (
 )
 
 type autoHookResult struct {
-	entry GameEntry
-	res   steam.HookResult
-	err   error
+	entry     GameEntry
+	res       steam.HookResult
+	err       error
+	wasUnhook bool
 }
 
 const saveDebounceMs uint32 = 150
@@ -35,6 +36,7 @@ type Detail struct {
 	btnReset      *gtk.Button
 	btnCopyHook   *gtk.Button
 	btnAutoHook   *gtk.Button
+	btnUnhook     *gtk.Button
 
 	stack     *gtk.Stack
 	emptyPage *adw.StatusPage
@@ -62,9 +64,10 @@ type Detail struct {
 	notifyToast       func(string)
 	notifyToastAction func(title, buttonLabel, actionName string)
 	showError         errorDialogPresenter
-	onEntryUpdated    func(GameEntry)
-	onAnalysisUpdated func(appID string, analysis inspect.Analysis)
-	onDriftUpdated    func(appID string, drifted bool, summary string)
+	onEntryUpdated      func(GameEntry)
+	onAnalysisUpdated   func(appID string, analysis inspect.Analysis)
+	onModStateUpdated   func(appID string, applied, drifted bool, summary string)
+	onConfiguredUpdated func(appID string, configured bool)
 
 	hasCurrent bool
 	current    GameEntry
@@ -87,6 +90,7 @@ type Detail struct {
 	cbResetClicked        func(gtk.Button)
 	cbCopyHookClicked     func(gtk.Button)
 	cbAutoHookClicked     func(gtk.Button)
+	cbUnhookClicked       func(gtk.Button)
 	cbPlayWarnResponse    func(adw.AlertDialog, string)
 	cbResetResponse       func(adw.AlertDialog, string)
 	cbReplaceHookResponse func(adw.AlertDialog, string)
@@ -104,22 +108,24 @@ func newDetail(
 	showError errorDialogPresenter,
 	onEntryUpdated func(GameEntry),
 	onAnalysisUpdated func(appID string, analysis inspect.Analysis),
-	onDriftUpdated func(appID string, drifted bool, summary string),
+	onModStateUpdated func(appID string, applied, drifted bool, summary string),
+	onConfiguredUpdated func(appID string, configured bool),
 	onOpenShaders func(),
 ) *Detail {
 	d := &Detail{
-		parentWindow:      parentWindow,
-		appCtx:            appCtx,
-		logos:             newLogoCache(maxCachedLogos),
-		heroes:            newTextureCache(maxCachedHeroes),
-		hostInfo:          hostInfo,
-		actions:           actions,
-		notifyToast:       notifyToast,
-		notifyToastAction: notifyToastAction,
-		showError:         showError,
-		onEntryUpdated:    onEntryUpdated,
-		onAnalysisUpdated: onAnalysisUpdated,
-		onDriftUpdated:    onDriftUpdated,
+		parentWindow:        parentWindow,
+		appCtx:              appCtx,
+		logos:               newLogoCache(maxCachedLogos),
+		heroes:              newTextureCache(maxCachedHeroes),
+		hostInfo:            hostInfo,
+		actions:             actions,
+		notifyToast:         notifyToast,
+		notifyToastAction:   notifyToastAction,
+		showError:           showError,
+		onEntryUpdated:      onEntryUpdated,
+		onAnalysisUpdated:   onAnalysisUpdated,
+		onModStateUpdated:   onModStateUpdated,
+		onConfiguredUpdated: onConfiguredUpdated,
 	}
 	d.artSlot.init(d.applyPendingHeroArt)
 	d.onSaveTimer = func(_ uintptr) bool {
@@ -140,6 +146,7 @@ func newDetail(
 	d.btnReset = getButton(builder, "btn_reset")
 	d.btnCopyHook = getButton(builder, "btn_copy_hook")
 	d.btnAutoHook = getButton(builder, "btn_auto_hook")
+	d.btnUnhook = getButton(builder, "btn_unhook")
 	if obj := builder.GetObject("detail_stack"); obj != nil {
 		d.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
 	}
@@ -181,7 +188,7 @@ func newDetail(
 		d.handleAnalysisRefreshed,
 		d.handleModBusyChanged,
 		d.handleModsRestored,
-		d.handleDriftChanged,
+		d.handleModStateChanged,
 	)
 	d.wireActionButtons()
 
@@ -282,6 +289,13 @@ func (d *Detail) handleControlsChanged() {
 	}
 	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
 	d.currentCfg = cfg
+	configured := !cfg.IsDefault()
+	if d.current.Configured != configured {
+		d.current.Configured = configured
+		if d.onConfiguredUpdated != nil {
+			d.onConfiguredUpdated(d.current.Game.AppID, configured)
+		}
+	}
 
 	d.scheduleSave(cfg)
 	d.refreshPreview()
@@ -420,6 +434,13 @@ func (d *Detail) handleModsRestored(appID string) {
 	if d.hasCurrent && d.current.Game.AppID == appID {
 		clearMods(&d.currentCfg)
 		d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+		configured := !d.currentCfg.IsDefault()
+		if d.current.Configured != configured {
+			d.current.Configured = configured
+			if d.onConfiguredUpdated != nil {
+				d.onConfiguredUpdated(appID, configured)
+			}
+		}
 		d.scheduleSave(d.currentCfg)
 		d.FlushPendingSave()
 		d.refreshPreview()
@@ -429,6 +450,9 @@ func (d *Detail) handleModsRestored(appID string) {
 		if cfg, exists, err := d.actions.LoadConfig(appID); err == nil && exists {
 			clearMods(&cfg)
 			_ = d.actions.SaveConfig(cfg)
+			if d.onConfiguredUpdated != nil {
+				d.onConfiguredUpdated(appID, !cfg.IsDefault())
+			}
 		}
 	}
 }
@@ -456,13 +480,14 @@ func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis
 	d.refreshPreview()
 }
 
-func (d *Detail) handleDriftChanged(appID string, drifted bool, summary string) {
+func (d *Detail) handleModStateChanged(appID string, applied, drifted bool, summary string) {
 	if d.hasCurrent && d.current.Game.AppID == appID {
+		d.current.Applied = applied
 		d.current.Drifted = drifted
 		d.current.DriftSummary = summary
 	}
-	if d.onDriftUpdated != nil {
-		d.onDriftUpdated(appID, drifted, summary)
+	if d.onModStateUpdated != nil {
+		d.onModStateUpdated(appID, applied, drifted, summary)
 	}
 }
 
@@ -474,17 +499,21 @@ func (d *Detail) updateHookStatus() {
 	hooked := steam.IsHooked(d.current.Game.LaunchOptions)
 	d.preview.renderHookStatus(d.current.Game.LaunchOptions, hasOverrides)
 
+	hasLocalConfig := d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != ""
 	if d.btnAutoHook != nil {
 		d.btnAutoHook.SetVisible(!hooked)
-		canAutoHook := !d.hookBusy &&
-			(d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != "") &&
-			!hooked
+		canAutoHook := !d.hookBusy && hasLocalConfig && !hooked && d.actions.AutoHook != nil
 		d.btnAutoHook.SetSensitive(canAutoHook)
 		if canAutoHook && hasOverrides {
 			d.btnAutoHook.AddCssClass("suggested-action")
 		} else {
 			d.btnAutoHook.RemoveCssClass("suggested-action")
 		}
+	}
+	if d.btnUnhook != nil {
+		d.btnUnhook.SetVisible(hooked)
+		canUnhook := !d.hookBusy && hasLocalConfig && hooked && d.actions.AutoUnhook != nil
+		d.btnUnhook.SetSensitive(canUnhook)
 	}
 	d.syncPlayButtonEmphasis()
 }

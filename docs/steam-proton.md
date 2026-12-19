@@ -2,15 +2,15 @@
 
 ## Steam Linux Paths
 
-| Path | Native Steam | Flatpak Steam |
-| :--- | :--- | :--- |
-| Root | `~/.local/share/Steam` (or `~/.steam/steam`) | `~/.var/app/com.valvesoftware.Steam/.local/share/Steam` |
-| Libraries | `<root>/steamapps/libraryfolders.vdf` | Same under Flatpak root |
-| App manifests | `<library>/steamapps/appmanifest_<appid>.acf` | Same |
-| Wine prefix | `<library>/steamapps/compatdata/<appid>/pfx` | Same |
-| Launch options | `<root>/userdata/<steam3id>/config/localconfig.vdf` | Same |
-| Artwork | `<root>/appcache/librarycache/<appid>/` (flat or hashed subdirs) | Same |
-| Custom compat tools | `<root>/compatibilitytools.d/` | Same |
+| Path | Native Steam | Flatpak Steam | Snap Steam |
+| :--- | :--- | :--- | :--- |
+| Root | `~/.local/share/Steam` (or `~/.steam/steam`) | `~/.var/app/com.valvesoftware.Steam/.local/share/Steam` | `~/snap/steam/common/.local/share/Steam` |
+| Libraries | `<root>/steamapps/libraryfolders.vdf` | Same under Flatpak root | Same under Snap root |
+| App manifests | `<library>/steamapps/appmanifest_<appid>.acf` | Same | Same |
+| Wine prefix | `<library>/steamapps/compatdata/<appid>/pfx` | Same | Same |
+| Launch options | `<root>/userdata/<steam3id>/config/localconfig.vdf` | Same | Same |
+| Artwork | `<root>/appcache/librarycache/<appid>/` (flat or hashed subdirs) | Same | Same |
+| Custom compat tools | `<root>/compatibilitytools.d/` | Same | Same |
 
 Artwork filenames (check both `<appid>/<file>` and `<appid>/*/<file>`):
 - Capsule: `library_600x900.{jpg,png}`, `library_capsule.jpg`, `library_header.jpg`, `header.jpg`

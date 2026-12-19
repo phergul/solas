@@ -82,6 +82,8 @@ Adw.ApplicationWindow main_window {
             orientation: vertical;
 
             Box {
+              orientation: vertical;
+              spacing: 6;
               margin-start: 10;
               margin-end: 10;
               margin-top: 6;
@@ -94,6 +96,16 @@ Adw.ApplicationWindow main_window {
 
                 accessibility {
                   label: "Filter games";
+                }
+              }
+
+              Adw.ToggleGroup sidebar_filter_tabs {
+                homogeneous: true;
+                can-shrink: true;
+                hexpand: true;
+
+                accessibility {
+                  label: "Filter games by status";
                 }
               }
             }
@@ -411,6 +423,13 @@ Adw.ApplicationWindow main_window {
                               label: "_Set in Steam";
                               use-underline: true;
                               tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
+                            }
+
+                            Button btn_unhook {
+                              label: "_Unlink";
+                              use-underline: true;
+                              visible: false;
+                              tooltip-text: "Remove Solas from Steam launch options and restore previous options (requires Steam closed)";
                             }
                           }
                         }

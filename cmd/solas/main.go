@@ -43,6 +43,10 @@ func run(args []string) int {
 		return runApply(args[1:])
 	case "restore":
 		return runRestore(args[1:])
+	case "hook":
+		return runHook(args[1:])
+	case "unhook":
+		return runUnhook(args[1:])
 	case "scan":
 		return runScan(args[1:])
 	case "shaders":
@@ -127,7 +131,7 @@ func joinStringTypes[T ~string](items []T, sep, empty string) string {
 }
 
 func printUsageTo(w *os.File) {
-	fmt.Fprintf(w, `Linux-native graphics mod and Steam Proton launch manager
+	_, _ = io.WriteString(w, `Linux-native graphics mod and Steam Proton launch manager
 
 Usage:
   solas                              Launch the GTK4 / Libadwaita GUI
@@ -135,6 +139,8 @@ Usage:
   solas preview [flags] <appid>      Preview planned DLL chain, env, and command
   solas apply [flags] <appid>        Deploy planned mod DLLs, INIs, and Wine overrides
   solas restore [flags] <appid>      Remove deployed mods and restore backups
+  solas hook [flags] <appid>         Set Steam LaunchOptions to 'solas run -- %command%'
+  solas unhook [flags] <appid>       Remove Solas from Steam LaunchOptions and restore previous options
   solas scan [flags]                 Scan Steam libraries and inspect game binaries
   solas shaders <subcommand>         Manage shared ReShade shader packs (list, install, remove, update)
   solas help                         Show this help message
@@ -143,8 +149,8 @@ Usage:
 Flags:
   --app-id <id>                      Explicit Steam App ID override (run)
   --json                             Output results as JSON
-  --steam-root <path>                Override Steam root directory (scan, preview, apply)
-  --config-dir <path>                Override Solas config directory (preview, apply)
+  --steam-root <path>                Override Steam root directory (scan, preview, apply, hook, unhook)
+  --config-dir <path>                Override Solas config directory (preview, apply, hook, unhook)
   --backup-dir <path>                Override Solas backups directory (apply, restore)
   --cache-dir <path>                 Override Solas downloads cache directory (apply)
   --shaders-dir <path>               Override shared ReShade shaders directory (apply)

@@ -27,8 +27,9 @@ func buildUIActions(logPath string) ui.Actions {
 		SaveConfig:           config.Save,
 		ResetConfig:          config.Delete,
 		PlayGame:             launchSteamGame,
-		HookCommand:          func() string { return steam.HookCommand(resolveSolasBin()) },
+		HookCommand:          func() string { return steam.HookCommand(app.ResolveSolasBin()) },
 		AutoHook:             autoHookGame,
+		AutoUnhook:           autoUnhookGame,
 		ModStatus:            queryModStatus,
 		ApplyMods:            applyGameMods,
 		RestoreMods:          restoreGameMods,
@@ -67,40 +68,13 @@ func scanLibraryForUI(ctx context.Context) ([]ui.GameEntry, error) {
 			Game:         s.Game,
 			Analysis:     s.Analysis,
 			RenoDX:       s.RenoDX,
+			Configured:   s.Configured,
+			Applied:      s.Applied,
 			Drifted:      drifted,
 			DriftSummary: driftSummary,
 		}
 	}
 	return entries, nil
-}
-
-func resolveSolasBin() string {
-	if _, err := exec.LookPath("solas"); err == nil {
-		return "solas"
-	}
-	exe, err := os.Executable()
-	if err != nil || exe == "" {
-		return "solas"
-	}
-	var bases []string
-	bases = append(bases, exe)
-	if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" && resolved != exe {
-		bases = append(bases, resolved)
-	}
-	for _, base := range bases {
-		dir := filepath.Dir(base)
-		for _, cand := range []string{
-			filepath.Join(dir, "solas"),
-			filepath.Join(dir, "..", "bin", "solas"),
-			filepath.Join(dir, "..", "..", "bin", "solas"),
-		} {
-			clean := filepath.Clean(cand)
-			if fi, sErr := os.Stat(clean); sErr == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
-				return clean
-			}
-		}
-	}
-	return "solas"
 }
 
 func launchSteamGame(appID string) error {
@@ -256,27 +230,30 @@ func updateShaderPacksForUI(ctx context.Context, allPacks []catalog.ShaderPack) 
 }
 
 func autoHookGame(entry ui.GameEntry) (steam.HookResult, error) {
-	vdfPath := strings.TrimSpace(entry.Game.LocalConfigPath)
-	if vdfPath == "" && strings.TrimSpace(entry.Game.SteamRoot) != "" {
-		paths, err := steam.FindLocalConfigPaths(entry.Game.SteamRoot)
-		if err != nil {
-			return steam.HookResult{}, err
-		}
-		if len(paths) > 0 {
-			vdfPath = paths[0]
-		}
+	store, err := config.DefaultStore()
+	if err != nil {
+		slog.Warn("failed to open config store for hook backup", "app_id", entry.Game.AppID, "err", err)
 	}
-	if vdfPath == "" {
-		err := errors.New("no Steam localconfig.vdf found for this installation")
+	res, err := app.HookLocalConfigForGame(store, entry.Game, app.ResolveSolasBin())
+	if err != nil {
 		slog.Error("auto-hook Steam failed", "app_id", entry.Game.AppID, "err", err)
 		return steam.HookResult{}, err
 	}
-	res, err := steam.HookLocalConfig(vdfPath, entry.Game.AppID, resolveSolasBin())
+	slog.Info("auto-hook Steam complete", "app_id", entry.Game.AppID, "changed", res.Changed, "vdf", res.VDFPath)
+	return res, nil
+}
+
+func autoUnhookGame(entry ui.GameEntry) (steam.HookResult, error) {
+	store, err := config.DefaultStore()
 	if err != nil {
-		slog.Error("auto-hook Steam failed", "app_id", entry.Game.AppID, "vdf", vdfPath, "err", err)
+		slog.Warn("failed to open config store for unhook restore", "app_id", entry.Game.AppID, "err", err)
+	}
+	res, err := app.UnhookLocalConfigForGame(store, entry.Game, false)
+	if err != nil {
+		slog.Error("auto-unhook Steam failed", "app_id", entry.Game.AppID, "err", err)
 		return steam.HookResult{}, err
 	}
-	slog.Info("auto-hook Steam complete", "app_id", entry.Game.AppID, "changed", res.Changed, "vdf", res.VDFPath)
+	slog.Info("auto-unhook Steam complete", "app_id", entry.Game.AppID, "changed", res.Changed, "vdf", res.VDFPath)
 	return res, nil
 }
 

@@ -17,13 +17,13 @@ import (
 // ErrSteamRunning is returned when refusing to patch localconfig.vdf while Steam is active.
 var ErrSteamRunning = errors.New("Steam is currently running; close Steam before modifying localconfig.vdf")
 
-// HookResult reports the outcome of a surgical localconfig.vdf hook operation.
+// HookResult reports the outcome of a surgical localconfig.vdf hook or unhook operation.
 type HookResult struct {
-	VDFPath         string
-	BackupPath      string
-	Changed         bool
-	PreviousOptions string
-	NewOptions      string
+	VDFPath         string `json:"vdf_path"`
+	BackupPath      string `json:"backup_path,omitempty"`
+	Changed         bool   `json:"changed"`
+	PreviousOptions string `json:"previous_options,omitempty"`
+	NewOptions      string `json:"new_options,omitempty"`
 }
 
 // HookOptions configures safety checks for HookLocalConfigWithOptions.
@@ -204,6 +204,33 @@ func HookLocalConfig(vdfPath, appID, solasBin string) (HookResult, error) {
 
 // HookLocalConfigWithOptions performs HookLocalConfig with injectable safety/clock hooks.
 func HookLocalConfigWithOptions(vdfPath, appID, solasBin string, opts HookOptions) (HookResult, error) {
+	return mutateLocalConfigWithOptions(vdfPath, opts, func(content string) (string, bool, string, string, error) {
+		return PatchLocalConfigContent(content, appID, solasBin)
+	})
+}
+
+// UnhookLocalConfig backs up vdfPath and surgically removes a Solas LaunchOptions hook for appID,
+// restoring restoreOptions (or clearing LaunchOptions when restoreOptions is empty).
+// Refuses to write while Steam is running.
+func UnhookLocalConfig(vdfPath, appID, restoreOptions string) (HookResult, error) {
+	return UnhookLocalConfigWithOptions(vdfPath, appID, restoreOptions, HookOptions{
+		SteamRunningCheck: IsSteamRunning,
+		Now:               time.Now,
+	})
+}
+
+// UnhookLocalConfigWithOptions performs UnhookLocalConfig with injectable safety/clock hooks.
+func UnhookLocalConfigWithOptions(vdfPath, appID, restoreOptions string, opts HookOptions) (HookResult, error) {
+	return mutateLocalConfigWithOptions(vdfPath, opts, func(content string) (string, bool, string, string, error) {
+		return UnpatchLocalConfigContent(content, appID, restoreOptions)
+	})
+}
+
+func mutateLocalConfigWithOptions(
+	vdfPath string,
+	opts HookOptions,
+	patchFn func(content string) (patched string, changed bool, prevOpts string, newOpts string, err error),
+) (HookResult, error) {
 	checkRunning := opts.SteamRunningCheck
 	if checkRunning == nil {
 		checkRunning = IsSteamRunning
@@ -222,7 +249,7 @@ func HookLocalConfigWithOptions(vdfPath, appID, solasBin string, opts HookOption
 		return HookResult{}, fmt.Errorf("read localconfig.vdf: %w", err)
 	}
 
-	patched, changed, prevOpts, newOpts, err := PatchLocalConfigContent(string(raw), appID, solasBin)
+	patched, changed, prevOpts, newOpts, err := patchFn(string(raw))
 	if err != nil {
 		return HookResult{}, err
 	}

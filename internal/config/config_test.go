@@ -440,3 +440,55 @@ func TestConfigHelpersAndSplitShellWordsEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestHookBackupsAndConfiguredAppIDs(t *testing.T) {
+	store := NewStore(t.TempDir())
+
+	// Missing hook backup returns ("", false, nil).
+	if val, ok, err := store.LoadHookBackup("1091500"); err != nil || ok || val != "" {
+		t.Fatalf("LoadHookBackup missing = (%q, %v, %v), want (\"\", false, nil)", val, ok, err)
+	}
+
+	// Save and load round-trip with 0600 permissions.
+	if err := store.SaveHookBackup("1091500", "MANGOHUD=1 %command% --skip-launcher"); err != nil {
+		t.Fatalf("SaveHookBackup failed: %v", err)
+	}
+	fi, err := os.Stat(store.HookBackupsPath())
+	if err != nil {
+		t.Fatalf("stat steam_hooks.json: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("steam_hooks.json perm = %04o, want 0600", fi.Mode().Perm())
+	}
+	got, ok, err := store.LoadHookBackup("1091500")
+	if err != nil || !ok || got != "MANGOHUD=1 %command% --skip-launcher" {
+		t.Fatalf("LoadHookBackup = (%q, %v, %v)", got, ok, err)
+	}
+
+	// Delete removes entry and removes empty file.
+	if err := store.DeleteHookBackup("1091500"); err != nil {
+		t.Fatalf("DeleteHookBackup failed: %v", err)
+	}
+	if _, err := os.Stat(store.HookBackupsPath()); !os.IsNotExist(err) {
+		t.Fatalf("expected empty steam_hooks.json to be removed, stat err = %v", err)
+	}
+
+	// ConfiguredAppIDs reports only non-default saved configs.
+	cfg1 := DefaultGameConfig("1091500")
+	cfg1.SetTweak("ntsync", true)
+	if err := store.Save(cfg1); err != nil {
+		t.Fatal(err)
+	}
+	cfgDefault := DefaultGameConfig("1245620")
+	if err := store.Save(cfgDefault); err != nil {
+		t.Fatal(err)
+	}
+
+	configured, err := store.ConfiguredAppIDs()
+	if err != nil {
+		t.Fatalf("ConfiguredAppIDs failed: %v", err)
+	}
+	if !configured["1091500"] || configured["1245620"] || len(configured) != 1 {
+		t.Fatalf("ConfiguredAppIDs = %v, want {1091500: true}", configured)
+	}
+}

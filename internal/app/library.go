@@ -20,13 +20,14 @@ import (
 var ErrGameNotFound = errors.New("not found in Steam libraries")
 
 // ScannedGame bundles Steam library discovery, PE inspection, RenoDX catalog matching,
-// and deployed mod drift status.
+// saved config status, and deployed mod drift status.
 type ScannedGame struct {
-	Game     steam.Game           `json:"game"`
-	Analysis inspect.Analysis     `json:"analysis"`
-	RenoDX   *catalog.RenoDXMatch `json:"renodx,omitempty"`
-	Applied  bool                 `json:"applied,omitempty"`
-	Drift    *apply.DriftReport   `json:"drift,omitempty"`
+	Game       steam.Game           `json:"game"`
+	Analysis   inspect.Analysis     `json:"analysis"`
+	RenoDX     *catalog.RenoDXMatch `json:"renodx,omitempty"`
+	Configured bool                 `json:"configured,omitempty"`
+	Applied    bool                 `json:"applied,omitempty"`
+	Drift      *apply.DriftReport   `json:"drift,omitempty"`
 }
 
 // ScanGames discovers installed Steam games, optionally restricting to steamRoot.
@@ -71,13 +72,23 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 		slog.Warn("failed to open backup manager during scan", "err", mgrErr)
 	}
 
+	var configuredIDs map[string]bool
+	if store, storeErr := config.DefaultStore(); storeErr == nil {
+		if ids, cfgErr := store.ConfiguredAppIDs(); cfgErr == nil {
+			configuredIDs = ids
+		} else {
+			slog.Warn("failed to scan configured games", "err", cfgErr)
+		}
+	}
+
 	entries := make([]ScannedGame, len(games))
 	for i := range games {
 		g := games[i]
 		entry := ScannedGame{
-			Game:     g,
-			Analysis: analyses[i],
-			RenoDX:   matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analyses[i]),
+			Game:       g,
+			Analysis:   analyses[i],
+			RenoDX:     matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analyses[i]),
+			Configured: configuredIDs[g.AppID],
 		}
 		if i < len(modStates) && modStates[i].Applied {
 			entry.Applied = true

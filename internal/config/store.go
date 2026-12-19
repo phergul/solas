@@ -116,6 +116,33 @@ func (s *Store) Delete(appID string) error {
 	return nil
 }
 
+// ConfiguredAppIDs returns the set of AppIDs with a saved non-default configuration.
+func (s *Store) ConfiguredAppIDs() (map[string]bool, error) {
+	entries, err := os.ReadDir(s.GamesDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read games config directory %s: %w", s.GamesDir(), err)
+	}
+	out := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || id == "" {
+			continue
+		}
+		cfg, exists, loadErr := s.Load(id)
+		if loadErr != nil || !exists || cfg.IsDefault() {
+			continue
+		}
+		out[cfg.AppID] = true
+	}
+	return out, nil
+}
+
 // Load reads appID's config from the default XDG store.
 func Load(appID string) (GameConfig, bool, error) {
 	s, err := DefaultStore()

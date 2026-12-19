@@ -38,6 +38,8 @@ func syntheticSmokeEntry() GameEntry {
 			Status:    "Working",
 			MatchKind: "exact",
 		},
+		Configured: true,
+		Applied:    true,
 	}
 }
 
@@ -57,6 +59,9 @@ func smokeActions() Actions {
 		HookCommand: func() string { return "solas run -- %command%" },
 		AutoHook: func(entry GameEntry) (steam.HookResult, error) {
 			return steam.HookResult{Changed: false, NewOptions: "solas run -- %command%"}, nil
+		},
+		AutoUnhook: func(entry GameEntry) (steam.HookResult, error) {
+			return steam.HookResult{Changed: false, NewOptions: ""}, nil
 		},
 		ModStatus: func(string) (ModStatus, error) {
 			return ModStatus{Applied: false}, nil

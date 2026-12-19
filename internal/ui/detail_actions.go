@@ -100,6 +100,13 @@ func (d *Detail) wireActionButtons() {
 		}
 		d.btnAutoHook.ConnectClicked(&d.cbAutoHookClicked)
 	}
+
+	if d.btnUnhook != nil {
+		d.cbUnhookClicked = func(_ gtk.Button) {
+			d.startAutoUnhook()
+		}
+		d.btnUnhook.ConnectClicked(&d.cbUnhookClicked)
+	}
 }
 
 func (d *Detail) startAutoHook() {
@@ -110,6 +117,9 @@ func (d *Detail) startAutoHook() {
 	d.hookBusy = true
 	if d.btnAutoHook != nil {
 		d.btnAutoHook.SetSensitive(false)
+	}
+	if d.btnUnhook != nil {
+		d.btnUnhook.SetSensitive(false)
 	}
 	gen := d.hookSlot.nextGen()
 	ctx := d.appCtx
@@ -125,6 +135,37 @@ func (d *Detail) startAutoHook() {
 			entry: entry,
 			res:   res,
 			err:   err,
+		})
+	}()
+}
+
+func (d *Detail) startAutoUnhook() {
+	if !d.hasCurrent || d.hookBusy || d.actions.AutoUnhook == nil {
+		return
+	}
+	entry := d.current
+	d.hookBusy = true
+	if d.btnAutoHook != nil {
+		d.btnAutoHook.SetSensitive(false)
+	}
+	if d.btnUnhook != nil {
+		d.btnUnhook.SetSensitive(false)
+	}
+	gen := d.hookSlot.nextGen()
+	ctx := d.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		res, err := d.actions.AutoUnhook(entry)
+		if ctx.Err() != nil {
+			return
+		}
+		d.hookSlot.deliver(gen, autoHookResult{
+			entry:     entry,
+			res:       res,
+			err:       err,
+			wasUnhook: true,
 		})
 	}()
 }
@@ -160,7 +201,7 @@ func (d *Detail) handlePendingAutoHook(out autoHookResult) {
 	if out.err != nil {
 		d.updateHookStatus()
 		if errors.Is(out.err, steam.ErrSteamRunning) {
-			if d.notifyToastAction != nil {
+			if !out.wasUnhook && d.notifyToastAction != nil {
 				d.notifyToastAction("Close Steam before updating Steam launch options", "Copy", "app.copy-hook")
 			} else {
 				d.toast("Close Steam before updating Steam launch options")
@@ -186,9 +227,16 @@ func (d *Detail) handlePendingAutoHook(out autoHookResult) {
 		d.current.Game.LocalConfigPath = updated.Game.LocalConfigPath
 		d.updateHookStatus()
 	}
-	if !out.res.Changed {
+	switch {
+	case out.wasUnhook && !out.res.Changed:
+		d.toast("Steam launch options were not linked to Solas")
+	case out.wasUnhook && strings.TrimSpace(out.res.NewOptions) != "":
+		d.toast("Unlinked Steam launch options (restored previous options)")
+	case out.wasUnhook:
+		d.toast("Unlinked Steam launch options (backup created)")
+	case !out.res.Changed:
 		d.toast("Steam launch options already configured")
-	} else {
+	default:
 		d.toast("Updated Steam launch options (backup created)")
 	}
 }
@@ -300,6 +348,12 @@ func (d *Detail) performReset() {
 		}
 	}
 	d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
+	if d.current.Configured {
+		d.current.Configured = false
+		if d.onConfiguredUpdated != nil {
+			d.onConfiguredUpdated(d.current.Game.AppID, false)
+		}
+	}
 	d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
 	d.refreshPreview()
 	d.toast("Reset preferences for " + d.current.Game.Name)

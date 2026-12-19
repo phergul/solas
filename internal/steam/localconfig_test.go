@@ -406,3 +406,99 @@ func TestHookLaunchOptionsUpdatesMovedBinaryAndMultiAccountPrecedence(t *testing
 		t.Errorf("expected newest account 222222 first, got %v", paths)
 	}
 }
+
+func TestUnpatchLocalConfigSurgicalRestoreClearAndIdempotency(t *testing.T) {
+	// Hook app 1091500 (which had MANGOHUD=1 %command% --launcher-skip), then unhook restoring previous options.
+	hooked, changed, prev, next, err := PatchLocalConfigContent(sampleLocalConfig, "1091500", "solas")
+	if err != nil || !changed || next != "solas run -- %command%" {
+		t.Fatalf("setup hook failed: changed=%v prev=%q next=%q err=%v", changed, prev, next, err)
+	}
+
+	restored, unChanged, unPrev, unNext, err := UnpatchLocalConfigContent(hooked, "1091500", prev)
+	if err != nil {
+		t.Fatalf("UnpatchLocalConfigContent(restore) failed: %v", err)
+	}
+	if !unChanged || unPrev != "solas run -- %command%" || unNext != prev {
+		t.Fatalf("unexpected restore result: changed=%v prev=%q next=%q", unChanged, unPrev, unNext)
+	}
+	// Restoring the exact previous options should reproduce sampleLocalConfig byte-for-byte!
+	if restored != sampleLocalConfig {
+		t.Fatalf("restored localconfig differs from original:\ngot:\n%s\nwant:\n%s", restored, sampleLocalConfig)
+	}
+
+	// Unhooking a non-hooked app must be a no-op and never clobber custom options.
+	noop, noopChanged, noopPrev, noopNext, err := UnpatchLocalConfigContent(sampleLocalConfig, "1091500", "")
+	if err != nil || noopChanged || noop != sampleLocalConfig || noopPrev != prev || noopNext != prev {
+		t.Fatalf("expected no-op on non-hooked app, got changed=%v prev=%q next=%q err=%v", noopChanged, noopPrev, noopNext, err)
+	}
+
+	// Unhooking with empty restoreOptions clears LaunchOptions to "" and is idempotent.
+	cleared, clrChanged, _, clrNext, err := UnpatchLocalConfigContent(hooked, "1091500", "")
+	if err != nil || !clrChanged || clrNext != "" {
+		t.Fatalf("clear unhook failed: changed=%v next=%q err=%v", clrChanged, clrNext, err)
+	}
+	readCleared, foundCleared, err := ReadLaunchOptionsContent(cleared, "1091500")
+	if err != nil || !foundCleared || readCleared != "" {
+		t.Fatalf("read back cleared = (%q, %v, %v)", readCleared, foundCleared, err)
+	}
+	clearedAgain, clrAgainChanged, _, _, err := UnpatchLocalConfigContent(cleared, "1091500", "")
+	if err != nil || clrAgainChanged || clearedAgain != cleared {
+		t.Fatalf("second unhook not idempotent: changed=%v err=%v", clrAgainChanged, err)
+	}
+
+	// Restoring a value that is itself a Solas hook must clear to "" instead of re-hooking.
+	noRehook, nrChanged, _, nrNext, err := UnpatchLocalConfigContent(hooked, "1091500", "solas run -- %command%")
+	if err != nil || !nrChanged || nrNext != "" || IsHooked(nrNext) {
+		t.Fatalf("restoreOptions containing hook should clear, got changed=%v next=%q err=%v", nrChanged, nrNext, err)
+	}
+	if !strings.Contains(noRehook, "// Existing launch options comment") {
+		t.Errorf("unhook lost surrounding comment")
+	}
+
+	// Unhooking an app without LaunchOptions is a no-op.
+	absent, absChanged, _, _, err := UnpatchLocalConfigContent(sampleLocalConfig, "1245620", "foo")
+	if err != nil || absChanged || absent != sampleLocalConfig {
+		t.Fatalf("expected no-op for app without LaunchOptions, got changed=%v err=%v", absChanged, err)
+	}
+}
+
+func TestUnhookLocalConfigRefusesWhenSteamRunningAndBacksUp(t *testing.T) {
+	dir := t.TempDir()
+	vdfPath := filepath.Join(dir, "localconfig.vdf")
+	hooked, _, prev, _, err := PatchLocalConfigContent(sampleLocalConfig, "1091500", "solas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vdfPath, []byte(hooked), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuse while Steam is running.
+	_, err = UnhookLocalConfigWithOptions(vdfPath, "1091500", prev, HookOptions{
+		SteamRunningCheck: func() bool { return true },
+	})
+	if !errors.Is(err, ErrSteamRunning) {
+		t.Fatalf("expected ErrSteamRunning, got %v", err)
+	}
+
+	// Succeed when Steam is stopped: backup created and original options restored.
+	fixedTime := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	res, err := UnhookLocalConfigWithOptions(vdfPath, "1091500", prev, HookOptions{
+		SteamRunningCheck: func() bool { return false },
+		Now:               func() time.Time { return fixedTime },
+	})
+	if err != nil {
+		t.Fatalf("UnhookLocalConfigWithOptions failed: %v", err)
+	}
+	if !res.Changed || res.BackupPath == "" || res.NewOptions != prev {
+		t.Fatalf("unexpected UnhookResult: %+v", res)
+	}
+	backupBytes, err := os.ReadFile(res.BackupPath)
+	if err != nil || string(backupBytes) != hooked {
+		t.Fatalf("backup did not match pre-unhook content")
+	}
+	afterBytes, err := os.ReadFile(vdfPath)
+	if err != nil || string(afterBytes) != sampleLocalConfig {
+		t.Fatalf("unhooked file did not match original sampleLocalConfig")
+	}
+}

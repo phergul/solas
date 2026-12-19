@@ -14,6 +14,7 @@ type InstallType string
 const (
 	InstallNative  InstallType = "Native"
 	InstallFlatpak InstallType = "Flatpak"
+	InstallSnap    InstallType = "Snap"
 )
 
 // Root describes a discovered Steam installation root directory.
@@ -71,6 +72,8 @@ func DiscoverRootsFromHome(home, xdgDataHome string) []Root {
 		Root{Path: filepath.Join(home, ".steam", "steam"), Type: InstallNative},
 		Root{Path: filepath.Join(home, ".steam", "root"), Type: InstallNative},
 		Root{Path: filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"), Type: InstallFlatpak},
+		Root{Path: filepath.Join(home, "snap", "steam", "common", ".local", "share", "Steam"), Type: InstallSnap},
+		Root{Path: filepath.Join(home, "snap", "steam", "common", ".steam", "steam"), Type: InstallSnap},
 	)
 
 	var roots []Root
@@ -86,17 +89,23 @@ func DiscoverRootsFromHome(home, xdgDataHome string) []Root {
 		}
 		seen[canonical] = struct{}{}
 
-		installType := c.Type
-		if strings.Contains(canonical, filepath.Join(".var", "app", "com.valvesoftware.Steam")) {
-			installType = InstallFlatpak
-		}
 		roots = append(roots, Root{
 			Path: canonical,
-			Type: installType,
+			Type: detectInstallType(canonical, c.Type),
 		})
 	}
 
 	return roots
+}
+
+func detectInstallType(canonical string, fallback InstallType) InstallType {
+	if strings.Contains(canonical, filepath.Join(".var", "app", "com.valvesoftware.Steam")) {
+		return InstallFlatpak
+	}
+	if strings.Contains(canonical, filepath.Join("snap", "steam", "common")) {
+		return InstallSnap
+	}
+	return fallback
 }
 
 // Scan discovers all Steam installations on the host and returns all installed games.
@@ -111,11 +120,7 @@ func Scan() ([]Game, error) {
 // ScanRoot scans a single explicit Steam root directory and its configured libraries.
 func ScanRoot(rootPath string) ([]Game, error) {
 	canonical := canonicalPath(rootPath)
-	installType := InstallNative
-	if strings.Contains(canonical, filepath.Join(".var", "app", "com.valvesoftware.Steam")) {
-		installType = InstallFlatpak
-	}
-	return ScanRoots([]Root{{Path: canonical, Type: installType}})
+	return ScanRoots([]Root{{Path: canonical, Type: detectInstallType(canonical, InstallNative)}})
 }
 
 // ScanRoots scans the provided Steam roots and returns deduplicated, sorted games.

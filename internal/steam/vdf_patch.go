@@ -57,6 +57,37 @@ func PatchLocalConfigContent(content, appID, solasBin string) (patched string, c
 	return patched, true, "", newOpts, nil
 }
 
+// UnpatchLocalConfigContent surgically removes a Solas hook from appID's LaunchOptions in localconfig.vdf,
+// restoring restoreOptions (or clearing LaunchOptions to "" when restoreOptions is empty or itself a Solas hook).
+// If LaunchOptions is absent or not hooked by Solas, it is a no-op (changed=false).
+func UnpatchLocalConfigContent(content, appID, restoreOptions string) (patched string, changed bool, prevOpts string, newOpts string, err error) {
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
+		return "", false, "", "", errors.New("app ID must not be empty")
+	}
+
+	loc, err := locateAppLaunchOptions(content, appID)
+	if err != nil {
+		return "", false, "", "", err
+	}
+	if !loc.foundLaunchOpt {
+		return content, false, "", "", nil
+	}
+
+	prevOpts = loc.launchOptValue
+	if !IsHooked(prevOpts) {
+		return content, false, prevOpts, prevOpts, nil
+	}
+
+	newOpts = strings.TrimSpace(restoreOptions)
+	if IsHooked(newOpts) {
+		newOpts = ""
+	}
+
+	patched = content[:loc.launchOptValStart] + quoteVDFString(newOpts) + content[loc.launchOptValEnd:]
+	return patched, true, prevOpts, newOpts, nil
+}
+
 type vdfTokenKind int
 
 const (

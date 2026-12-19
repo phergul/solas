@@ -16,7 +16,13 @@ import (
 	"github.com/phergul/solas/internal/inspect"
 )
 
-const rescanSpinnerDelayMs = 150
+const (
+	rescanSpinnerDelayMs = 150
+
+	sidebarFilterAll        = "all"
+	sidebarFilterConfigured = "configured"
+	sidebarFilterRenoDX     = "renodx"
+)
 
 type sidebarSearchMeta struct {
 	lowerName  string
@@ -24,13 +30,17 @@ type sidebarSearchMeta struct {
 }
 
 type sidebarRowWidgets struct {
-	pic          *gtk.Picture
-	fallbackIcon *gtk.Image
-	nameLbl      *gtk.Label
-	subLbl       *gtk.Label
-	driftIcon    *gtk.Image
-	appID        string
-	capsule      string
+	pic             *gtk.Picture
+	fallbackIcon    *gtk.Image
+	nameLbl         *gtk.Label
+	subLbl          *gtk.Label
+	badgesBox       *gtk.Box
+	badgeConfigured *gtk.Label
+	badgeModded     *gtk.Label
+	badgeRenoDX     *gtk.Label
+	driftIcon       *gtk.Image
+	appID           string
+	capsule         string
 }
 
 // Sidebar owns the searchable read-only Steam game list and retains its GTK signal callbacks.
@@ -39,6 +49,7 @@ type Sidebar struct {
 	rescanButton *gtk.Button
 	rescanStack  *gtk.Stack
 	searchEntry  *gtk.SearchEntry
+	filterTabs   *adw.ToggleGroup
 	stack        *gtk.Stack
 	emptyPage    *adw.StatusPage
 	listView     *gtk.ListView
@@ -78,6 +89,7 @@ type Sidebar struct {
 	cbSelectionNotify    *func(gobject.Object, uintptr)
 	cbListActivate       func(gtk.ListView, uint32)
 	cbSearchChanged      func(gtk.SearchEntry)
+	cbFilterNotify       *func(gobject.Object, uintptr)
 	cbRescanClicked      func(gtk.Button)
 	onThumbReady         glib.SourceFunc
 	onRescanSpinnerTimer glib.SourceFunc
@@ -105,6 +117,9 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 	}
 	if obj := builder.GetObject("sidebar_search"); obj != nil {
 		s.searchEntry = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("sidebar_filter_tabs"); obj != nil {
+		s.filterTabs = adw.ToggleGroupNewFromInternalPtr(obj.GoPointer())
 	}
 	if obj := builder.GetObject("sidebar_stack"); obj != nil {
 		s.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
@@ -138,6 +153,21 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 			s.applyFilter()
 		}
 		s.searchEntry.ConnectSearchChanged(&s.cbSearchChanged)
+	}
+
+	if s.filterTabs != nil {
+		addTab := func(name, label, tooltip string) {
+			t := adw.NewToggle()
+			t.SetName(name)
+			t.SetLabel(label)
+			t.SetTooltip(tooltip)
+			s.filterTabs.Add(t)
+		}
+		addTab(sidebarFilterAll, "All", "Show all installed Steam games")
+		addTab(sidebarFilterConfigured, "Configured", "Show games with Solas tweaks, overrides, or graphics mods")
+		addTab(sidebarFilterRenoDX, "RenoDX", "Show games with a RenoDX HDR addon match")
+		s.filterTabs.SetActiveName(sidebarFilterAll)
+		s.cbFilterNotify = connectPropNotify(&s.filterTabs.Object, "active-name", nil, s.applyFilter)
 	}
 
 	if s.rescanButton != nil {
@@ -280,6 +310,10 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.capsule = ""
 		rw.nameLbl.SetText("")
 		rw.subLbl.SetVisible(false)
+		rw.badgesBox.SetVisible(false)
+		rw.badgeConfigured.SetVisible(false)
+		rw.badgeModded.SetVisible(false)
+		rw.badgeRenoDX.SetVisible(false)
 		rw.driftIcon.SetVisible(false)
 		rw.driftIcon.SetTooltipText("")
 		rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
@@ -300,10 +334,27 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.subLbl.SetVisible(false)
 	}
 
+	showModded := entry.Applied && !entry.Drifted
+	showConfigured := entry.Configured && !showModded
+	showRenoDX := entry.RenoDX != nil
+	rw.badgeConfigured.SetVisible(showConfigured)
+	rw.badgeModded.SetVisible(showModded)
+	rw.badgeRenoDX.SetVisible(showRenoDX)
+	if showRenoDX {
+		tip := "RenoDX addon: " + entry.RenoDX.AddonName
+		if entry.RenoDX.Generic {
+			tip += " (generic fallback)"
+		}
+		rw.badgeRenoDX.SetTooltipText(tip)
+	} else {
+		rw.badgeRenoDX.SetTooltipText("")
+	}
+	rw.badgesBox.SetVisible(showConfigured || showModded || showRenoDX)
+
 	if entry.Drifted {
-		tip := "Deployed mod files drifted. Select game to re-apply."
+		tip := "Applied graphics mod files changed on disk. Select game to re-apply."
 		if entry.DriftSummary != "" {
-			tip = "Deployed mod files drifted (" + entry.DriftSummary + "). Select game to re-apply."
+			tip = "Applied graphics mod files changed on disk (" + entry.DriftSummary + "). Select game to re-apply."
 		}
 		rw.driftIcon.SetTooltipText(tip)
 		rw.driftIcon.SetVisible(true)
@@ -449,15 +500,33 @@ func (s *Sidebar) UpdateAnalysis(appID string, analysis inspect.Analysis) {
 	}
 }
 
-func (s *Sidebar) UpdateDrift(appID string, drifted bool, summary string) {
+func (s *Sidebar) UpdateConfigured(appID string, configured bool) {
 	for i := range s.allEntries {
 		if s.allEntries[i].Game.AppID == appID {
+			s.allEntries[i].Configured = configured
+			break
+		}
+	}
+	if entry, ok := s.entriesByID[appID]; ok {
+		entry.Configured = configured
+		s.entriesByID[appID] = entry
+		if rw := s.boundByAppID[appID]; rw != nil {
+			s.bindRowWidgets(rw, appID)
+		}
+	}
+}
+
+func (s *Sidebar) UpdateModState(appID string, applied, drifted bool, summary string) {
+	for i := range s.allEntries {
+		if s.allEntries[i].Game.AppID == appID {
+			s.allEntries[i].Applied = applied
 			s.allEntries[i].Drifted = drifted
 			s.allEntries[i].DriftSummary = summary
 			break
 		}
 	}
 	if entry, ok := s.entriesByID[appID]; ok {
+		entry.Applied = applied
 		entry.Drifted = drifted
 		entry.DriftSummary = summary
 		s.entriesByID[appID] = entry
@@ -481,6 +550,21 @@ func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 			s.entriesByID[g.AppID] = entry
 		}
 	}
+	if s.activeFilterName() == sidebarFilterRenoDX {
+		s.applyFilter()
+	} else {
+		s.refreshBoundRows()
+	}
+}
+
+func (s *Sidebar) activeFilterName() string {
+	if s.filterTabs == nil {
+		return sidebarFilterAll
+	}
+	if name := s.filterTabs.GetActiveName(); name != "" {
+		return name
+	}
+	return sidebarFilterAll
 }
 
 func (s *Sidebar) cancelCapsuleLoads() {
@@ -504,10 +588,14 @@ func (s *Sidebar) applyFilter() {
 	if s.searchEntry != nil {
 		query = strings.ToLower(strings.TrimSpace(s.searchEntry.GetText()))
 	}
+	activeFilter := s.activeFilterName()
 
 	newVisible := make([]string, 0, len(s.allEntries))
 	selectedIdx := -1
 	for _, entry := range s.allEntries {
+		if !matchesSidebarFilter(entry, activeFilter) {
+			continue
+		}
 		id := entry.Game.AppID
 		meta := s.searchMeta[id]
 		if query != "" && !strings.Contains(meta.lowerName, query) && !strings.Contains(meta.lowerAppID, query) {
@@ -532,7 +620,7 @@ func (s *Sidebar) applyFilter() {
 				s.emptyPage.SetDescription("No installed Steam games were detected.")
 			} else {
 				s.emptyPage.SetTitle("No Matches")
-				s.emptyPage.SetDescription("Try a different game title or App ID.")
+				s.emptyPage.SetDescription(sidebarEmptyDescription(activeFilter, query))
 			}
 		}
 		s.stack.SetVisibleChildName("empty")
@@ -625,6 +713,26 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 	subLbl.SetVisible(false)
 	textBox.Append(&subLbl.Widget)
 
+	badgesBox := gtk.NewBox(gtk.OrientationHorizontalValue, 4)
+	badgesBox.AddCssClass("sidebar-badges")
+	badgesBox.SetVisible(false)
+
+	makeBadge := func(label, cssClass, tooltip string) *gtk.Label {
+		lbl := gtk.NewLabel(label)
+		lbl.AddCssClass("sidebar-badge")
+		lbl.AddCssClass(cssClass)
+		if tooltip != "" {
+			lbl.SetTooltipText(tooltip)
+		}
+		lbl.SetVisible(false)
+		badgesBox.Append(&lbl.Widget)
+		return lbl
+	}
+	badgeConfigured := makeBadge("Configured", "sidebar-badge-configured", "Has Solas tweaks or overrides")
+	badgeModded := makeBadge("Modded", "sidebar-badge-applied", "Graphics mods are applied")
+	badgeRenoDX := makeBadge("RenoDX", "sidebar-badge-renodx", "")
+	textBox.Append(&badgesBox.Widget)
+
 	outer.Append(&textBox.Widget)
 
 	driftIcon := gtk.NewImageFromIconName("dialog-warning-symbolic")
@@ -635,11 +743,40 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 	outer.Append(&driftIcon.Widget)
 
 	return outer, &sidebarRowWidgets{
-		pic:          pic,
-		fallbackIcon: fallbackIcon,
-		nameLbl:      nameLbl,
-		subLbl:       subLbl,
-		driftIcon:    driftIcon,
+		pic:             pic,
+		fallbackIcon:    fallbackIcon,
+		nameLbl:         nameLbl,
+		subLbl:          subLbl,
+		badgesBox:       badgesBox,
+		badgeConfigured: badgeConfigured,
+		badgeModded:     badgeModded,
+		badgeRenoDX:     badgeRenoDX,
+		driftIcon:       driftIcon,
+	}
+}
+
+func matchesSidebarFilter(entry GameEntry, filter string) bool {
+	switch filter {
+	case sidebarFilterConfigured:
+		return entry.Configured || entry.Applied
+	case sidebarFilterRenoDX:
+		return entry.RenoDX != nil
+	default:
+		return true
+	}
+}
+
+func sidebarEmptyDescription(filter, query string) string {
+	if query != "" && filter != sidebarFilterAll {
+		return "Try clearing the search query or switching the status filter."
+	}
+	switch filter {
+	case sidebarFilterConfigured:
+		return "No games have Solas tweaks, overrides, or graphics mods yet."
+	case sidebarFilterRenoDX:
+		return "No installed games match a RenoDX HDR addon."
+	default:
+		return "Try a different game title or App ID."
 	}
 }
 

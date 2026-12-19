@@ -30,9 +30,9 @@ type detailModOps struct {
 	showError      errorDialogPresenter
 	getState       func() (GameEntry, config.GameConfig, bool)
 	onAnalysis     func(appID string, analysis inspect.Analysis)
-	onBusyChanged  func(busy bool)
-	onRestored     func(appID string)
-	onDriftChanged func(appID string, drifted bool, summary string)
+	onBusyChanged     func(busy bool)
+	onRestored        func(appID string)
+	onModStateChanged func(appID string, applied, drifted bool, summary string)
 
 	btnApply        *gtk.Button
 	btnRestore      *gtk.Button
@@ -74,19 +74,19 @@ func newDetailModOps(
 	onAnalysis func(appID string, analysis inspect.Analysis),
 	onBusyChanged func(busy bool),
 	onRestored func(appID string),
-	onDriftChanged func(appID string, drifted bool, summary string),
+	onModStateChanged func(appID string, applied, drifted bool, summary string),
 ) *detailModOps {
 	m := &detailModOps{
-		parentWindow:   parentWindow,
-		appCtx:         appCtx,
-		actions:        actions,
-		notifyToast:    notifyToast,
-		showError:      showError,
-		getState:       getState,
-		onAnalysis:     onAnalysis,
-		onBusyChanged:  onBusyChanged,
-		onRestored:     onRestored,
-		onDriftChanged: onDriftChanged,
+		parentWindow:      parentWindow,
+		appCtx:            appCtx,
+		actions:           actions,
+		notifyToast:       notifyToast,
+		showError:         showError,
+		getState:          getState,
+		onAnalysis:        onAnalysis,
+		onBusyChanged:     onBusyChanged,
+		onRestored:        onRestored,
+		onModStateChanged: onModStateChanged,
 	}
 
 	m.btnApply = getButton(builder, "btn_apply_mods")
@@ -213,8 +213,8 @@ func (m *detailModOps) loadForGame(appID string) {
 			return
 		}
 		m.currentStatus = status
-		if m.onDriftChanged != nil {
-			m.onDriftChanged(appID, status.Applied && status.Drifted, status.DriftSummary)
+		if m.onModStateChanged != nil {
+			m.onModStateChanged(appID, status.Applied, status.Applied && status.Drifted, status.DriftSummary)
 		}
 	}
 }
@@ -501,8 +501,8 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 	if res.appID == m.currentAppID {
 		m.currentStatus = res.outcome.Status
 	}
-	if m.onDriftChanged != nil {
-		m.onDriftChanged(res.appID, res.outcome.Status.Applied && res.outcome.Status.Drifted, res.outcome.Status.DriftSummary)
+	if m.onModStateChanged != nil {
+		m.onModStateChanged(res.appID, res.outcome.Status.Applied, res.outcome.Status.Applied && res.outcome.Status.Drifted, res.outcome.Status.DriftSummary)
 	}
 	if res.outcome.RefreshedAnalysis != nil && m.onAnalysis != nil {
 		m.onAnalysis(res.appID, *res.outcome.RefreshedAnalysis)

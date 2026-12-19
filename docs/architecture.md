@@ -3,7 +3,7 @@
 ## Binary Modes
 
 Two `CGO_ENABLED=0` Go binaries keep GTK4/Libadwaita out of the launch-wrapper and CLI startup path:
-- `bin/solas` (`cmd/solas`): headless CLI (`scan`, `preview`, `apply`, `restore`, `shaders`) and `<2ms` Steam launch wrapper (`solas run -- %command%`, `syscall.Exec`). Invoking `solas` with no arguments execs `solas-gui`.
+- `bin/solas` (`cmd/solas`): headless CLI (`scan`, `preview`, `apply`, `restore`, `hook`, `unhook`, `shaders`) and `<2ms` Steam launch wrapper (`solas run -- %command%`, `syscall.Exec`). Invoking `solas` with no arguments execs `solas-gui`.
 - `libexec/solas-gui` (`cmd/solas-gui`): GTK4 / Libadwaita GUI.
 
 ## Domains
@@ -46,6 +46,7 @@ internal/
 
 ```text
 ~/.config/solas/config.json           # Global preferences
+~/.config/solas/steam_hooks.json      # Saved pre-hook Steam LaunchOptions for symmetric unhook
 ~/.config/solas/games/<appid>.json    # Per-game desired state
 ~/.local/share/solas/backups/<appid>/ # Backed-up originals + applied file manifest
 ~/.local/share/solas/shaders/         # Shared ReShade shaders/textures + installed.json manifest
