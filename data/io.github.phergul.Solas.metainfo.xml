@@ -33,6 +33,17 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.3.0" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Schema-driven tweaks registry grouped into labeled sections</li>
+          <li>Split headless solas CLI and solas-gui binaries with Cobra CLI and shell completions</li>
+          <li>Symmetric Steam unhook, Snap discovery, custom launch options popover, and replace-hook confirmation</li>
+          <li>Multi-executable target selector and deployed mod drift detection</li>
+          <li>Sidebar filters, simplified game rows, and host debug info in About dialog</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-15">
       <description>
         <ul>
