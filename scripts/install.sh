@@ -195,11 +195,22 @@ install_file() {
 
 install_from_dir() {
 	src_root="$1"
+	[ -f "${src_root}/bin/solas" ] || die "archive is missing bin/solas"
 	install_file "${src_root}/bin/solas" "${PREFIX}/bin/solas" 0755
-	install_file "${src_root}/libexec/solas-gui" "${LIBEXECDIR}/solas-gui" 0755
-	install_file "${src_root}/share/applications/${APP_ID}.desktop" "${PREFIX}/share/applications/${APP_ID}.desktop" 0644
-	install_file "${src_root}/share/metainfo/${APP_ID}.metainfo.xml" "${PREFIX}/share/metainfo/${APP_ID}.metainfo.xml" 0644
-	install_file "${src_root}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" "${PREFIX}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" 0644
+	if [ -f "${src_root}/libexec/solas-gui" ]; then
+		install_file "${src_root}/libexec/solas-gui" "${LIBEXECDIR}/solas-gui" 0755
+	else
+		rm -f "${LIBEXECDIR}/solas-gui"
+	fi
+	if [ -f "${src_root}/share/applications/${APP_ID}.desktop" ]; then
+		install_file "${src_root}/share/applications/${APP_ID}.desktop" "${PREFIX}/share/applications/${APP_ID}.desktop" 0644
+	fi
+	if [ -f "${src_root}/share/metainfo/${APP_ID}.metainfo.xml" ]; then
+		install_file "${src_root}/share/metainfo/${APP_ID}.metainfo.xml" "${PREFIX}/share/metainfo/${APP_ID}.metainfo.xml" 0644
+	fi
+	if [ -f "${src_root}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" ]; then
+		install_file "${src_root}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" "${PREFIX}/share/icons/hicolor/scalable/apps/${APP_ID}.svg" 0644
+	fi
 	refresh_desktop_caches
 }
 
@@ -250,7 +261,7 @@ if [ -z "$VERSION" ]; then
 	VERSION=$(resolve_latest_version)
 fi
 
-if [ "$FORCE" -eq 0 ] && [ -x "${PREFIX}/bin/solas" ] && [ -x "${LIBEXECDIR}/solas-gui" ]; then
+if [ "$FORCE" -eq 0 ] && [ -x "${PREFIX}/bin/solas" ]; then
 	current_ver=$("${PREFIX}/bin/solas" --version 2>/dev/null | awk '{ print $2 }') || current_ver=""
 	if [ "$current_ver" = "$VERSION" ]; then
 		info "Solas ${VERSION} is already installed in ${PREFIX} (use --force to reinstall)."
