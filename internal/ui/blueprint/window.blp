@@ -412,79 +412,8 @@ Adw.ApplicationWindow main_window {
                           hexpand: true;
                           valign: start;
 
-                          Adw.PreferencesGroup {
-                            title: "Display &amp; HDR";
-
-                            Adw.ComboRow row_hdr_mode {
-                              title: "HDR Mode";
-                              subtitle: "Configure HDR environment and wrapper for Proton";
-                              use-markup: false;
-                              model: StringList {
-                                strings [
-                                  "Off",
-                                  "Wayland Native",
-                                  "Gamescope"
-                                ]
-                              };
-                            }
-
-                            Adw.SwitchRow row_wayland_driver {
-                              title: "Native Wayland Driver";
-                              subtitle: "PROTON_ENABLE_WAYLAND=1";
-                              use-markup: false;
-                            }
-
-                            Adw.ExpanderRow row_gamescope {
-                              title: "Gamescope";
-                              subtitle: "Run game inside a Gamescope micro-compositor";
-                              show-enable-switch: true;
-                              use-markup: false;
-
-                              Adw.SpinRow row_gs_width {
-                                title: "Output Width";
-                                subtitle: "0 = auto";
-                                use-markup: false;
-                                numeric: true;
-                                adjustment: Adjustment {
-                                  lower: 0;
-                                  upper: 7680;
-                                  step-increment: 10;
-                                  page-increment: 100;
-                                };
-                              }
-
-                              Adw.SpinRow row_gs_height {
-                                title: "Output Height";
-                                subtitle: "0 = auto";
-                                use-markup: false;
-                                numeric: true;
-                                adjustment: Adjustment {
-                                  lower: 0;
-                                  upper: 4320;
-                                  step-increment: 10;
-                                  page-increment: 100;
-                                };
-                              }
-
-                              Adw.SpinRow row_gs_hz {
-                                title: "Refresh Rate (Hz)";
-                                subtitle: "0 = auto";
-                                use-markup: false;
-                                numeric: true;
-                                adjustment: Adjustment {
-                                  lower: 0;
-                                  upper: 500;
-                                  step-increment: 1;
-                                  page-increment: 10;
-                                };
-                              }
-
-                              Adw.SwitchRow row_gs_vrr {
-                                title: "Adaptive Sync (VRR)";
-                                subtitle: "Pass --adaptive-sync to Gamescope";
-                                use-markup: false;
-                              }
-                            }
+                          Adw.PreferencesGroup group_presets {
+                            title: "Presets";
                           }
 
                           Box {
@@ -671,46 +600,9 @@ Adw.ApplicationWindow main_window {
                               }
                             }
                           }
-                        }
 
-                        Box detail_col_right {
-                          orientation: vertical;
-                          spacing: 20;
-                          hexpand: true;
-                          valign: start;
-
-                          Adw.PreferencesGroup {
-                            title: "Runtime &amp; Performance";
-
-                            Adw.SwitchRow row_ntsync {
-                              title: "Proton NTSync";
-                              subtitle: "PROTON_USE_NTSYNC=1";
-                              use-markup: false;
-                            }
-
-                            Adw.SwitchRow row_fsr4 {
-                              title: "FSR 4 Upgrade";
-                              subtitle: "PROTON_FSR4_UPGRADE=1 (FSR 3.1+ DX12 games)";
-                              use-markup: false;
-                            }
-
-                            Adw.SwitchRow row_gamemode {
-                              title: "GameMode";
-                              subtitle: "Wrap launch with gamemoderun";
-                              use-markup: false;
-                            }
-
-                            Adw.SwitchRow row_mangohud {
-                              title: "MangoHud";
-                              subtitle: "Wrap launch with mangohud";
-                              use-markup: false;
-                            }
-
-                            Adw.SwitchRow row_lsfgvk {
-                              title: "Lossless Scaling (lsfg-vk)";
-                              subtitle: "ENABLE_LSFG=1";
-                              use-markup: false;
-                            }
+                          Adw.PreferencesGroup group_custom_overrides {
+                            title: "Custom Overrides";
 
                             Adw.EntryRow row_extra_env {
                               title: "Extra Environment Variables (KEY=VALUE …)";
@@ -722,6 +614,65 @@ Adw.ApplicationWindow main_window {
                               title: "Extra Game Arguments";
                               show-apply-button: true;
                               use-markup: false;
+                            }
+                          }
+                        }
+
+                        Box detail_col_right {
+                          orientation: vertical;
+                          spacing: 20;
+                          hexpand: true;
+                          valign: start;
+
+                          Adw.PreferencesGroup group_tweaks {
+                            title: "Tweaks";
+
+                            Box {
+                              orientation: vertical;
+                              spacing: 10;
+
+                              SearchEntry tweaks_search {
+                                placeholder-text: "Filter tweaks…";
+                                hexpand: true;
+
+                                accessibility {
+                                  label: "Filter tweaks";
+                                }
+                              }
+
+                              Adw.ToggleGroup tweaks_filter_tabs {
+                                homogeneous: true;
+                                can-shrink: true;
+                                hexpand: true;
+
+                                accessibility {
+                                  label: "Filter tweaks by category";
+                                }
+                              }
+
+                              Stack tweaks_stack {
+                                vhomogeneous: false;
+                                transition-type: crossfade;
+
+                                StackPage {
+                                  name: "list";
+                                  child: ListBox tweaks_list {
+                                    selection-mode: none;
+                                    valign: start;
+                                    styles ["boxed-list"]
+                                  };
+                                }
+
+                                StackPage {
+                                  name: "empty";
+                                  child: Adw.StatusPage tweaks_empty {
+                                    icon-name: "system-search-symbolic";
+                                    title: "No Matching Tweaks";
+                                    description: "Try a different search query or category filter.";
+                                    styles ["compact"]
+                                  };
+                                }
+                              }
                             }
                           }
                         }

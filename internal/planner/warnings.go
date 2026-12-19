@@ -57,14 +57,6 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		})
 	}
 
-	if cfg.UsesGamescope() && (cfg.WaylandDriver || cfg.HDRMode == config.HDRWayland) {
-		plan.Warnings = append(plan.Warnings, Warning{
-			Code:     WarnWaylandWithGamescope,
-			Severity: SeverityWarning,
-			Message:  "PROTON_ENABLE_WAYLAND=1 combined with Gamescope may conflict with Gamescope's embedded session.",
-		})
-	}
-
 	if cfg.Mods.RenoDX && (strings.TrimSpace(cfg.Mods.RenoDXAddon) == "" || strings.ContainsAny(cfg.Mods.RenoDXAddon, "*?")) {
 		plan.Warnings = append(plan.Warnings, Warning{
 			Code:     WarnRenoDXNoMatch,
@@ -79,16 +71,6 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			Severity: SeverityWarning,
 			Message:  "OptiScaler requires a 64-bit (x64) game binary, but a 32-bit (x86) executable was detected.",
 		})
-	}
-
-	if cfg.FSR4Upgrade && len(analysis.GraphicsAPIs) > 0 {
-		if !slices.Contains(analysis.GraphicsAPIs, inspect.APIDX12) {
-			plan.Warnings = append(plan.Warnings, Warning{
-				Code:     WarnFSR4NonDX12,
-				Severity: SeverityInfo,
-				Message:  "FSR 4 upgrade targets DirectX 12 games with FSR 3.1+, but DX12 was not detected.",
-			})
-		}
 	}
 
 	if cfg.Mods.AnyEnabled() {

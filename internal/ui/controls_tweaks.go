@@ -1,0 +1,522 @@
+package ui
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+
+	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gobject"
+	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/tweaks"
+)
+
+const (
+	tweakFilterAll    = "all"
+	tweakFilterActive = "active"
+)
+
+type tweakWidget struct {
+	def      *tweaks.TweakDef
+	sw       *adw.SwitchRow
+	combo    *adw.ComboRow
+	expander *adw.ExpanderRow
+	spin     *adw.SpinRow
+	entry    *adw.EntryRow
+	applied  string
+}
+
+type tweakRowEntry struct {
+	def    *tweaks.TweakDef
+	widget *gtk.Widget
+	search string
+}
+
+// tweakBindings owns dynamically constructed Libadwaita rows for presets and individual tweaks.
+type tweakBindings struct {
+	owner      *detailControls
+	registry   *tweaks.Registry
+	widgets    map[string]*tweakWidget
+	tweakRows  []tweakRowEntry
+	userValues map[string]any
+	wasImplied map[string]bool
+	lastStates map[string]planner.TweakState
+
+	groupPresets *adw.PreferencesGroup
+	searchEntry  *gtk.SearchEntry
+	filterTabs   *adw.ToggleGroup
+	activeToggle *adw.Toggle
+	stack        *gtk.Stack
+	listBox      *gtk.ListBox
+	emptyPage    *adw.StatusPage
+
+	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
+	cbSearchChanged func(gtk.SearchEntry)
+	cbFilterNotify  *func(gobject.Object, uintptr)
+}
+
+func newTweakBindings(owner *detailControls, builder *gtk.Builder, registry *tweaks.Registry) *tweakBindings {
+	if registry == nil {
+		registry = tweaks.Default()
+	}
+	tb := &tweakBindings{
+		owner:      owner,
+		registry:   registry,
+		widgets:    make(map[string]*tweakWidget, len(registry.All())),
+		userValues: make(map[string]any),
+		wasImplied: make(map[string]bool),
+		lastStates: make(map[string]planner.TweakState),
+	}
+	tb.buildWidgets(builder)
+	return tb
+}
+
+func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
+	if obj := builder.GetObject("group_presets"); obj != nil {
+		tb.groupPresets = adw.PreferencesGroupNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("tweaks_search"); obj != nil {
+		tb.searchEntry = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("tweaks_filter_tabs"); obj != nil {
+		tb.filterTabs = adw.ToggleGroupNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("tweaks_stack"); obj != nil {
+		tb.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("tweaks_list"); obj != nil {
+		tb.listBox = gtk.ListBoxNewFromInternalPtr(obj.GoPointer())
+	}
+	if obj := builder.GetObject("tweaks_empty"); obj != nil {
+		tb.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
+	}
+
+	tb.initFilterControls()
+
+	presetCount := 0
+	for i := range tb.registry.Tweaks {
+		def := &tb.registry.Tweaks[i]
+		tw, widget := tb.createWidget(def)
+		if tw == nil || widget == nil {
+			continue
+		}
+		if tb.registry.IsPresetGroup(def.Group) {
+			if tb.groupPresets != nil {
+				tb.groupPresets.Add(widget)
+				presetCount++
+			}
+		} else if tb.listBox != nil {
+			tb.listBox.Append(widget)
+			tb.tweakRows = append(tb.tweakRows, tweakRowEntry{
+				def:    def,
+				widget: widget,
+				search: tb.buildSearchIndex(def),
+			})
+		}
+	}
+
+	if tb.groupPresets != nil {
+		tb.groupPresets.SetVisible(presetCount > 0)
+	}
+	tb.applyFilter()
+}
+
+func (tb *tweakBindings) initFilterControls() {
+	if tb.filterTabs != nil {
+		addTab := func(name, label string) *adw.Toggle {
+			t := adw.NewToggle()
+			t.SetName(name)
+			t.SetLabel(label)
+			tb.filterTabs.Add(t)
+			return t
+		}
+
+		addTab(tweakFilterAll, "All")
+		for i := range tb.registry.Groups {
+			g := &tb.registry.Groups[i]
+			if g.Preset {
+				continue
+			}
+			addTab(g.ID, g.Title)
+		}
+		tb.activeToggle = addTab(tweakFilterActive, "Active")
+		tb.filterTabs.SetActiveName(tweakFilterAll)
+
+		tb.cbFilterNotify = connectPropNotify(&tb.filterTabs.Object, "active-name", nil, tb.applyFilter)
+	}
+
+	if tb.searchEntry != nil {
+		tb.cbSearchChanged = func(_ gtk.SearchEntry) {
+			tb.applyFilter()
+		}
+		tb.searchEntry.ConnectSearchChanged(&tb.cbSearchChanged)
+	}
+}
+
+func (tb *tweakBindings) buildSearchIndex(def *tweaks.TweakDef) string {
+	var parts []string
+	addTweakTerms := func(t *tweaks.TweakDef) {
+		parts = append(parts, t.ID, t.Title, t.Subtitle, t.PreferredGPUSubtitle)
+		if g, ok := tb.registry.Group(t.Group); ok {
+			parts = append(parts, g.ID, g.Title)
+		}
+		for _, k := range slices.Sorted(maps.Keys(t.Env)) {
+			parts = append(parts, k)
+		}
+		if t.Wrapper != nil {
+			parts = append(parts, t.Wrapper.Binary)
+		}
+		for _, opt := range t.Options {
+			parts = append(parts, opt.Value, opt.Label, opt.Subtitle)
+		}
+		parts = append(parts, t.Arg...)
+	}
+
+	addTweakTerms(def)
+	for i := range def.Children {
+		addTweakTerms(&def.Children[i])
+	}
+	return strings.ToLower(strings.Join(parts, " "))
+}
+
+func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.Widget) {
+	tw := &tweakWidget{def: def}
+	id := def.ID
+
+	switch def.Kind {
+	case tweaks.KindBool:
+		row := adw.NewSwitchRow()
+		row.SetUseMarkup(false)
+		row.SetTitle(def.Title)
+		row.SetSubtitle(def.Subtitle)
+		tw.sw = row
+		tb.owner.connectProp(&row.Object, "active", func() {
+			if !tb.lastStates[id].Implied {
+				tb.setUserValue(id, row.GetActive())
+			}
+			tb.owner.syncDependentSensitivity()
+			tb.owner.emitChanged()
+		})
+		tb.widgets[id] = tw
+		return tw, &row.Widget
+
+	case tweaks.KindEnum:
+		row := adw.NewComboRow()
+		row.SetUseMarkup(false)
+		row.SetTitle(def.Title)
+		row.SetSubtitle(def.Subtitle)
+		labels := make([]string, len(def.Options))
+		for i, opt := range def.Options {
+			labels[i] = opt.Label
+		}
+		row.SetModel(gtk.NewStringList(labels))
+		configureDescendantPopovers(&row.Widget, gtk.AlignEndValue)
+		tw.combo = row
+		tb.owner.connectProp(&row.Object, "selected", func() {
+			idx := int(row.GetSelected())
+			if idx >= 0 && idx < len(def.Options) && !tb.lastStates[id].Implied {
+				tb.setUserValue(id, def.Options[idx].Value)
+			}
+			tb.owner.syncDependentSensitivity()
+			tb.owner.emitChanged()
+		})
+		tb.widgets[id] = tw
+		return tw, &row.Widget
+
+	case tweaks.KindExpander:
+		row := adw.NewExpanderRow()
+		row.SetUseMarkup(false)
+		row.SetTitle(def.Title)
+		row.SetSubtitle(def.Subtitle)
+		row.SetShowEnableSwitch(true)
+		tw.expander = row
+		for j := range def.Children {
+			child := &def.Children[j]
+			if _, childWidget := tb.createWidget(child); childWidget != nil {
+				row.AddRow(childWidget)
+			}
+		}
+		tb.owner.connectProp(&row.Object, "enable-expansion", func() {
+			if !tb.lastStates[id].Implied {
+				tb.setUserValue(id, row.GetEnableExpansion())
+			}
+			tb.owner.syncDependentSensitivity()
+			tb.owner.emitChanged()
+		})
+		tb.widgets[id] = tw
+		return tw, &row.Widget
+
+	case tweaks.KindInt:
+		adj := gtk.NewAdjustment(
+			float64(defaultInt(def.Default)),
+			float64(def.Min),
+			float64(def.Max),
+			float64(def.Step),
+			float64(def.PageStep),
+			0,
+		)
+		row := adw.NewSpinRow(adj, 1, 0)
+		row.SetUseMarkup(false)
+		row.SetTitle(def.Title)
+		row.SetSubtitle(def.Subtitle)
+		row.SetNumeric(true)
+		tw.spin = row
+		tb.owner.connectProp(&row.Object, "value", func() {
+			if !tb.lastStates[id].Implied {
+				tb.setUserValue(id, int(math.Round(row.GetValue())))
+			}
+			tb.owner.syncDependentSensitivity()
+			tb.owner.emitChanged()
+		})
+		tb.widgets[id] = tw
+		return tw, &row.Widget
+
+	case tweaks.KindString:
+		row := adw.NewEntryRow()
+		row.SetUseMarkup(false)
+		row.SetTitle(def.Title)
+		if def.Subtitle != "" {
+			row.SetTooltipText(def.Subtitle)
+		}
+		row.SetShowApplyButton(true)
+		tw.entry = row
+		tb.owner.wireEntryRow(row, &tw.applied, func(val string) {
+			if !tb.lastStates[id].Implied {
+				tb.setUserValue(id, val)
+			}
+			tb.owner.syncDependentSensitivity()
+			tb.owner.emitChanged()
+		})
+		tb.widgets[id] = tw
+		return tw, &row.Widget
+
+	default:
+		return nil, nil
+	}
+}
+
+func (tb *tweakBindings) setUserValue(id string, val any) {
+	if tb.registry.IsDefaultValue(id, val) {
+		delete(tb.userValues, id)
+	} else {
+		tb.userValues[id] = val
+	}
+}
+
+func (tb *tweakBindings) populate(cfg config.GameConfig, analysis inspect.Analysis) {
+	clear(tb.userValues)
+	maps.Copy(tb.userValues, cfg.Tweaks)
+	clear(tb.wasImplied)
+
+	tb.sync(analysis)
+
+	// Set initial disclosure states for expanders.
+	for _, def := range tb.registry.All() {
+		tw := tb.widgets[def.ID]
+		if tw == nil || tw.expander == nil {
+			continue
+		}
+		st := tb.lastStates[def.ID]
+		eff, _ := st.EffectiveValue.(bool)
+		tw.expander.SetExpanded(st.Available && eff)
+	}
+}
+
+func (tb *tweakBindings) sync(analysis inspect.Analysis) {
+	cfg := config.GameConfig{Tweaks: tb.userValues}
+	states := planner.EvaluateTweaks(tb.registry, cfg, tb.owner.hostInfo, analysis)
+	tb.lastStates = states
+
+	for _, def := range tb.registry.All() {
+		tw := tb.widgets[def.ID]
+		if tw == nil {
+			continue
+		}
+		st := states[def.ID]
+
+		switch def.Kind {
+		case tweaks.KindBool:
+			if tw.sw != nil {
+				eff, _ := st.EffectiveValue.(bool)
+				tw.sw.SetActive(eff)
+				tw.sw.SetSensitive(st.Available && !st.Implied)
+				tw.sw.SetSubtitle(st.Subtitle)
+			}
+
+		case tweaks.KindEnum:
+			if tw.combo != nil {
+				val, _ := st.EffectiveValue.(string)
+				tw.combo.SetSelected(def.OptionIndex(val))
+				tw.combo.SetSensitive(!st.Implied)
+				tw.combo.SetSubtitle(st.Subtitle)
+			}
+
+		case tweaks.KindExpander:
+			if tw.expander != nil {
+				eff, _ := st.EffectiveValue.(bool)
+				userOn, _ := st.UserValue.(bool)
+				wasImp := tb.wasImplied[def.ID]
+
+				switch {
+				case !st.Available:
+					tw.expander.SetSensitive(false)
+					tw.expander.SetShowEnableSwitch(!st.Implied)
+					tw.expander.SetEnableExpansion(eff)
+					tw.expander.SetExpanded(false)
+				case st.Implied:
+					// Hide only the enable switch so child settings remain editable.
+					tw.expander.SetSensitive(true)
+					tw.expander.SetShowEnableSwitch(false)
+					tw.expander.SetEnableExpansion(true)
+					if !wasImp {
+						tw.expander.SetExpanded(true)
+					}
+				default:
+					tw.expander.SetSensitive(true)
+					tw.expander.SetShowEnableSwitch(true)
+					tw.expander.SetEnableExpansion(userOn)
+					if wasImp {
+						tw.expander.SetExpanded(userOn)
+					}
+				}
+				tw.expander.SetSubtitle(st.Subtitle)
+				tb.wasImplied[def.ID] = st.Implied
+			}
+
+		case tweaks.KindInt:
+			if tw.spin != nil {
+				n, _ := st.EffectiveValue.(int)
+				tw.spin.SetValue(float64(n))
+				tw.spin.SetSensitive(st.Available && !st.Implied)
+				tw.spin.SetSubtitle(st.Subtitle)
+			}
+
+		case tweaks.KindString:
+			if tw.entry != nil {
+				s, _ := st.EffectiveValue.(string)
+				tw.applied = s
+				if tw.entry.GetText() != s {
+					tw.entry.SetText(s)
+				}
+				tw.entry.SetSensitive(st.Available && !st.Implied)
+			}
+		}
+	}
+
+	tb.applyFilter()
+}
+
+func (tb *tweakBindings) isTweakActive(def *tweaks.TweakDef) bool {
+	st, ok := tb.lastStates[def.ID]
+	if !ok {
+		return false
+	}
+	return !tb.registry.IsDefaultValue(def.ID, st.EffectiveValue)
+}
+
+func (tb *tweakBindings) applyFilter() {
+	activeCount := 0
+	for _, row := range tb.tweakRows {
+		if tb.isTweakActive(row.def) {
+			activeCount++
+		}
+	}
+	if tb.activeToggle != nil {
+		if activeCount > 0 {
+			tb.activeToggle.SetLabel(fmt.Sprintf("Active (%d)", activeCount))
+		} else {
+			tb.activeToggle.SetLabel("Active")
+		}
+	}
+
+	activeTab := tweakFilterAll
+	if tb.filterTabs != nil {
+		if name := tb.filterTabs.GetActiveName(); name != "" {
+			activeTab = name
+		}
+	}
+
+	query := ""
+	if tb.searchEntry != nil {
+		query = strings.ToLower(strings.TrimSpace(tb.searchEntry.GetText()))
+	}
+
+	visible := 0
+	for _, row := range tb.tweakRows {
+		matchesCat := false
+		switch activeTab {
+		case tweakFilterAll:
+			matchesCat = true
+		case tweakFilterActive:
+			matchesCat = tb.isTweakActive(row.def)
+		default:
+			matchesCat = row.def.Group == activeTab
+		}
+
+		matchesQuery := query == "" || strings.Contains(row.search, query)
+		matches := matchesCat && matchesQuery
+		row.widget.SetVisible(matches)
+		if matches {
+			visible++
+		}
+	}
+
+	if tb.stack == nil {
+		return
+	}
+	if visible == 0 {
+		if tb.emptyPage != nil {
+			if activeTab == tweakFilterActive && query == "" {
+				tb.emptyPage.SetTitle("No Active Tweaks")
+				tb.emptyPage.SetDescription("Enable a tweak or select a preset to see active tweaks here.")
+			} else {
+				tb.emptyPage.SetTitle("No Matching Tweaks")
+				tb.emptyPage.SetDescription("Try a different search query or category filter.")
+			}
+		}
+		tb.stack.SetVisibleChildName("empty")
+		return
+	}
+	tb.stack.SetVisibleChildName("list")
+}
+
+func (tb *tweakBindings) commitPendingEntries() bool {
+	changed := false
+	for _, tw := range tb.widgets {
+		if tw.entry == nil {
+			continue
+		}
+		cur := tw.entry.GetText()
+		if cur != tw.applied {
+			tw.applied = cur
+			prevPop := tb.owner.populating
+			tb.owner.populating = true
+			tw.entry.SetText(cur)
+			tb.owner.populating = prevPop
+			if !tb.lastStates[tw.def.ID].Implied {
+				tb.setUserValue(tw.def.ID, cur)
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (tb *tweakBindings) readConfig() map[string]any {
+	if len(tb.userValues) == 0 {
+		return nil
+	}
+	return maps.Clone(tb.userValues)
+}
+
+func defaultInt(v any) int {
+	if n, ok := v.(int); ok {
+		return n
+	}
+	return 0
+}

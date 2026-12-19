@@ -20,26 +20,27 @@ func TestStoreAtomicRoundTripAndDelete(t *testing.T) {
 	if exists {
 		t.Fatalf("expected exists=false for missing config")
 	}
-	if def.AppID != "1091500" || def.HDRMode != HDROff || !def.IsDefault() {
+	if def.AppID != "1091500" || def.TweakString("hdr_mode") != "off" || !def.IsDefault() {
 		t.Fatalf("unexpected default config: %+v", def)
 	}
 
 	want := GameConfig{
-		AppID:         "1091500",
-		HDRMode:       HDRGamescope,
-		WaylandDriver: true,
-		Gamescope: GamescopeConfig{
-			Enabled:     true,
-			Width:       2560,
-			Height:      1440,
-			RefreshRate: 144,
-			VRR:         true,
+		AppID: "1091500",
+		Tweaks: map[string]any{
+			"hdr_mode":               "gamescope",
+			"wayland_driver":         true,
+			"gamescope":              true,
+			"gamescope.width":        2560,
+			"gamescope.height":       1440,
+			"gamescope.refresh_rate": 144,
+			"gamescope.fullscreen":   false,
+			"gamescope.vrr":          true,
+			"mangohud":               true,
+			"gamemode":               true,
+			"lsfg_vk":                true,
+			"ntsync":                 true,
+			"fsr4_upgrade":           true,
 		},
-		MangoHud:    true,
-		GameMode:    true,
-		LSFGVK:      true,
-		NTSync:      true,
-		FSR4Upgrade: true,
 		Mods: ModsConfig{
 			ReShade:          ReShadeAddon,
 			RenoDX:           true,
@@ -84,8 +85,8 @@ func TestStoreAtomicRoundTripAndDelete(t *testing.T) {
 
 	// Overwrite atomically with updated values.
 	updated := DefaultGameConfig("1091500")
-	updated.HDRMode = HDRWayland
-	updated.NTSync = true
+	updated.SetTweak("hdr_mode", "wayland")
+	updated.SetTweak("ntsync", true)
 	if err := store.Save(updated); err != nil {
 		t.Fatalf("second Save failed: %v", err)
 	}
@@ -108,6 +109,71 @@ func TestStoreAtomicRoundTripAndDelete(t *testing.T) {
 	_, exists, err = store.Load("1091500")
 	if err != nil || exists {
 		t.Fatalf("after Delete: exists=%v err=%v", exists, err)
+	}
+}
+
+func TestLegacyJSONMigration(t *testing.T) {
+	store := NewStore(t.TempDir())
+	p, err := store.GamePath("1091500")
+	if err != nil {
+		t.Fatalf("GamePath failed: %v", err)
+	}
+
+	legacy := `{
+  "app_id": "1091500",
+  "hdr_mode": "gamescope",
+  "wayland_driver": true,
+  "gamescope": {
+    "enabled": true,
+    "width": 2560,
+    "height": 1440,
+    "refresh_rate": 144,
+    "vrr": true
+  },
+  "mangohud": true,
+  "gamemode": true,
+  "lsfg_vk": true,
+  "ntsync": true,
+  "fsr4_upgrade": true
+}`
+	if err := WriteFileAtomic(p, []byte(legacy), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic failed: %v", err)
+	}
+
+	got, exists, err := store.Load("1091500")
+	if err != nil || !exists {
+		t.Fatalf("Load legacy failed: exists=%v err=%v", exists, err)
+	}
+
+	if got.TweakString("hdr_mode") != "gamescope" {
+		t.Errorf("hdr_mode = %q, want gamescope", got.TweakString("hdr_mode"))
+	}
+	if !got.TweakBool("wayland_driver") || !got.TweakBool("gamescope") || !got.TweakBool("gamescope.vrr") {
+		t.Errorf("expected wayland_driver/gamescope/vrr true, got %+v", got.Tweaks)
+	}
+	if got.TweakInt("gamescope.width") != 2560 || got.TweakInt("gamescope.height") != 1440 || got.TweakInt("gamescope.refresh_rate") != 144 {
+		t.Errorf("unexpected gamescope dims: %+v", got.Tweaks)
+	}
+	// Legacy config did not disable fullscreen, so default-true fullscreen applies.
+	if !got.TweakBool("gamescope.fullscreen") {
+		t.Errorf("expected gamescope.fullscreen default true for migrated legacy config")
+	}
+	for _, id := range []string{"mangohud", "gamemode", "lsfg_vk", "ntsync", "fsr4_upgrade"} {
+		if !got.TweakBool(id) {
+			t.Errorf("expected migrated %q == true", id)
+		}
+	}
+
+	// Re-saving writes the new tweaks JSON format without legacy top-level keys.
+	if err := store.Save(got); err != nil {
+		t.Fatalf("Save migrated failed: %v", err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("ReadFile migrated failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"tweaks"`) || strings.Contains(string(raw), `"wayland_driver": true`) && !strings.Contains(string(raw), `"tweaks"`) {
+		t.Errorf("expected migrated JSON to use tweaks map:\n%s", string(raw))
 	}
 }
 
@@ -300,11 +366,28 @@ func TestQuoteShellWordAndConfigP2Invariants(t *testing.T) {
 		t.Fatalf("unexpected normalized ExtraEnv: %+v", cfg.ExtraEnv)
 	}
 
-	// IsDefault accounts for Gamescope dimensions and Mods sub-fields.
+	// Default tweak values (including default-true gamescope.fullscreen) strip cleanly and keep IsDefault()==true.
+	defTweak := DefaultGameConfig("1091500")
+	defTweak.SetTweak("gamescope.fullscreen", true)
+	defTweak.SetTweak("hdr_mode", "off")
+	if !defTweak.IsDefault() {
+		t.Errorf("expected IsDefault() == true when only default tweak values are set")
+	}
+	defTweak.Normalize()
+	if len(defTweak.Tweaks) != 0 {
+		t.Errorf("expected Normalize() to strip default tweak entries, got %+v", defTweak.Tweaks)
+	}
+
+	// Non-default gamescope.fullscreen=false and gamescope.width make IsDefault()==false.
+	fsOff := DefaultGameConfig("1091500")
+	fsOff.SetTweak("gamescope.fullscreen", false)
+	if fsOff.IsDefault() {
+		t.Errorf("expected IsDefault() == false when gamescope.fullscreen=false")
+	}
 	gs := DefaultGameConfig("1091500")
-	gs.Gamescope.Width = 1920
+	gs.SetTweak("gamescope.width", 1920)
 	if gs.IsDefault() {
-		t.Errorf("expected IsDefault() == false when Gamescope.Width is set")
+		t.Errorf("expected IsDefault() == false when gamescope.width is set")
 	}
 	ms := DefaultGameConfig("1091500")
 	ms.Mods.AltProxyFallback = true
@@ -322,26 +405,12 @@ func TestQuoteShellWordAndConfigP2Invariants(t *testing.T) {
 		t.Fatalf("WriteFileAtomic failed: %v", err)
 	}
 	loaded, exists, err := store.Load("1091500")
-	if err != nil || !exists || loaded.AppID != "1091500" || !loaded.MangoHud {
-		t.Fatalf("Store.Load(1091500) = (%+v, %v, %v), want AppID=1091500 MangoHud=true", loaded, exists, err)
+	if err != nil || !exists || loaded.AppID != "1091500" || !loaded.TweakBool("mangohud") {
+		t.Fatalf("Store.Load(1091500) = (%+v, %v, %v), want AppID=1091500 mangohud=true", loaded, exists, err)
 	}
 }
 
 func TestConfigHelpersAndSplitShellWordsEdgeCases(t *testing.T) {
-	cfg := DefaultGameConfig("1091500")
-	if cfg.UsesGamescope() {
-		t.Errorf("default config should not use gamescope")
-	}
-	cfg.HDRMode = HDRGamescope
-	if !cfg.UsesGamescope() {
-		t.Errorf("HDRGamescope should report UsesGamescope() == true")
-	}
-	cfg.HDRMode = HDROff
-	cfg.Gamescope.Enabled = true
-	if !cfg.UsesGamescope() {
-		t.Errorf("Gamescope.Enabled should report UsesGamescope() == true")
-	}
-
 	// WithRenoDXFallback fills addon only when RenoDX is enabled, unset, and valid filename.
 	rCfg := DefaultGameConfig("1091500")
 	rCfg.Mods.RenoDX = true

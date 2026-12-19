@@ -45,8 +45,8 @@ func smokeActions() Actions {
 	return Actions{
 		LoadConfig: func(appID string) (config.GameConfig, bool, error) {
 			cfg := config.DefaultGameConfig(appID)
-			cfg.HDRMode = config.HDRWayland
-			cfg.NTSync = true
+			cfg.SetTweak("hdr_mode", "wayland")
+			cfg.SetTweak("ntsync", true)
 			cfg.Mods.OptiScaler = true
 			cfg.Mods.RenoDX = true
 			return cfg, true, nil

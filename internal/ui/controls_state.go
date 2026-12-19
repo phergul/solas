@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"math"
-
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/host"
@@ -14,54 +12,18 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.populating = true
 	defer func() { c.populating = false }()
 
-	c.userWaylandDriver = cfg.WaylandDriver
-	c.userGamescopeEnabled = cfg.Gamescope.Enabled
 	c.userReShadeMode = cfg.Mods.ReShade
-	c.wasGamescopeImplied = false
 	c.currentAppID = cfg.AppID
+	c.currentAnalysis = analysis
 	c.currentArch = analysis.Arch
 	c.currentDLSSOnly = analysis.IsDLSSOnly()
 	c.currentRenoDX = renodx
 	c.userRenoDXOverride = catalog.DeriveRenoDXOverride(cfg.Mods.RenoDXAddon, renodx)
 
-	if c.rowHDRMode != nil {
-		c.rowHDRMode.SetSelected(hdrModeToIndex(cfg.HDRMode))
-	}
-	if c.rowWaylandDriver != nil {
-		c.rowWaylandDriver.SetActive(cfg.WaylandDriver)
-	}
-	if c.rowGamescope != nil {
-		c.rowGamescope.SetEnableExpansion(cfg.Gamescope.Enabled)
-		c.rowGamescope.SetExpanded(cfg.Gamescope.Enabled)
-	}
-	if c.rowGSWidth != nil {
-		c.rowGSWidth.SetValue(float64(cfg.Gamescope.Width))
-	}
-	if c.rowGSHeight != nil {
-		c.rowGSHeight.SetValue(float64(cfg.Gamescope.Height))
-	}
-	if c.rowGSHz != nil {
-		c.rowGSHz.SetValue(float64(cfg.Gamescope.RefreshRate))
-	}
-	if c.rowGSVRR != nil {
-		c.rowGSVRR.SetActive(cfg.Gamescope.VRR)
+	if c.tweaks != nil {
+		c.tweaks.populate(cfg, analysis)
 	}
 
-	if c.rowNTSync != nil {
-		c.rowNTSync.SetActive(cfg.NTSync)
-	}
-	if c.rowFSR4 != nil {
-		c.rowFSR4.SetActive(cfg.FSR4Upgrade)
-	}
-	if c.rowGameMode != nil {
-		c.rowGameMode.SetActive(cfg.GameMode)
-	}
-	if c.rowMangoHud != nil {
-		c.rowMangoHud.SetActive(cfg.MangoHud)
-	}
-	if c.rowLSFGVK != nil {
-		c.rowLSFGVK.SetActive(cfg.LSFGVK)
-	}
 	c.appliedExtraEnv = config.FormatExtraEnv(cfg.ExtraEnv)
 	if c.rowExtraEnv != nil {
 		c.rowExtraEnv.SetText(c.appliedExtraEnv)
@@ -98,43 +60,18 @@ func (c *detailControls) syncDependentSensitivity() {
 	c.populating = true
 	defer func() { c.populating = prev }()
 
-	c.syncHDRAndRuntimeSensitivity()
+	if c.tweaks != nil {
+		c.tweaks.sync(c.currentAnalysis)
+	}
 	c.syncModSensitivity()
 }
 
 func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) config.GameConfig {
 	cfg := config.DefaultGameConfig(appID)
-	cfg.HDRMode = c.selectedHDRMode()
-	cfg.WaylandDriver = c.userWaylandDriver
-	cfg.Gamescope.Enabled = c.userGamescopeEnabled
-	if c.rowGSWidth != nil {
-		cfg.Gamescope.Width = int(math.Round(c.rowGSWidth.GetValue()))
-	}
-	if c.rowGSHeight != nil {
-		cfg.Gamescope.Height = int(math.Round(c.rowGSHeight.GetValue()))
-	}
-	if c.rowGSHz != nil {
-		cfg.Gamescope.RefreshRate = int(math.Round(c.rowGSHz.GetValue()))
-	}
-	if c.rowGSVRR != nil {
-		cfg.Gamescope.VRR = c.rowGSVRR.GetActive()
+	if c.tweaks != nil {
+		cfg.Tweaks = c.tweaks.readConfig()
 	}
 
-	if c.rowNTSync != nil {
-		cfg.NTSync = c.rowNTSync.GetActive()
-	}
-	if c.rowFSR4 != nil {
-		cfg.FSR4Upgrade = c.rowFSR4.GetActive()
-	}
-	if c.rowGameMode != nil {
-		cfg.GameMode = c.rowGameMode.GetActive()
-	}
-	if c.rowMangoHud != nil {
-		cfg.MangoHud = c.rowMangoHud.GetActive()
-	}
-	if c.rowLSFGVK != nil {
-		cfg.LSFGVK = c.rowLSFGVK.GetActive()
-	}
 	if c.rowExtraEnv != nil {
 		cfg.ExtraEnv = config.ParseExtraEnv(c.appliedExtraEnv)
 	}

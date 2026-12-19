@@ -2,10 +2,13 @@ package planner
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/tweaks"
 )
 
 func TestBuildDLLChainingMatrix(t *testing.T) {
@@ -214,11 +217,13 @@ func TestBuildHDRRuntimeEnvAndWrapperOrder(t *testing.T) {
 		{
 			name: "Wayland HDR + NTSync + FSR4 + LSFG",
 			cfg: config.GameConfig{
-				AppID:       "1",
-				HDRMode:     config.HDRWayland,
-				NTSync:      true,
-				FSR4Upgrade: true,
-				LSFGVK:      true,
+				AppID: "1",
+				Tweaks: map[string]any{
+					"hdr_mode":     "wayland",
+					"ntsync":       true,
+					"fsr4_upgrade": true,
+					"lsfg_vk":      true,
+				},
 			},
 			wantEnv: map[string]string{
 				"PROTON_ENABLE_WAYLAND": "1",
@@ -232,16 +237,16 @@ func TestBuildHDRRuntimeEnvAndWrapperOrder(t *testing.T) {
 		{
 			name: "Gamescope HDR + VRR + GameMode + MangoHud ordering",
 			cfg: config.GameConfig{
-				AppID:   "2",
-				HDRMode: config.HDRGamescope,
-				Gamescope: config.GamescopeConfig{
-					Width:       2560,
-					Height:      1440,
-					RefreshRate: 144,
-					VRR:         true,
+				AppID: "2",
+				Tweaks: map[string]any{
+					"hdr_mode":               "gamescope",
+					"gamescope.width":        2560,
+					"gamescope.height":       1440,
+					"gamescope.refresh_rate": 144,
+					"gamescope.vrr":          true,
+					"gamemode":               true,
+					"mangohud":               true,
 				},
-				GameMode: true,
-				MangoHud: true,
 			},
 			wantEnv: map[string]string{
 				"DXVK_HDR": "1",
@@ -255,14 +260,13 @@ func TestBuildHDRRuntimeEnvAndWrapperOrder(t *testing.T) {
 		{
 			name: "Standalone SDR Gamescope + MangoHud",
 			cfg: config.GameConfig{
-				AppID:   "3",
-				HDRMode: config.HDROff,
-				Gamescope: config.GamescopeConfig{
-					Enabled: true,
-					Width:   1920,
-					Height:  1080,
+				AppID: "3",
+				Tweaks: map[string]any{
+					"gamescope":        true,
+					"gamescope.width":  1920,
+					"gamescope.height": 1080,
+					"mangohud":         true,
 				},
-				MangoHud: true,
 			},
 			wantEnv: nil,
 			wantWrappers: []string{
@@ -271,10 +275,47 @@ func TestBuildHDRRuntimeEnvAndWrapperOrder(t *testing.T) {
 			},
 		},
 		{
+			name: "Gamescope with fullscreen toggled off omits -f",
+			cfg: config.GameConfig{
+				AppID: "3b",
+				Tweaks: map[string]any{
+					"gamescope":            true,
+					"gamescope.width":      1920,
+					"gamescope.height":     1080,
+					"gamescope.fullscreen": false,
+				},
+			},
+			wantEnv: nil,
+			wantWrappers: []string{
+				"gamescope", "-W", "1920", "-H", "1080", "--",
+			},
+		},
+		{
+			name: "Standalone HDR backing toggles without HDR Mode",
+			cfg: config.GameConfig{
+				AppID: "3c",
+				Tweaks: map[string]any{
+					"dxvk_hdr":      true,
+					"proton_hdr":    true,
+					"gamescope":     true,
+					"gamescope.hdr": true,
+				},
+			},
+			wantEnv: map[string]string{
+				"DXVK_HDR":          "1",
+				"PROTON_ENABLE_HDR": "1",
+			},
+			wantWrappers: []string{
+				"gamescope", "-f", "--hdr-enabled", "--",
+			},
+		},
+		{
 			name: "Wayland driver without HDR",
 			cfg: config.GameConfig{
-				AppID:         "4",
-				WaylandDriver: true,
+				AppID: "4",
+				Tweaks: map[string]any{
+					"wayland_driver": true,
+				},
 			},
 			wantEnv: map[string]string{
 				"PROTON_ENABLE_WAYLAND": "1",
@@ -319,7 +360,7 @@ func TestBuildWarnings(t *testing.T) {
 
 	// No DLL mods -> no anti-cheat DLL injection warning.
 	safeCfg := config.DefaultGameConfig("100")
-	safeCfg.HDRMode = config.HDRWayland
+	safeCfg.SetTweak("hdr_mode", "wayland")
 	safePlan := Build(safeCfg, eacAnalysis)
 	if safePlan.HasWarningCode(WarnAntiCheatDLLInjection) {
 		t.Errorf("unexpected anti-cheat DLL injection warning when no mods are enabled")
@@ -342,21 +383,30 @@ func TestBuildWarnings(t *testing.T) {
 		t.Errorf("expected native_linux_dll_mods warning, got %+v", linuxPlan.Warnings)
 	}
 
-	// Gamescope + WaylandDriver warns.
-	conflictCfg := config.DefaultGameConfig("200")
-	conflictCfg.HDRMode = config.HDRGamescope
-	conflictCfg.WaylandDriver = true
-	conflictPlan := Build(conflictCfg, inspect.Analysis{})
-	if !conflictPlan.HasWarningCode("wayland_with_gamescope") {
-		t.Errorf("expected wayland_with_gamescope warning, got %+v", conflictPlan.Warnings)
+	// Gamescope + WaylandDriver warns across direct and HDR-implied combinations.
+	for _, tc := range []struct {
+		name   string
+		tweaks map[string]any
+	}{
+		{"HDRGamescope + WaylandDriver", map[string]any{"hdr_mode": "gamescope", "wayland_driver": true}},
+		{"HDRWayland + Gamescope", map[string]any{"hdr_mode": "wayland", "gamescope": true}},
+		{"Direct WaylandDriver + Gamescope", map[string]any{"wayland_driver": true, "gamescope": true}},
+	} {
+		conflictCfg := config.GameConfig{AppID: "200", Tweaks: tc.tweaks}
+		conflictPlan := Build(conflictCfg, inspect.Analysis{})
+		if !conflictPlan.HasWarningCode(WarnWaylandWithGamescope) {
+			t.Errorf("%s: expected wayland_with_gamescope warning, got %+v", tc.name, conflictPlan.Warnings)
+		}
 	}
 }
 
 func TestPlanPreviewAndSummary(t *testing.T) {
 	cfg := config.GameConfig{
-		AppID:     "1091500",
-		HDRMode:   config.HDRWayland,
-		GameMode:  true,
+		AppID: "1091500",
+		Tweaks: map[string]any{
+			"hdr_mode": "wayland",
+			"gamemode": true,
+		},
 		Mods:      config.ModsConfig{OptiScaler: true, RenoDX: true},
 		ExtraArgs: []string{"--launcher-skip"},
 	}
@@ -497,7 +547,7 @@ func TestPlannerPendingChangesSummaryAndWarnings(t *testing.T) {
 
 	// WarnRenoDXNoMatch when RenoDX enabled without matched addon, and WarnFSR4NonDX12 on DX11.
 	cfg := config.DefaultGameConfig("1091500")
-	cfg.FSR4Upgrade = true
+	cfg.SetTweak("fsr4_upgrade", true)
 	cfg.Mods.RenoDX = true
 	cfg.ExtraArgs = []string{"-windowed"}
 	plan := Build(cfg, dx11x64)
@@ -541,5 +591,109 @@ func TestPlannerPendingChangesSummaryAndWarnings(t *testing.T) {
 	}
 	if !emptyPlan.HasPendingChanges(true, sig, plan.DLLChainSummary()) {
 		t.Errorf("empty plan with previously applied mods should report pending removal")
+	}
+}
+
+func TestEvaluateTweaksImplicationsHostGatingAndGPUHints(t *testing.T) {
+	reg := tweaks.Default()
+	waylandHost := host.Info{
+		Session:   host.SessionWayland,
+		GPUVendor: host.GPUNVIDIA,
+		Binaries: map[string]bool{
+			"gamescope":   true,
+			"gamemoderun": false,
+			"mangohud":    true,
+		},
+	}
+
+	// Wayland HDR implies wayland_driver, proton_hdr, dxvk_hdr while keeping UserValue false.
+	cfg := config.DefaultGameConfig("1091500")
+	cfg.SetTweak("hdr_mode", "wayland")
+	states := EvaluateTweaks(reg, cfg, waylandHost, inspect.Analysis{})
+
+	for _, id := range []string{"wayland_driver", "proton_hdr", "dxvk_hdr"} {
+		st := states[id]
+		if st.UserValue != false {
+			t.Errorf("%s UserValue = %v, want false", id, st.UserValue)
+		}
+		if st.EffectiveValue != true || !st.Implied {
+			t.Errorf("%s EffectiveValue=%v Implied=%v, want true/true", id, st.EffectiveValue, st.Implied)
+		}
+		if !strings.Contains(st.Subtitle, "Wayland Native HDR") {
+			t.Errorf("%s Subtitle = %q, want mention of Wayland Native HDR", id, st.Subtitle)
+		}
+	}
+
+	// Missing binary gates gamemode.
+	if gm := states["gamemode"]; gm.Available || !strings.Contains(gm.Subtitle, "Unavailable:") {
+		t.Errorf("gamemode state = %+v, want unavailable", gm)
+	}
+
+	// Non-AMD GPU appends hint on fsr4_upgrade while keeping it available.
+	if fsr := states["fsr4_upgrade"]; !fsr.Available || !strings.Contains(fsr.Subtitle, "NVIDIA") {
+		t.Errorf("fsr4_upgrade state = %+v, want available with NVIDIA hint", fsr)
+	}
+
+	// X11 host shows warning subtitle on hdr_mode=wayland and gates wayland_driver.
+	x11Host := host.Info{
+		Session:   host.SessionX11,
+		GPUVendor: host.GPUAMD,
+		Binaries:  map[string]bool{"gamescope": false},
+	}
+	x11States := EvaluateTweaks(reg, cfg, x11Host, inspect.Analysis{})
+	if hdr := x11States["hdr_mode"]; hdr.Available || !strings.Contains(hdr.Subtitle, "Warning:") || !strings.Contains(hdr.Subtitle, "X11") {
+		t.Errorf("X11 hdr_mode state = %+v, want warning mentioning X11", hdr)
+	}
+	if wd := x11States["wayland_driver"]; wd.Available || !strings.Contains(wd.Subtitle, "Unavailable:") {
+		t.Errorf("X11 wayland_driver state = %+v, want unavailable", wd)
+	}
+
+	// Gamescope HDR implies gamescope, gamescope.hdr, dxvk_hdr.
+	gsCfg := config.DefaultGameConfig("1091500")
+	gsCfg.SetTweak("hdr_mode", "gamescope")
+	gsStates := EvaluateTweaks(reg, gsCfg, waylandHost, inspect.Analysis{})
+	for _, id := range []string{"gamescope", "gamescope.hdr", "dxvk_hdr"} {
+		st := gsStates[id]
+		if st.EffectiveValue != true || !st.Implied || !strings.Contains(st.Subtitle, "Gamescope HDR") {
+			t.Errorf("%s under Gamescope HDR = %+v", id, st)
+		}
+	}
+	if fs := gsStates["gamescope.fullscreen"]; fs.EffectiveValue != true || fs.Implied {
+		t.Errorf("gamescope.fullscreen = %+v, want default true and not implied", fs)
+	}
+}
+
+func TestBuildWithRegistryEnvMergeCommaAndSemi(t *testing.T) {
+	customJSON := `{
+		"version": 1,
+		"groups": [{"id": "g", "title": "G", "column": "right"}],
+		"tweaks": [
+			{
+				"id": "a", "group": "g", "title": "A", "kind": "bool",
+				"env": {"DXVK_HUD": "fps", "CUSTOM_SEMI": "one"},
+				"env_merge": {"DXVK_HUD": "comma", "CUSTOM_SEMI": "semi"}
+			},
+			{
+				"id": "b", "group": "g", "title": "B", "kind": "bool",
+				"env": {"DXVK_HUD": "frametimes,fps", "CUSTOM_SEMI": "two"},
+				"env_merge": {"DXVK_HUD": "comma", "CUSTOM_SEMI": "semi"}
+			}
+		]
+	}`
+	reg, err := tweaks.Parse([]byte(customJSON))
+	if err != nil {
+		t.Fatalf("Parse custom registry: %v", err)
+	}
+
+	cfg := config.GameConfig{
+		AppID:  "1",
+		Tweaks: map[string]any{"a": true, "b": true},
+	}
+	plan := BuildWithRegistry(reg, cfg, inspect.Analysis{})
+	if plan.Env["DXVK_HUD"] != "fps,frametimes" {
+		t.Errorf("DXVK_HUD = %q, want fps,frametimes", plan.Env["DXVK_HUD"])
+	}
+	if plan.Env["CUSTOM_SEMI"] != "one;two" {
+		t.Errorf("CUSTOM_SEMI = %q, want one;two", plan.Env["CUSTOM_SEMI"])
 	}
 }

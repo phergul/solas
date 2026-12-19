@@ -129,13 +129,6 @@ func getExpanderRow(builder *gtk.Builder, id string) *adw.ExpanderRow {
 	return nil
 }
 
-func getSpinRow(builder *gtk.Builder, id string) *adw.SpinRow {
-	if obj := builder.GetObject(id); obj != nil {
-		return adw.SpinRowNewFromInternalPtr(obj.GoPointer())
-	}
-	return nil
-}
-
 func getEntryRow(builder *gtk.Builder, id string) *adw.EntryRow {
 	if obj := builder.GetObject(id); obj != nil {
 		return adw.EntryRowNewFromInternalPtr(obj.GoPointer())

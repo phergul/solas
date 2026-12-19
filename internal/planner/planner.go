@@ -1,12 +1,11 @@
 package planner
 
 import (
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/tweaks"
 )
 
 // PlannedFile roles.
@@ -72,24 +71,7 @@ type Plan struct {
 // Build computes a deterministic Plan from desired game config and binary analysis.
 // Build is pure: it performs no filesystem, network, or environment mutations.
 func Build(cfg config.GameConfig, analysis inspect.Analysis) Plan {
-	cfg.Normalize()
-
-	plan := Plan{
-		AppID: cfg.AppID,
-		Arch:  analysis.Arch,
-		Env:   make(map[string]string),
-	}
-
-	buildModChain(&plan, cfg, analysis)
-	buildRuntimeEnvAndWrappers(&plan, cfg)
-	buildExtraEnvAndArgs(&plan, cfg)
-	buildWarnings(&plan, cfg, analysis)
-
-	if len(plan.Env) == 0 {
-		plan.Env = nil
-	}
-
-	return plan
+	return BuildWithRegistry(tweaks.Default(), cfg, analysis)
 }
 
 // ResolvePrimaryProxy selects the primary proxy DLL based on explicit override or API priority:
@@ -383,59 +365,6 @@ func optiScalerINIEdit(loadReShade bool) INIEdit {
 	}
 }
 
-func buildRuntimeEnvAndWrappers(plan *Plan, cfg config.GameConfig) {
-	switch cfg.HDRMode {
-	case config.HDRWayland:
-		plan.Env["PROTON_ENABLE_WAYLAND"] = "1"
-		plan.Env["PROTON_ENABLE_HDR"] = "1"
-		plan.Env["DXVK_HDR"] = "1"
-	case config.HDRGamescope:
-		plan.Env["DXVK_HDR"] = "1"
-	}
-
-	if cfg.WaylandDriver {
-		plan.Env["PROTON_ENABLE_WAYLAND"] = "1"
-	}
-	if cfg.NTSync {
-		plan.Env["PROTON_USE_NTSYNC"] = "1"
-	}
-	if cfg.FSR4Upgrade {
-		plan.Env["PROTON_FSR4_UPGRADE"] = "1"
-	}
-	if cfg.LSFGVK {
-		plan.Env["ENABLE_LSFG"] = "1"
-	}
-
-	// Wrapper ordering: gamescope [flags] -- -> gamemoderun -> mangohud -> %command%
-	if cfg.UsesGamescope() {
-		plan.Wrappers = append(plan.Wrappers, "gamescope")
-		if cfg.Gamescope.Width > 0 {
-			plan.Wrappers = append(plan.Wrappers, "-W", strconv.Itoa(cfg.Gamescope.Width))
-		}
-		if cfg.Gamescope.Height > 0 {
-			plan.Wrappers = append(plan.Wrappers, "-H", strconv.Itoa(cfg.Gamescope.Height))
-		}
-		if cfg.Gamescope.RefreshRate > 0 {
-			plan.Wrappers = append(plan.Wrappers, "-r", strconv.Itoa(cfg.Gamescope.RefreshRate))
-		}
-		plan.Wrappers = append(plan.Wrappers, "-f")
-		if cfg.HDRMode == config.HDRGamescope {
-			plan.Wrappers = append(plan.Wrappers, "--hdr-enabled")
-		}
-		if cfg.Gamescope.VRR {
-			plan.Wrappers = append(plan.Wrappers, "--adaptive-sync")
-		}
-		plan.Wrappers = append(plan.Wrappers, "--")
-	}
-
-	if cfg.GameMode {
-		plan.Wrappers = append(plan.Wrappers, "gamemoderun")
-	}
-	if cfg.MangoHud {
-		plan.Wrappers = append(plan.Wrappers, "mangohud")
-	}
-}
-
 func buildExtraEnvAndArgs(plan *Plan, cfg config.GameConfig) {
 	for k, v := range cfg.ExtraEnv {
 		if k == "WINEDLLOVERRIDES" {
@@ -450,6 +379,6 @@ func buildExtraEnvAndArgs(plan *Plan, cfg config.GameConfig) {
 	}
 
 	if len(cfg.ExtraArgs) > 0 {
-		plan.ExtraArgs = slices.Clone(cfg.ExtraArgs)
+		plan.ExtraArgs = append(plan.ExtraArgs, cfg.ExtraArgs...)
 	}
 }

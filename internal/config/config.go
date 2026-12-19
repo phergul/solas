@@ -1,32 +1,17 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/phergul/solas/internal/tweaks"
 )
 
 // ErrInvalidAppID indicates a malformed or empty Steam AppID.
 var ErrInvalidAppID = errors.New("invalid app ID")
-
-// HDRMode selects how HDR output is enabled for a game.
-type HDRMode string
-
-const (
-	HDROff       HDRMode = "off"
-	HDRWayland   HDRMode = "wayland"
-	HDRGamescope HDRMode = "gamescope"
-)
-
-// GamescopeConfig holds Gamescope micro-compositor wrapper settings.
-type GamescopeConfig struct {
-	Enabled     bool `json:"enabled,omitempty"`
-	Width       int  `json:"width,omitempty"`
-	Height      int  `json:"height,omitempty"`
-	RefreshRate int  `json:"refresh_rate,omitempty"`
-	VRR         bool `json:"vrr,omitempty"`
-}
 
 // ReShadeMode selects whether ReShade is disabled, standard, or built with addon support.
 type ReShadeMode string
@@ -61,40 +46,202 @@ func (m ModsConfig) AnyEnabled() bool {
 
 // GameConfig is the persisted per-game desired state in ~/.config/solas/games/<appid>.json.
 type GameConfig struct {
-	AppID         string            `json:"app_id"`
-	HDRMode       HDRMode           `json:"hdr_mode,omitempty"`
-	WaylandDriver bool              `json:"wayland_driver,omitempty"`
-	Gamescope     GamescopeConfig   `json:"gamescope,omitzero"`
-	MangoHud      bool              `json:"mangohud,omitempty"`
-	GameMode      bool              `json:"gamemode,omitempty"`
-	LSFGVK        bool              `json:"lsfg_vk,omitempty"`
-	NTSync        bool              `json:"ntsync,omitempty"`
-	FSR4Upgrade   bool              `json:"fsr4_upgrade,omitempty"`
-	Mods          ModsConfig        `json:"mods,omitzero"`
-	ExtraEnv      map[string]string `json:"extra_env,omitempty"`
-	ExtraArgs     []string          `json:"extra_args,omitempty"`
+	AppID     string            `json:"app_id"`
+	Tweaks    map[string]any    `json:"tweaks,omitempty"`
+	Mods      ModsConfig        `json:"mods,omitzero"`
+	ExtraEnv  map[string]string `json:"extra_env,omitempty"`
+	ExtraArgs []string          `json:"extra_args,omitempty"`
+}
+
+type legacyGamescopeConfig struct {
+	Enabled     bool `json:"enabled,omitempty"`
+	Width       int  `json:"width,omitempty"`
+	Height      int  `json:"height,omitempty"`
+	RefreshRate int  `json:"refresh_rate,omitempty"`
+	VRR         bool `json:"vrr,omitempty"`
+}
+
+type gameConfigWire struct {
+	AppID     string            `json:"app_id"`
+	Tweaks    map[string]any    `json:"tweaks,omitempty"`
+	Mods      ModsConfig        `json:"mods,omitzero"`
+	ExtraEnv  map[string]string `json:"extra_env,omitempty"`
+	ExtraArgs []string          `json:"extra_args,omitempty"`
+
+	// Legacy v0.1/v0.2 top-level fields migrated into Tweaks on UnmarshalJSON.
+	HDRMode       string                `json:"hdr_mode,omitempty"`
+	WaylandDriver bool                  `json:"wayland_driver,omitempty"`
+	Gamescope     legacyGamescopeConfig `json:"gamescope,omitzero"`
+	MangoHud      bool                  `json:"mangohud,omitempty"`
+	GameMode      bool                  `json:"gamemode,omitempty"`
+	LSFGVK        bool                  `json:"lsfg_vk,omitempty"`
+	NTSync        bool                  `json:"ntsync,omitempty"`
+	FSR4Upgrade   bool                  `json:"fsr4_upgrade,omitempty"`
+}
+
+// UnmarshalJSON decodes both the current Tweaks format and legacy v0.1/v0.2 top-level fields.
+func (c *GameConfig) UnmarshalJSON(data []byte) error {
+	var wire gameConfigWire
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+
+	c.AppID = wire.AppID
+	c.Tweaks = wire.Tweaks
+	c.Mods = wire.Mods
+	c.ExtraEnv = wire.ExtraEnv
+	c.ExtraArgs = wire.ExtraArgs
+
+	setIfMissing := func(id string, val any) {
+		if c.Tweaks == nil {
+			c.Tweaks = make(map[string]any)
+		}
+		if _, exists := c.Tweaks[id]; !exists {
+			c.Tweaks[id] = val
+		}
+	}
+
+	if wire.HDRMode == "wayland" || wire.HDRMode == "gamescope" {
+		setIfMissing("hdr_mode", wire.HDRMode)
+	}
+	if wire.WaylandDriver {
+		setIfMissing("wayland_driver", true)
+	}
+	if wire.Gamescope.Enabled {
+		setIfMissing("gamescope", true)
+	}
+	if wire.Gamescope.Width > 0 {
+		setIfMissing("gamescope.width", wire.Gamescope.Width)
+	}
+	if wire.Gamescope.Height > 0 {
+		setIfMissing("gamescope.height", wire.Gamescope.Height)
+	}
+	if wire.Gamescope.RefreshRate > 0 {
+		setIfMissing("gamescope.refresh_rate", wire.Gamescope.RefreshRate)
+	}
+	if wire.Gamescope.VRR {
+		setIfMissing("gamescope.vrr", true)
+	}
+	if wire.MangoHud {
+		setIfMissing("mangohud", true)
+	}
+	if wire.GameMode {
+		setIfMissing("gamemode", true)
+	}
+	if wire.LSFGVK {
+		setIfMissing("lsfg_vk", true)
+	}
+	if wire.NTSync {
+		setIfMissing("ntsync", true)
+	}
+	if wire.FSR4Upgrade {
+		setIfMissing("fsr4_upgrade", true)
+	}
+
+	return nil
 }
 
 // DefaultGameConfig returns a clean default configuration for appID.
 func DefaultGameConfig(appID string) GameConfig {
 	return GameConfig{
-		AppID:   strings.TrimSpace(appID),
-		HDRMode: HDROff,
+		AppID: strings.TrimSpace(appID),
 	}
+}
+
+// SetTweak sets a tweak value in c.Tweaks, initializing the map if needed.
+func (c *GameConfig) SetTweak(id string, val any) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	if c.Tweaks == nil {
+		c.Tweaks = make(map[string]any)
+	}
+	c.Tweaks[id] = val
+}
+
+// TweakBool returns the configured boolean value for id, falling back to its schema default.
+func (c GameConfig) TweakBool(id string) bool {
+	reg := tweaks.Default()
+	if raw, ok := c.Tweaks[id]; ok {
+		if norm, valid := reg.NormalizeValue(id, raw); valid {
+			if b, ok := norm.(bool); ok {
+				return b
+			}
+		}
+	}
+	if b, ok := reg.DefaultValue(id).(bool); ok {
+		return b
+	}
+	return false
+}
+
+// TweakInt returns the configured integer value for id, falling back to its schema default.
+func (c GameConfig) TweakInt(id string) int {
+	reg := tweaks.Default()
+	if raw, ok := c.Tweaks[id]; ok {
+		if norm, valid := reg.NormalizeValue(id, raw); valid {
+			if n, ok := norm.(int); ok {
+				return n
+			}
+		}
+	}
+	if n, ok := reg.DefaultValue(id).(int); ok {
+		return n
+	}
+	return 0
+}
+
+// TweakString returns the configured string/enum value for id, falling back to its schema default.
+func (c GameConfig) TweakString(id string) string {
+	reg := tweaks.Default()
+	if raw, ok := c.Tweaks[id]; ok {
+		if norm, valid := reg.NormalizeValue(id, raw); valid {
+			if s, ok := norm.(string); ok {
+				return s
+			}
+		}
+	}
+	if s, ok := reg.DefaultValue(id).(string); ok {
+		return s
+	}
+	return ""
 }
 
 // Normalize canonicalizes field values in-place.
 func (c *GameConfig) Normalize() {
 	c.AppID = strings.TrimSpace(c.AppID)
-	switch c.HDRMode {
-	case HDRWayland, HDRGamescope:
-	default:
-		c.HDRMode = HDROff
-	}
 
-	c.Gamescope.Width = max(c.Gamescope.Width, 0)
-	c.Gamescope.Height = max(c.Gamescope.Height, 0)
-	c.Gamescope.RefreshRate = max(c.Gamescope.RefreshRate, 0)
+	reg := tweaks.Default()
+	if len(c.Tweaks) > 0 {
+		clean := make(map[string]any, len(c.Tweaks))
+		for _, rawKey := range slices.Sorted(maps.Keys(c.Tweaks)) {
+			k := strings.TrimSpace(rawKey)
+			if k == "" {
+				continue
+			}
+			rawVal := c.Tweaks[rawKey]
+			if _, known := reg.Lookup(k); known {
+				norm, valid := reg.NormalizeValue(k, rawVal)
+				if !valid || reg.IsDefaultValue(k, norm) {
+					continue
+				}
+				clean[k] = norm
+				continue
+			}
+			// Preserve unknown tweak keys safely (e.g. from future schemas).
+			if rawVal != nil {
+				clean[k] = rawVal
+			}
+		}
+		if len(clean) == 0 {
+			c.Tweaks = nil
+		} else {
+			c.Tweaks = clean
+		}
+	} else {
+		c.Tweaks = nil
+	}
 
 	switch c.Mods.ReShade {
 	case ReShadeStandard, ReShadeAddon:
@@ -158,11 +305,6 @@ func (c *GameConfig) Normalize() {
 	}
 }
 
-// UsesGamescope reports whether the configuration launches through Gamescope.
-func (c GameConfig) UsesGamescope() bool {
-	return c.HDRMode == HDRGamescope || c.Gamescope.Enabled
-}
-
 // WithRenoDXFallback returns a copy of c with Mods.RenoDXAddon populated from fallbackAddon
 // when RenoDX is enabled and no explicit addon override is configured.
 func (c GameConfig) WithRenoDXFallback(fallbackAddon string) GameConfig {
@@ -192,18 +334,17 @@ func isValidEnvKey(k string) bool {
 	return k != "" && !strings.ContainsAny(k, "=\x00\r\n")
 }
 
-// IsDefault reports whether no options, mods, env vars, or args are active.
+// IsDefault reports whether no tweaks, mods, env vars, or args are active.
 func (c GameConfig) IsDefault() bool {
-	hdrActive := c.HDRMode == HDRWayland || c.HDRMode == HDRGamescope
-	return !hdrActive &&
-		!c.WaylandDriver &&
-		c.Gamescope == (GamescopeConfig{}) &&
-		!c.MangoHud &&
-		!c.GameMode &&
-		!c.LSFGVK &&
-		!c.NTSync &&
-		!c.FSR4Upgrade &&
-		c.Mods == (ModsConfig{}) &&
+	if len(c.Tweaks) > 0 {
+		reg := tweaks.Default()
+		for k, v := range c.Tweaks {
+			if !reg.IsDefaultValue(strings.TrimSpace(k), v) {
+				return false
+			}
+		}
+	}
+	return c.Mods == (ModsConfig{}) &&
 		len(c.ExtraEnv) == 0 &&
 		len(c.ExtraArgs) == 0
 }

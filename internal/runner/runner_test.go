@@ -112,16 +112,16 @@ func TestPreparePassThroughWhenUnconfigured(t *testing.T) {
 func TestPrepareConfiguredGame(t *testing.T) {
 	store := config.NewStore(t.TempDir())
 	cfg := config.GameConfig{
-		AppID:    "1091500",
-		HDRMode:  config.HDRGamescope,
-		GameMode: true,
-		MangoHud: true,
-		NTSync:   true,
-		Gamescope: config.GamescopeConfig{
-			Width:       2560,
-			Height:      1440,
-			RefreshRate: 144,
-			VRR:         true,
+		AppID: "1091500",
+		Tweaks: map[string]any{
+			"hdr_mode":               "gamescope",
+			"gamemode":               true,
+			"mangohud":               true,
+			"ntsync":                 true,
+			"gamescope.width":        2560,
+			"gamescope.height":       1440,
+			"gamescope.refresh_rate": 144,
+			"gamescope.vrr":          true,
 		},
 		Mods:      config.ModsConfig{OptiScaler: true, RenoDX: true},
 		ExtraArgs: []string{"--launcher-skip"},
@@ -161,6 +161,41 @@ func TestPrepareConfiguredGame(t *testing.T) {
 	}
 	if gotMap["PROTON_USE_NTSYNC"] != "1" {
 		t.Errorf("PROTON_USE_NTSYNC = %q, want 1", gotMap["PROTON_USE_NTSYNC"])
+	}
+}
+
+func TestPrepareLegacyConfigJSONOnDisk(t *testing.T) {
+	store := config.NewStore(t.TempDir())
+	p, err := store.GamePath("1091500")
+	if err != nil {
+		t.Fatalf("GamePath: %v", err)
+	}
+	legacy := `{
+		"app_id": "1091500",
+		"hdr_mode": "gamescope",
+		"gamescope": {"width": 1920, "height": 1080, "vrr": true},
+		"gamemode": true,
+		"ntsync": true
+	}`
+	if err := config.WriteFileAtomic(p, []byte(legacy), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic: %v", err)
+	}
+
+	argv, env, err := Prepare([]string{"--", "/path/to/proton", "run", "game.exe"}, []string{"SteamAppId=1091500"}, store)
+	if err != nil {
+		t.Fatalf("Prepare legacy: %v", err)
+	}
+	wantArgv := []string{
+		"gamescope", "-W", "1920", "-H", "1080", "-f", "--hdr-enabled", "--adaptive-sync", "--",
+		"gamemoderun",
+		"/path/to/proton", "run", "game.exe",
+	}
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("argv = %v, want %v", argv, wantArgv)
+	}
+	m := envToMap(env)
+	if m["DXVK_HDR"] != "1" || m["PROTON_USE_NTSYNC"] != "1" {
+		t.Errorf("unexpected env from legacy config: %+v", m)
 	}
 }
 

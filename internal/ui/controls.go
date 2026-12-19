@@ -11,54 +11,37 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/tweaks"
 )
 
 const (
-	hdrIndexOff       uint32 = 0
-	hdrIndexWayland   uint32 = 1
-	hdrIndexGamescope uint32 = 2
-
 	reshadeIndexOff      uint32 = 0
 	reshadeIndexStandard uint32 = 1
 	reshadeIndexAddon    uint32 = 2
 )
 
-// detailControls binds Display/HDR, Runtime, and Mod preference widgets and retains their signal closures.
+// detailControls binds Preset, Tweak, and Mod preference widgets and retains their signal closures.
 type detailControls struct {
 	hostInfo      host.Info
 	onChanged     func()
 	onOpenShaders func()
 	populating    bool
 
-	// User-explicit values preserved while implied by another setting (e.g. HDR Mode or RenoDX).
-	userWaylandDriver    bool
-	userGamescopeEnabled bool
-	userReShadeMode      config.ReShadeMode
-	wasGamescopeImplied  bool
-	catalogIdx           catalog.Index
-	installedShaders     []fetch.InstalledShaderPack
-	currentAppID         string
-	currentArch          inspect.Arch
-	currentDLSSOnly      bool
-	currentRenoDX        *catalog.RenoDXMatch
-	userRenoDXOverride   string
-	renodxOptions        []catalog.RenoDXOption
+	// User-explicit mod value preserved while implied by RenoDX.
+	userReShadeMode    config.ReShadeMode
+	catalogIdx         catalog.Index
+	installedShaders   []fetch.InstalledShaderPack
+	currentAppID       string
+	currentAnalysis    inspect.Analysis
+	currentArch        inspect.Arch
+	currentDLSSOnly    bool
+	currentRenoDX      *catalog.RenoDXMatch
+	userRenoDXOverride string
+	renodxOptions      []catalog.RenoDXOption
 
 	picker *renoDXPickerDialog
+	tweaks *tweakBindings
 
-	rowHDRMode       *adw.ComboRow
-	rowWaylandDriver *adw.SwitchRow
-	rowGamescope     *adw.ExpanderRow
-	rowGSWidth       *adw.SpinRow
-	rowGSHeight      *adw.SpinRow
-	rowGSHz          *adw.SpinRow
-	rowGSVRR         *adw.SwitchRow
-
-	rowNTSync        *adw.SwitchRow
-	rowFSR4          *adw.SwitchRow
-	rowGameMode      *adw.SwitchRow
-	rowMangoHud      *adw.SwitchRow
-	rowLSFGVK        *adw.SwitchRow
 	rowExtraEnv      *adw.EntryRow
 	rowExtraArgs     *adw.EntryRow
 	appliedExtraEnv  string
@@ -93,19 +76,8 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 		picker:        newRenoDXPickerDialog(builder, parentWindow),
 	}
 
-	c.rowHDRMode = getComboRow(builder, "row_hdr_mode")
-	c.rowWaylandDriver = getSwitchRow(builder, "row_wayland_driver")
-	c.rowGamescope = getExpanderRow(builder, "row_gamescope")
-	c.rowGSWidth = getSpinRow(builder, "row_gs_width")
-	c.rowGSHeight = getSpinRow(builder, "row_gs_height")
-	c.rowGSHz = getSpinRow(builder, "row_gs_hz")
-	c.rowGSVRR = getSwitchRow(builder, "row_gs_vrr")
+	c.tweaks = newTweakBindings(c, builder, tweaks.Default())
 
-	c.rowNTSync = getSwitchRow(builder, "row_ntsync")
-	c.rowFSR4 = getSwitchRow(builder, "row_fsr4")
-	c.rowGameMode = getSwitchRow(builder, "row_gamemode")
-	c.rowMangoHud = getSwitchRow(builder, "row_mangohud")
-	c.rowLSFGVK = getSwitchRow(builder, "row_lsfgvk")
 	c.rowExtraEnv = getEntryRow(builder, "row_extra_env")
 	c.rowExtraArgs = getEntryRow(builder, "row_extra_args")
 
@@ -119,19 +91,13 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 	c.rowModAltProxy = getSwitchRow(builder, "row_mod_alt_proxy")
 	c.rowModOptiScalerNVAPI = getSwitchRow(builder, "row_mod_optiscaler_nvapi")
 
-	c.applyHostGating()
 	c.wireSignals()
+	c.syncDependentSensitivity()
 
 	return c
 }
 
 func (c *detailControls) wireSignals() {
-	if c.rowHDRMode != nil {
-		c.connectProp(&c.rowHDRMode.Object, "selected", func() {
-			c.syncDependentSensitivity()
-			c.emitChanged()
-		})
-	}
 	if c.rowModReShade != nil {
 		c.connectProp(&c.rowModReShade.Object, "selected", func() {
 			if !c.isRenoDXActive() {
@@ -150,23 +116,7 @@ func (c *detailControls) wireSignals() {
 		c.rowModReShadeShaders.ConnectActivated(&c.cbOpenShaders)
 	}
 
-	if c.rowWaylandDriver != nil {
-		c.connectProp(&c.rowWaylandDriver.Object, "active", func() {
-			if c.selectedHDRMode() != config.HDRWayland {
-				c.userWaylandDriver = c.rowWaylandDriver.GetActive()
-			}
-			c.syncDependentSensitivity()
-			c.emitChanged()
-		})
-	}
-
 	for _, sw := range []*adw.SwitchRow{
-		c.rowGSVRR,
-		c.rowNTSync,
-		c.rowFSR4,
-		c.rowGameMode,
-		c.rowMangoHud,
-		c.rowLSFGVK,
 		c.rowModAltProxy,
 		c.rowModOptiScalerNVAPI,
 	} {
@@ -232,58 +182,46 @@ func (c *detailControls) wireSignals() {
 		c.btnRenoDXAddonReset.ConnectClicked(&c.cbRenoDXResetPick)
 	}
 
-	if c.rowGamescope != nil {
-		c.connectProp(&c.rowGamescope.Object, "enable-expansion", func() {
-			if c.selectedHDRMode() != config.HDRGamescope {
-				c.userGamescopeEnabled = c.rowGamescope.GetEnableExpansion()
-			}
-			c.emitChanged()
-		})
-	}
+	c.wireEntryRow(c.rowExtraEnv, &c.appliedExtraEnv, func(_ string) { c.emitChanged() })
+	c.wireEntryRow(c.rowExtraArgs, &c.appliedExtraArgs, func(_ string) { c.emitChanged() })
+}
 
-	for _, sp := range []*adw.SpinRow{c.rowGSWidth, c.rowGSHeight, c.rowGSHz} {
-		if sp == nil {
-			continue
+func (c *detailControls) wireEntryRow(er *adw.EntryRow, target *string, onApplied func(string)) {
+	if er == nil {
+		return
+	}
+	cb := func(_ adw.EntryRow) {
+		val := er.GetText()
+		*target = val
+		if onApplied != nil {
+			onApplied(val)
 		}
-		c.connectProp(&sp.Object, "value", func() {
-			c.emitChanged()
-		})
 	}
+	c.entryCallbacks = append(c.entryCallbacks, &cb)
+	er.ConnectApply(&cb)
 
-	wireEntry := func(er *adw.EntryRow, target *string) {
-		if er == nil {
+	fc := gtk.NewEventControllerFocus()
+	leaveCb := func(_ gtk.EventControllerFocus) {
+		if c.populating {
 			return
 		}
-		cb := func(_ adw.EntryRow) {
-			*target = er.GetText()
-			c.emitChanged()
-		}
-		c.entryCallbacks = append(c.entryCallbacks, &cb)
-		er.ConnectApply(&cb)
-
-		fc := gtk.NewEventControllerFocus()
-		leaveCb := func(_ gtk.EventControllerFocus) {
-			if c.populating {
-				return
-			}
-			cur := er.GetText()
-			if cur != *target {
-				*target = cur
-				// Re-setting text clears AdwEntryRow's unapplied state indicator.
-				prevPop := c.populating
-				c.populating = true
-				er.SetText(cur)
-				c.populating = prevPop
-				c.emitChanged()
+		cur := er.GetText()
+		if cur != *target {
+			*target = cur
+			// Re-setting text clears AdwEntryRow's unapplied state indicator.
+			prevPop := c.populating
+			c.populating = true
+			er.SetText(cur)
+			c.populating = prevPop
+			if onApplied != nil {
+				onApplied(cur)
 			}
 		}
-		c.focusControllers = append(c.focusControllers, fc)
-		c.focusLeaveCallbacks = append(c.focusLeaveCallbacks, &leaveCb)
-		fc.ConnectLeave(&leaveCb)
-		er.AddController(&fc.EventController)
 	}
-	wireEntry(c.rowExtraEnv, &c.appliedExtraEnv)
-	wireEntry(c.rowExtraArgs, &c.appliedExtraArgs)
+	c.focusControllers = append(c.focusControllers, fc)
+	c.focusLeaveCallbacks = append(c.focusLeaveCallbacks, &leaveCb)
+	fc.ConnectLeave(&leaveCb)
+	er.AddController(&fc.EventController)
 }
 
 func (c *detailControls) commitPendingEntries() {
@@ -307,6 +245,9 @@ func (c *detailControls) commitPendingEntries() {
 	}
 	commit(c.rowExtraEnv, &c.appliedExtraEnv)
 	commit(c.rowExtraArgs, &c.appliedExtraArgs)
+	if c.tweaks != nil && c.tweaks.commitPendingEntries() {
+		changed = true
+	}
 	if changed {
 		c.emitChanged()
 	}

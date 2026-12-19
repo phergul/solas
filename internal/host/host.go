@@ -2,12 +2,15 @@ package host
 
 import (
 	"cmp"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/phergul/solas/internal/tweaks"
 )
 
 // SessionType represents the active Linux display server session.
@@ -29,36 +32,120 @@ const (
 	GPUUnknown GPUVendor = "Unknown"
 )
 
-// Tools records availability of optional Linux gaming host tools.
-type Tools struct {
-	Gamescope bool
-	MangoHud  bool
-	GameMode  bool
-	LSFGVK    bool
-}
-
 // Info holds read-only host environment probe results.
 type Info struct {
-	Session   SessionType
-	GPUVendor GPUVendor
-	Tools     Tools
+	Session      SessionType
+	GPUVendor    GPUVendor
+	Binaries     map[string]bool
+	VulkanLayers []string
+	Libraries    map[string]bool
 }
 
-// Detect inspects the current Linux host environment without mutating state.
+// Detect inspects the current Linux host environment for the default tweak registry without mutating state.
 func Detect() Info {
+	return DetectForRegistry(tweaks.Default())
+}
+
+// DetectForRegistry inspects the host environment for all tool requirements declared in reg.
+func DetectForRegistry(reg *tweaks.Registry) Info {
 	home, _ := os.UserHomeDir()
-	layers := scanVulkanLayerFiles(home)
+	reqs := reg.HostRequirements()
+
+	bins := make(map[string]bool)
+	libs := make(map[string]bool)
+	needLayers := false
+
+	for _, req := range reqs {
+		if req == nil {
+			continue
+		}
+		if req.Binary != "" {
+			if _, seen := bins[req.Binary]; !seen {
+				bins[req.Binary] = hasBinary(req.Binary)
+			}
+		}
+		for _, b := range req.AnyBinary {
+			if b != "" {
+				if _, seen := bins[b]; !seen {
+					bins[b] = hasBinary(b)
+				}
+			}
+		}
+		if req.Library != "" {
+			if _, seen := libs[req.Library]; !seen {
+				libs[req.Library] = hasLibrary(req.Library, home)
+			}
+		}
+		if len(req.VulkanLayers) > 0 {
+			needLayers = true
+		}
+	}
+
+	var layers []string
+	if needLayers {
+		layers = scanVulkanLayerFiles(home)
+	}
 
 	return Info{
-		Session:   detectSession(),
-		GPUVendor: detectGPUVendor(),
-		Tools: Tools{
-			Gamescope: hasBinary("gamescope"),
-			MangoHud:  hasBinary("mangohud"),
-			GameMode:  hasBinary("gamemoderun"),
-			LSFGVK:    detectLSFGVK(layers, home),
-		},
+		Session:      detectSession(),
+		GPUVendor:    detectGPUVendor(),
+		Binaries:     bins,
+		VulkanLayers: layers,
+		Libraries:    libs,
 	}
+}
+
+// IsProbed reports whether info contains populated host probe results.
+func (info Info) IsProbed() bool {
+	return info.Session != "" ||
+		info.GPUVendor != "" ||
+		info.Binaries != nil ||
+		info.Libraries != nil ||
+		len(info.VulkanLayers) > 0
+}
+
+// CheckRequirement evaluates a schema HostRequirement against the probed host environment.
+// When info is unprobed (zero value), all requirements are treated as available.
+func (info Info) CheckRequirement(req *tweaks.HostRequirement) (available bool, reason string) {
+	if req == nil || !info.IsProbed() {
+		return true, ""
+	}
+	if req.Session != "" && !strings.EqualFold(string(info.Session), req.Session) {
+		session := info.Session
+		if session == "" {
+			session = SessionUnknown
+		}
+		return false, fmt.Sprintf("active session is %s", session)
+	}
+	if req.HasToolProbe() {
+		found := false
+		if req.Binary != "" && info.Binaries[req.Binary] {
+			found = true
+		}
+		if !found {
+			for _, b := range req.AnyBinary {
+				if info.Binaries[b] {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			for _, needle := range req.VulkanLayers {
+				if hasVulkanLayerIn(info.VulkanLayers, needle) {
+					found = true
+					break
+				}
+			}
+		}
+		if !found && req.Library != "" && info.Libraries[req.Library] {
+			found = true
+		}
+		if !found {
+			return false, req.ToolLabel() + " not found on host"
+		}
+	}
+	return true, ""
 }
 
 func detectSession() SessionType {
@@ -229,16 +316,6 @@ func parsePCIVendor(hexID string) GPUVendor {
 func hasBinary(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
-}
-
-func detectLSFGVK(layers []string, home string) bool {
-	if hasVulkanLayerIn(layers, "lsfg") || hasVulkanLayerIn(layers, "ls_frame_generation") {
-		return true
-	}
-	if hasBinary("lsfg-vk") || hasBinary("lsfg-vk-ui") {
-		return true
-	}
-	return hasLibrary("liblsfg-vk.so", home)
 }
 
 func hasVulkanLayerIn(layers []string, needle string) bool {

@@ -31,11 +31,12 @@ data/                       # .desktop, AppStream metainfo, hicolor app icon
 internal/
 ├── steam/                  # Steam paths, VDF/ACF scanning, artwork, compatdata, hooks
 ├── inspect/                # PE analysis (debug/pe), engine/upscaler/anti-cheat detection
-├── host/                   # Wayland/X11, GPU vendor, host tool availability
+├── host/                   # Wayland/X11, GPU vendor, schema-driven host tool probes
 ├── catalog/                # Remote manifest & RenoDX index
 ├── fetch/                  # HTTP download, SHA256 verification, zip/.7z extraction
+├── tweaks/                 # Embedded JSON tweak schema, validation, and registry
 ├── config/                 # XDG JSON read/write/delete
-├── planner/                # Pure DLL chain + env/wrapper plan builder
+├── planner/                # Pure DLL chain + tweak evaluation + env/wrapper plan builder
 ├── apply/                  # Transactional file deploy/restore, INI & user.reg edits
 ├── runner/                 # Steam launch wrapper (syscall.Exec)
 └── ui/                     # GTK4 / Libadwaita shell + Blueprint .blp + style.css
