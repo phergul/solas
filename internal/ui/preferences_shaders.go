@@ -273,6 +273,7 @@ func (p *PreferencesDialog) buildShaderRow(item shaderDisplayItem) shaderRowWidg
 	stack.AddNamed(&spinner.Widget, "spinner")
 
 	row.AddSuffix(&stack.Widget)
+	row.SetActivatableWidget(&btn.Widget)
 
 	rw := shaderRowWidget{
 		packID:  item.pack.ID,
@@ -305,11 +306,13 @@ func (p *PreferencesDialog) updateShaderRow(rw *shaderRowWidget, item shaderDisp
 		rw.btn.SetLabel("Remove")
 		rw.btn.SetSensitive(!p.shaderBusy && p.actions.RemoveShaderPack != nil)
 		rw.btn.SetTooltipText("Remove installed files for " + item.pack.Name)
+		setAccessibleLabel(&rw.btn.Widget, "Remove "+item.pack.Name)
 		p.shaderRowActions[rw.btn.GoPointer()] = shaderRowAction{remove: true, pack: item.pack}
 	} else {
 		rw.btn.SetLabel("Install")
 		rw.btn.SetSensitive(!p.shaderBusy && p.actions.InstallShaderPack != nil && item.pack.DownloadURL != "")
 		rw.btn.SetTooltipText("Download and install " + item.pack.Name)
+		setAccessibleLabel(&rw.btn.Widget, "Install "+item.pack.Name)
 		p.shaderRowActions[rw.btn.GoPointer()] = shaderRowAction{remove: false, pack: item.pack}
 	}
 	p.shaderRowButtons[strings.ToLower(item.pack.ID)] = rw.btn
@@ -343,7 +346,7 @@ func (p *PreferencesDialog) applyShaderFilter() {
 		if p.shadersEmpty != nil {
 			if len(p.shaderItems) == 0 {
 				p.shadersEmpty.SetTitle("No Shader Packs")
-				p.shadersEmpty.SetDescription("Click Refresh to fetch shader packs from ReShade EffectPackages.ini.")
+				p.shadersEmpty.SetDescription("Click Refresh to fetch shader packs from the ReShade shader catalog.")
 			} else {
 				p.shadersEmpty.SetTitle("No Matching Shader Packs")
 				p.shadersEmpty.SetDescription("Try a different shader pack name or keyword.")

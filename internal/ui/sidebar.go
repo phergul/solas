@@ -21,7 +21,7 @@ const (
 
 	sidebarFilterAll        = "all"
 	sidebarFilterConfigured = "configured"
-	sidebarFilterRenoDX     = "renodx"
+	sidebarFilterHDRMods    = "hdr-mods"
 )
 
 type sidebarSearchMeta struct {
@@ -37,6 +37,7 @@ type sidebarRowWidgets struct {
 	badgeConfigured *gtk.Label
 	badgeModded     *gtk.Label
 	badgeRenoDX     *gtk.Label
+	badgeLuma       *gtk.Label
 	driftIcon       *gtk.Image
 	appID           string
 	capsule         string
@@ -164,7 +165,7 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 		}
 		addTab(sidebarFilterAll, "All", "Show all installed Steam games")
 		addTab(sidebarFilterConfigured, "Configured", "Show games with Solas tweaks, overrides, or graphics mods")
-		addTab(sidebarFilterRenoDX, "RenoDX", "Show games with a RenoDX HDR addon match")
+		addTab(sidebarFilterHDRMods, "HDR Mods", "Show games with a RenoDX or Luma catalog match")
 		s.filterTabs.SetActiveName(sidebarFilterAll)
 		s.cbFilterNotify = connectPropNotify(&s.filterTabs.Object, "active-name", nil, s.applyFilter)
 	}
@@ -313,6 +314,7 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.badgeConfigured.SetVisible(false)
 		rw.badgeModded.SetVisible(false)
 		rw.badgeRenoDX.SetVisible(false)
+		rw.badgeLuma.SetVisible(false)
 		rw.driftIcon.SetVisible(false)
 		rw.driftIcon.SetTooltipText("")
 		rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
@@ -330,6 +332,7 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 	showModded := entry.Applied && !entry.Drifted
 	showConfigured := entry.Configured && !showModded
 	showRenoDX := entry.RenoDX != nil
+	showLuma := entry.Luma != nil
 	rw.badgeConfigured.SetVisible(showConfigured)
 	rw.badgeModded.SetVisible(showModded)
 	rw.badgeRenoDX.SetVisible(showRenoDX)
@@ -342,7 +345,17 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 	} else {
 		rw.badgeRenoDX.SetTooltipText("")
 	}
-	rw.badgesBox.SetVisible(showConfigured || showModded || showRenoDX)
+	rw.badgeLuma.SetVisible(showLuma)
+	if showLuma {
+		tip := "Luma release: " + entry.Luma.AssetName
+		if entry.Luma.Generic {
+			tip += " (generic fallback)"
+		}
+		rw.badgeLuma.SetTooltipText(tip)
+	} else {
+		rw.badgeLuma.SetTooltipText("")
+	}
+	rw.badgesBox.SetVisible(showConfigured || showModded || showRenoDX || showLuma)
 
 	if entry.Drifted {
 		tip := "Applied graphics mod files changed on disk. Select game to re-apply."
@@ -500,7 +513,9 @@ func (s *Sidebar) UpdateConfigured(appID string, configured bool) {
 	if entry, ok := s.entriesByID[appID]; ok {
 		entry.Configured = configured
 		s.entriesByID[appID] = entry
-		if rw := s.boundByAppID[appID]; rw != nil {
+		if s.activeFilterName() == sidebarFilterConfigured {
+			s.applyFilter()
+		} else if rw := s.boundByAppID[appID]; rw != nil {
 			s.bindRowWidgets(rw, appID)
 		}
 	}
@@ -520,7 +535,9 @@ func (s *Sidebar) UpdateModState(appID string, applied, drifted bool, summary st
 		entry.Drifted = drifted
 		entry.DriftSummary = summary
 		s.entriesByID[appID] = entry
-		if rw := s.boundByAppID[appID]; rw != nil {
+		if s.activeFilterName() == sidebarFilterConfigured {
+			s.applyFilter()
+		} else if rw := s.boundByAppID[appID]; rw != nil {
 			s.bindRowWidgets(rw, appID)
 		}
 	}
@@ -544,7 +561,7 @@ func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 			s.entriesByID[g.AppID] = entry
 		}
 	}
-	if s.activeFilterName() == sidebarFilterRenoDX {
+	if s.activeFilterName() == sidebarFilterHDRMods {
 		s.applyFilter()
 	} else {
 		s.refreshBoundRows()
@@ -618,13 +635,12 @@ func (s *Sidebar) applyFilter() {
 			}
 		}
 		s.stack.SetVisibleChildName("empty")
-		if s.forceNotify {
+		hadSelection := s.selectedID != ""
+		if s.forceNotify || hadSelection {
 			s.forceNotify = false
-			if _, stillPresent := s.entriesByID[s.selectedID]; !stillPresent {
-				s.selectedID = ""
-				if s.onEmpty != nil {
-					s.onEmpty(len(s.allEntries) > 0)
-				}
+			s.selectedID = ""
+			if s.onEmpty != nil {
+				s.onEmpty(len(s.allEntries) > 0)
 			}
 		}
 		return
@@ -717,6 +733,7 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 	badgeConfigured := makeBadge("Configured", "sidebar-badge-configured", "Has Solas tweaks or overrides")
 	badgeModded := makeBadge("Modded", "sidebar-badge-applied", "Graphics mods are applied")
 	badgeRenoDX := makeBadge("RenoDX", "sidebar-badge-renodx", "")
+	badgeLuma := makeBadge("Luma", "sidebar-badge-luma", "")
 	textBox.Append(&badgesBox.Widget)
 
 	outer.Append(&textBox.Widget)
@@ -736,6 +753,7 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 		badgeConfigured: badgeConfigured,
 		badgeModded:     badgeModded,
 		badgeRenoDX:     badgeRenoDX,
+		badgeLuma:       badgeLuma,
 		driftIcon:       driftIcon,
 	}
 }
@@ -744,8 +762,8 @@ func matchesSidebarFilter(entry GameEntry, filter string) bool {
 	switch filter {
 	case sidebarFilterConfigured:
 		return entry.Configured || entry.Applied
-	case sidebarFilterRenoDX:
-		return entry.RenoDX != nil
+	case sidebarFilterHDRMods:
+		return entry.RenoDX != nil || entry.Luma != nil
 	default:
 		return true
 	}
@@ -758,8 +776,8 @@ func sidebarEmptyDescription(filter, query string) string {
 	switch filter {
 	case sidebarFilterConfigured:
 		return "No games have Solas tweaks, overrides, or graphics mods yet."
-	case sidebarFilterRenoDX:
-		return "No installed games match a RenoDX HDR addon."
+	case sidebarFilterHDRMods:
+		return "No installed games match a RenoDX or Luma catalog entry."
 	default:
 		return "Try a different game title or App ID."
 	}

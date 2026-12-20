@@ -63,7 +63,7 @@ func newScanCmd(opts *cliOptions) *cobra.Command {
 }
 
 func printScanTable(w io.Writer, entries []app.ScannedGame, st cliStyle) {
-	headers := []string{"APPID", "NAME", "ARCH", "API", "ENGINE", "UPSCALERS", "RENODX", "ANTI-CHEAT", "MODS", "EXECUTABLE"}
+	headers := []string{"APPID", "NAME", "ARCH", "API", "ENGINE", "UPSCALERS", "RENODX", "LUMA", "ANTI-CHEAT", "MODS", "EXECUTABLE"}
 	rows := make([][]tableCell, 0, len(entries))
 	driftedCount := 0
 
@@ -98,6 +98,14 @@ func printScanTable(w io.Writer, entries []app.ScannedGame, st cliStyle) {
 			}
 		}
 
+		luma := "-"
+		if e.Luma != nil {
+			luma = e.Luma.AssetName
+			if e.Luma.Generic {
+				luma += " (generic)"
+			}
+		}
+
 		antiCheat := joinStringTypes(e.Analysis.AntiCheat, ",", "-")
 		antiCheatCell := dash(antiCheat)
 		if antiCheat != "-" {
@@ -127,6 +135,7 @@ func printScanTable(w io.Writer, entries []app.ScannedGame, st cliStyle) {
 			dash(engine),
 			dash(upscalers),
 			dash(renodx),
+			dash(luma),
 			antiCheatCell,
 			modsCell,
 			dash(exe),

@@ -38,9 +38,10 @@ type Detail struct {
 	btnAutoHook   *gtk.Button
 	btnUnhook     *gtk.Button
 
-	stack     *gtk.Stack
-	emptyPage *adw.StatusPage
-	scroll    *gtk.ScrolledWindow
+	stack          *gtk.Stack
+	emptyPage      *adw.StatusPage
+	btnEmptyRescan *gtk.Button
+	scroll         *gtk.ScrolledWindow
 
 	heroPicture    *gtk.Picture
 	heroLogoWrap   *gtk.Overlay
@@ -68,14 +69,16 @@ type Detail struct {
 	onAnalysisUpdated   func(appID string, analysis inspect.Analysis)
 	onModStateUpdated   func(appID string, applied, drifted bool, summary string)
 	onConfiguredUpdated func(appID string, configured bool)
+	onRescan            func()
 
 	hasCurrent bool
 	current    GameEntry
 	currentCfg config.GameConfig
 	catalogIdx catalog.Index
 
-	hookBusy       bool
-	hookSlot       asyncSlot[autoHookResult]
+	hookBusy         bool
+	hookBusyGameName string
+	hookSlot         asyncSlot[autoHookResult]
 	saveTimer      uint32
 	hasPendingSave bool
 	pendingSaveCfg config.GameConfig
@@ -87,6 +90,7 @@ type Detail struct {
 
 	// Retained GTK/GLib signal closures.
 	cbInfoClicked         func(gtk.Button)
+	cbEmptyRescanClicked  func(gtk.Button)
 	cbPlayClicked         func(gtk.Button)
 	cbResetClicked        func(gtk.Button)
 	cbCopyHookClicked     func(gtk.Button)
@@ -112,6 +116,7 @@ func newDetail(
 	onModStateUpdated func(appID string, applied, drifted bool, summary string),
 	onConfiguredUpdated func(appID string, configured bool),
 	onOpenShaders func(),
+	onRescan func(),
 ) *Detail {
 	d := &Detail{
 		parentWindow:        parentWindow,
@@ -127,6 +132,7 @@ func newDetail(
 		onAnalysisUpdated:   onAnalysisUpdated,
 		onModStateUpdated:   onModStateUpdated,
 		onConfiguredUpdated: onConfiguredUpdated,
+		onRescan:            onRescan,
 	}
 	d.artSlot.init(d.applyPendingHeroArt)
 	d.onSaveTimer = func(_ uintptr) bool {
@@ -154,6 +160,7 @@ func newDetail(
 	if obj := builder.GetObject("detail_empty"); obj != nil {
 		d.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
 	}
+	d.btnEmptyRescan = getButton(builder, "btn_empty_rescan")
 	if obj := builder.GetObject("detail_scroll"); obj != nil {
 		d.scroll = gtk.ScrolledWindowNewFromInternalPtr(obj.GoPointer())
 	}
@@ -202,7 +209,7 @@ func (d *Detail) toast(msg string) {
 	}
 }
 
-func (d *Detail) ShowEmpty(title, description string) {
+func (d *Detail) ShowEmpty(title, description string, showRescan bool) {
 	d.FlushPendingSave()
 	d.cancelHeroArt()
 	d.hasCurrent = false
@@ -228,6 +235,9 @@ func (d *Detail) ShowEmpty(title, description string) {
 		if description != "" {
 			d.emptyPage.SetDescription(description)
 		}
+	}
+	if d.btnEmptyRescan != nil {
+		d.btnEmptyRescan.SetVisible(showRescan && d.onRescan != nil)
 	}
 	if d.stack != nil {
 		d.stack.SetVisibleChildName("empty")
@@ -577,6 +587,14 @@ func (d *Detail) updateHookStatus() {
 	d.preview.renderHookStatus(d.current.Game.LaunchOptions, hasOverrides)
 
 	hasLocalConfig := d.current.Game.LocalConfigPath != "" || d.current.Game.SteamRoot != ""
+	busyTip := ""
+	if d.hookBusy {
+		if d.hookBusyGameName != "" {
+			busyTip = "Updating Steam launch options for " + d.hookBusyGameName + "…"
+		} else {
+			busyTip = "Updating Steam launch options…"
+		}
+	}
 	if d.btnAutoHook != nil {
 		d.btnAutoHook.SetVisible(!hooked)
 		canAutoHook := !d.hookBusy && hasLocalConfig && !hooked && d.actions.AutoHook != nil
@@ -586,11 +604,27 @@ func (d *Detail) updateHookStatus() {
 		} else {
 			d.btnAutoHook.RemoveCssClass("suggested-action")
 		}
+		switch {
+		case d.hookBusy:
+			d.btnAutoHook.SetTooltipText(busyTip)
+		case !hasLocalConfig:
+			d.btnAutoHook.SetTooltipText("No Steam localconfig.vdf detected for this game")
+		default:
+			d.btnAutoHook.SetTooltipText("Write Solas launch command into Steam localconfig.vdf (requires Steam closed)")
+		}
 	}
 	if d.btnUnhook != nil {
 		d.btnUnhook.SetVisible(hooked)
 		canUnhook := !d.hookBusy && hasLocalConfig && hooked && d.actions.AutoUnhook != nil
 		d.btnUnhook.SetSensitive(canUnhook)
+		switch {
+		case d.hookBusy:
+			d.btnUnhook.SetTooltipText(busyTip)
+		case !hasLocalConfig:
+			d.btnUnhook.SetTooltipText("No Steam localconfig.vdf detected for this game")
+		default:
+			d.btnUnhook.SetTooltipText("Remove Solas launch command from Steam localconfig.vdf (requires Steam closed)")
+		}
 	}
 	d.syncPlayButtonEmphasis()
 }

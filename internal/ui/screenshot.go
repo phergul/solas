@@ -234,7 +234,7 @@ func (a *App) startScreenshotSequence() {
 					a.sidebar.SetEntries(nil, nil)
 				}
 				if a.detail != nil {
-					a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
+					a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan Library.", true)
 				}
 			},
 		},

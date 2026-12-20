@@ -16,8 +16,16 @@ Adw.ApplicationWindow main_window {
     }
   }
 
-  content: Adw.ToastOverlay toast_overlay {
-    child: Adw.NavigationSplitView split_view {
+  Adw.Breakpoint {
+    condition ("max-width: 500sp")
+
+    setters {
+      plan_warnings_clamp.margin-start: 12;
+      plan_warnings_clamp.margin-end: 12;
+    }
+  }
+
+  content: Adw.NavigationSplitView split_view {
       min-sidebar-width: 280;
       max-sidebar-width: 360;
       sidebar-width-fraction: 0.28;
@@ -223,19 +231,27 @@ Adw.ApplicationWindow main_window {
             }
           }
 
-          content: Stack detail_stack {
-            vexpand: true;
-            hexpand: true;
-            transition-type: crossfade;
+          content: Adw.ToastOverlay toast_overlay {
+            child: Stack detail_stack {
+              vexpand: true;
+              hexpand: true;
+              transition-type: crossfade;
 
-            StackPage {
-              name: "empty";
-              child: Adw.StatusPage detail_empty {
-                icon-name: "preferences-desktop-display-symbolic";
-                title: "Solas";
-                description: "Select a Steam game from the sidebar to configure HDR, runtime wrappers, and graphics mods.";
-              };
-            }
+              StackPage {
+                name: "empty";
+                child: Adw.StatusPage detail_empty {
+                  icon-name: "preferences-desktop-display-symbolic";
+                  title: "Solas";
+                  description: "Select a Steam game from the sidebar to configure HDR, runtime wrappers, and graphics mods.";
+
+                  child: Button btn_empty_rescan {
+                    label: "Rescan Library";
+                    halign: center;
+                    visible: false;
+                    styles ["pill", "suggested-action"]
+                  };
+                };
+              }
 
             StackPage {
               name: "game";
@@ -330,6 +346,11 @@ Adw.ApplicationWindow main_window {
                               can-shrink: true;
                               halign: fill;
                               valign: fill;
+                              accessible-role: heading;
+
+                              accessibility {
+                                level: 1;
+                              }
                             }
                           }
 
@@ -369,7 +390,12 @@ Adw.ApplicationWindow main_window {
                             Label lbl_steam_launch_heading {
                               label: "Steam Launch";
                               xalign: 0;
+                              accessible-role: heading;
                               styles ["heading"]
+
+                              accessibility {
+                                level: 2;
+                              }
                             }
 
                             Label lbl_hook_badge {
@@ -491,7 +517,12 @@ Adw.ApplicationWindow main_window {
                                 Label lbl_graphics_mods_heading {
                                   label: "Graphics Mods";
                                   xalign: 0;
+                                  accessible-role: heading;
                                   styles ["heading"]
+
+                                  accessibility {
+                                    level: 2;
+                                  }
                                 }
 
                                 Adw.Spinner spinner_mod_status {
@@ -765,7 +796,12 @@ Adw.ApplicationWindow main_window {
                                 xalign: 0;
                                 hexpand: true;
                                 valign: center;
+                                accessible-role: heading;
                                 styles ["heading"]
+
+                                accessibility {
+                                  level: 2;
+                                }
                               }
 
                               Adw.ToggleGroup tweaks_filter_tabs {
@@ -800,6 +836,10 @@ Adw.ApplicationWindow main_window {
                                 orientation: vertical;
                                 spacing: 16;
                                 valign: start;
+
+                                accessibility {
+                                  labelled-by: lbl_tweaks_heading;
+                                }
                               };
                             }
 
@@ -820,6 +860,7 @@ Adw.ApplicationWindow main_window {
                 };
               };
             }
+            };
           };
 
           [bottom]
@@ -835,7 +876,7 @@ Adw.ApplicationWindow main_window {
               propagate-natural-height: true;
               max-content-height: 150;
 
-              child: Adw.Clamp {
+              child: Adw.Clamp plan_warnings_clamp {
                 maximum-size: 1440;
                 tightening-threshold: 1100;
                 margin-start: 24;
@@ -854,7 +895,6 @@ Adw.ApplicationWindow main_window {
         };
       };
     };
-  };
 }
 
 menu primary_menu {
@@ -937,10 +977,28 @@ Popover mod_drift_popover {
     margin-start: 8;
     margin-end: 8;
 
-    Label {
-      label: "Drifted Mod Files";
-      xalign: 0;
-      styles ["heading"]
+    Box {
+      orientation: horizontal;
+      spacing: 12;
+      valign: center;
+
+      Label {
+        label: "Drifted Mod Files";
+        xalign: 0;
+        hexpand: true;
+        styles ["heading"]
+      }
+
+      Button btn_copy_mod_drift {
+        icon-name: "edit-copy-symbolic";
+        tooltip-text: "Copy drift details";
+        valign: center;
+        styles ["flat", "circular"]
+
+        accessibility {
+          label: "Copy drift details";
+        }
+      }
     }
 
     Box {
@@ -951,6 +1009,7 @@ Popover mod_drift_popover {
         xalign: 0;
         wrap: true;
         wrap-mode: word_char;
+        selectable: true;
         max-width-chars: 52;
         styles ["monospace"]
       }

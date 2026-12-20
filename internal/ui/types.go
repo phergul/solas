@@ -87,7 +87,7 @@ func (a *App) startScan(manual bool) {
 			a.sidebar.SetEntries(nil, nil)
 		}
 		if a.detail != nil {
-			a.detail.ShowEmpty("No Scanner Configured", "Unable to scan Steam libraries.")
+			a.detail.ShowEmpty("No Scanner Configured", "Unable to scan Steam libraries.", false)
 		}
 		return
 	}
@@ -154,9 +154,9 @@ func (a *App) applyPendingScan(msg scanResultMsg) {
 	}
 	if a.detail != nil {
 		if msg.err != nil {
-			a.detail.ShowEmpty("Scan Failed", msg.err.Error())
+			a.detail.ShowEmpty("Scan Failed", msg.err.Error(), true)
 		} else if len(msg.entries) == 0 {
-			a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
+			a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan Library.", true)
 		}
 	}
 

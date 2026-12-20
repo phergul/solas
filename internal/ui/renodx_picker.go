@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"codeberg.org/puregotk/puregotk/v4/pango"
 	"github.com/phergul/solas/internal/catalog"
@@ -33,7 +34,7 @@ type renoDXPickerDialog struct {
 	listView     *gtk.ListView
 
 	model         *gtk.StringList
-	selection     *gtk.NoSelection
+	selection     *gtk.SingleSelection
 	factory       *gtk.SignalListItemFactory
 	rowWidgets    map[uintptr]*renoDXPickerRowWidgets
 	allItems      []renoDXPickerItem
@@ -43,9 +44,10 @@ type renoDXPickerDialog struct {
 	onPicked      func(addon string)
 
 	// Retained GTK signal closures so Go GC cannot collect active handlers.
-	cbSearchChanged   func(gtk.SearchEntry)
-	cbSearchActivate  func(gtk.SearchEntry)
-	cbFactorySetup    func(gtk.SignalListItemFactory, uintptr)
+	cbSearchChanged    func(gtk.SearchEntry)
+	cbSearchActivate   func(gtk.SearchEntry)
+	cbSearchKeyPressed func(gtk.EventControllerKey, uint32, uint32, gdk.ModifierType) bool
+	cbFactorySetup     func(gtk.SignalListItemFactory, uintptr)
 	cbFactoryBind     func(gtk.SignalListItemFactory, uintptr)
 	cbFactoryTeardown func(gtk.SignalListItemFactory, uintptr)
 	cbListActivate    func(gtk.ListView, uint32)
@@ -85,6 +87,20 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 			}
 		}
 		p.searchEntry.ConnectActivate(&p.cbSearchActivate)
+
+		keyCtrl := gtk.NewEventControllerKey()
+		p.cbSearchKeyPressed = func(_ gtk.EventControllerKey, keyval uint32, _ uint32, _ gdk.ModifierType) bool {
+			if keyval == uint32(gdk.KEY_Down) && p.listView != nil && len(p.visibleIdx) > 0 {
+				if p.selection != nil {
+					p.selection.SetSelected(0)
+				}
+				p.listView.GrabFocus()
+				return true
+			}
+			return false
+		}
+		keyCtrl.ConnectKeyPressed(&p.cbSearchKeyPressed)
+		p.searchEntry.AddController(&keyCtrl.EventController)
 	}
 
 	if p.listView != nil {
@@ -96,7 +112,9 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 
 func (p *renoDXPickerDialog) setupListView() {
 	p.model = gtk.NewStringList(nil)
-	p.selection = gtk.NewNoSelection(p.model)
+	p.selection = gtk.NewSingleSelection(p.model)
+	p.selection.SetAutoselect(true)
+	p.selection.SetCanUnselect(false)
 	p.factory = gtk.NewSignalListItemFactory()
 
 	p.cbFactorySetup = func(_ gtk.SignalListItemFactory, itemPtr uintptr) {

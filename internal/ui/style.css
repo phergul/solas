@@ -37,7 +37,8 @@
   color: var(--success-color);
 }
 
-.sidebar-badge-renodx {
+.sidebar-badge-renodx,
+.sidebar-badge-luma {
   background-color: color-mix(in srgb, var(--warning-color) 16%, transparent);
   color: var(--warning-color);
 }
@@ -190,4 +191,12 @@ menubutton popover.menu {
   padding: 8px 12px;
   border-radius: 10px;
   background-color: var(--card-bg-color);
+}
+
+.preset-implied-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 600;
+  background-color: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
 }

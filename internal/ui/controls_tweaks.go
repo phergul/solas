@@ -22,13 +22,14 @@ const (
 )
 
 type tweakWidget struct {
-	def      *tweaks.TweakDef
-	sw       *adw.SwitchRow
-	combo    *adw.ComboRow
-	expander *adw.ExpanderRow
-	spin     *adw.SpinRow
-	entry    *adw.EntryRow
-	applied  string
+	def         *tweaks.TweakDef
+	sw          *adw.SwitchRow
+	combo       *adw.ComboRow
+	expander    *adw.ExpanderRow
+	impliedPill *gtk.Label
+	spin        *adw.SpinRow
+	entry       *adw.EntryRow
+	applied     string
 }
 
 type tweakRowEntry struct {
@@ -172,16 +173,17 @@ func newTweakGroupSection(id, title string) *tweakGroupSection {
 
 func (tb *tweakBindings) initFilterControls() {
 	if tb.filterTabs != nil {
-		addTab := func(name, label string) *adw.Toggle {
+		addTab := func(name, label, tooltip string) *adw.Toggle {
 			t := adw.NewToggle()
 			t.SetName(name)
 			t.SetLabel(label)
+			t.SetTooltip(tooltip)
 			tb.filterTabs.Add(t)
 			return t
 		}
 
-		addTab(tweakFilterAll, "All")
-		tb.activeToggle = addTab(tweakFilterActive, "Active")
+		addTab(tweakFilterAll, "All", "Show all available tweaks")
+		tb.activeToggle = addTab(tweakFilterActive, "Active", "Show currently active tweaks")
 		tb.filterTabs.SetActiveName(tweakFilterAll)
 
 		tb.cbFilterNotify = connectPropNotify(&tb.filterTabs.Object, "active-name", nil, tb.applyFilter)
@@ -271,7 +273,14 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		row.SetTitle(def.Title)
 		row.SetSubtitle(def.Subtitle)
 		row.SetShowEnableSwitch(true)
+		pill := gtk.NewLabel("Preset")
+		pill.SetValign(gtk.AlignCenterValue)
+		pill.AddCssClass("caption")
+		pill.AddCssClass("preset-implied-pill")
+		pill.SetVisible(false)
+		row.AddSuffix(&pill.Widget)
 		tw.expander = row
+		tw.impliedPill = pill
 		for j := range def.Children {
 			child := &def.Children[j]
 			if _, childWidget := tb.createWidget(child); childWidget != nil {
@@ -422,6 +431,9 @@ func (tb *tweakBindings) sync(analysis inspect.Analysis) {
 					}
 				}
 				tw.expander.SetSubtitle(st.Subtitle)
+				if tw.impliedPill != nil {
+					tw.impliedPill.SetVisible(st.Available && st.Implied)
+				}
 				tb.wasImplied[def.ID] = st.Implied
 			}
 

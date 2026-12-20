@@ -89,7 +89,7 @@ func (pv *progressView) stopPulse() {
 func formatProgressText(p fetch.Progress) string {
 	stage := p.Stage
 	if stage == "" {
-		stage = "Working..."
+		stage = "Working…"
 	}
 	switch {
 	case !p.Indeterminate && p.Total > 0:

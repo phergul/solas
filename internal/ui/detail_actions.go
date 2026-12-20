@@ -8,6 +8,7 @@ import (
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
+	"codeberg.org/puregotk/puregotk/v4/pango"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/steam"
 )
@@ -21,6 +22,15 @@ func (d *Detail) wireActionButtons() {
 			d.preview.presentInfo(d.parentWindow, d.current.Game.Name)
 		}
 		d.titleButton.ConnectClicked(&d.cbInfoClicked)
+	}
+
+	if d.btnEmptyRescan != nil {
+		d.cbEmptyRescanClicked = func(_ gtk.Button) {
+			if d.onRescan != nil {
+				d.onRescan()
+			}
+		}
+		d.btnEmptyRescan.ConnectClicked(&d.cbEmptyRescanClicked)
 	}
 
 	d.cbPlayWarnResponse = func(_ adw.AlertDialog, response string) {
@@ -115,12 +125,8 @@ func (d *Detail) startAutoHook() {
 	}
 	entry := d.current
 	d.hookBusy = true
-	if d.btnAutoHook != nil {
-		d.btnAutoHook.SetSensitive(false)
-	}
-	if d.btnUnhook != nil {
-		d.btnUnhook.SetSensitive(false)
-	}
+	d.hookBusyGameName = entry.Game.Name
+	d.updateHookStatus()
 	gen := d.hookSlot.nextGen()
 	ctx := d.appCtx
 	if ctx == nil {
@@ -145,12 +151,8 @@ func (d *Detail) startAutoUnhook() {
 	}
 	entry := d.current
 	d.hookBusy = true
-	if d.btnAutoHook != nil {
-		d.btnAutoHook.SetSensitive(false)
-	}
-	if d.btnUnhook != nil {
-		d.btnUnhook.SetSensitive(false)
-	}
+	d.hookBusyGameName = entry.Game.Name
+	d.updateHookStatus()
 	gen := d.hookSlot.nextGen()
 	ctx := d.appCtx
 	if ctx == nil {
@@ -179,12 +181,35 @@ func (d *Detail) confirmReplaceHook(existingOpts string) {
 		hookCmd = d.actions.HookCommand()
 	}
 	body := fmt.Sprintf(
-		"%s currently has custom Steam launch options:\n\n%s\n\nSetting Solas in Steam will replace them with:\n\n%s\n\nA backup of localconfig.vdf will be created first.",
+		"%s currently has custom Steam launch options. A backup of localconfig.vdf will be created first.",
 		d.current.Game.Name,
-		existingOpts,
-		hookCmd,
 	)
 	dlg := adw.NewAlertDialog("Replace Steam Launch Options?", body)
+
+	extraBox := gtk.NewBox(gtk.OrientationVerticalValue, 8)
+	addCmdBlock := func(heading, cmd string) {
+		lbl := gtk.NewLabel(heading)
+		lbl.SetXalign(0)
+		lbl.AddCssClass("caption-heading")
+		lbl.AddCssClass("dimmed")
+		extraBox.Append(&lbl.Widget)
+
+		codeBox := gtk.NewBox(gtk.OrientationVerticalValue, 0)
+		codeBox.AddCssClass("existing-opts-code")
+
+		codeLbl := gtk.NewLabel(cmd)
+		codeLbl.SetXalign(0)
+		codeLbl.SetWrap(true)
+		codeLbl.SetWrapMode(pango.WrapWordCharValue)
+		codeLbl.SetMaxWidthChars(44)
+		codeLbl.AddCssClass("monospace")
+		codeBox.Append(&codeLbl.Widget)
+		extraBox.Append(&codeBox.Widget)
+	}
+	addCmdBlock("Current Options", existingOpts)
+	addCmdBlock("Replacement", hookCmd)
+	dlg.SetExtraChild(&extraBox.Widget)
+
 	dlg.AddResponse("cancel", "Cancel")
 	dlg.AddResponse("replace", "Replace")
 	dlg.SetResponseAppearance("replace", adw.ResponseDestructiveValue)
@@ -198,6 +223,7 @@ func (d *Detail) confirmReplaceHook(existingOpts string) {
 
 func (d *Detail) handlePendingAutoHook(out autoHookResult) {
 	d.hookBusy = false
+	d.hookBusyGameName = ""
 	if out.err != nil {
 		d.updateHookStatus()
 		if errors.Is(out.err, steam.ErrSteamRunning) {

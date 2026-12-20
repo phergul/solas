@@ -4,6 +4,8 @@ using Adw 1;
 Adw.PreferencesDialog preferences_dialog {
   title: "Preferences";
   search-enabled: false;
+  content-width: 620;
+  content-height: 600;
 
   Adw.PreferencesPage {
     name: "general";
@@ -281,7 +283,7 @@ Adw.PreferencesDialog preferences_dialog {
               child: Adw.StatusPage shaders_empty {
                 icon-name: "applications-graphics-symbolic";
                 title: "No Shader Packs";
-                description: "Click Refresh to fetch shader packs from ReShade EffectPackages.ini.";
+                description: "Click Refresh to fetch shader packs from the ReShade shader catalog.";
                 styles ["compact"]
               };
             }

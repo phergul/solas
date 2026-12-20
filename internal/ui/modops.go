@@ -39,6 +39,7 @@ type detailModOps struct {
 	btnRestore      *gtk.Button
 	lblModStatus    *gtk.Label
 	btnDriftDetails *gtk.MenuButton
+	btnCopyDrift    *gtk.Button
 	lblDriftDetails *gtk.Label
 	lblDriftHint    *gtk.Label
 	spinnerStatus   *adw.Spinner
@@ -60,6 +61,7 @@ type detailModOps struct {
 	// Retained GTK/GLib callback closures and active dialog so Go GC cannot collect them.
 	cbApplyClicked      func(gtk.Button)
 	cbRestoreClicked    func(gtk.Button)
+	cbCopyDriftClicked  func(gtk.Button)
 	cbAntiCheatResponse func(adw.AlertDialog, string)
 	antiCheatDialog     *adw.AlertDialog
 	pendingACEntry      GameEntry
@@ -100,6 +102,7 @@ func newDetailModOps(
 	if obj := builder.GetObject("btn_drift_details"); obj != nil {
 		m.btnDriftDetails = gtk.MenuButtonNewFromInternalPtr(obj.GoPointer())
 	}
+	m.btnCopyDrift = getButton(builder, "btn_copy_mod_drift")
 	if obj := builder.GetObject("lbl_mod_drift_details"); obj != nil {
 		m.lblDriftDetails = gtk.LabelNewFromInternalPtr(obj.GoPointer())
 	}
@@ -133,6 +136,23 @@ func newDetailModOps(
 }
 
 func (m *detailModOps) wireButtons() {
+	if m.btnCopyDrift != nil {
+		m.cbCopyDriftClicked = func(_ gtk.Button) {
+			if m.lblDriftDetails == nil {
+				return
+			}
+			text := strings.TrimSpace(m.lblDriftDetails.GetText())
+			if text == "" {
+				return
+			}
+			m.popdownDrift()
+			if copyToClipboard(text) {
+				m.toast("Copied drift details")
+			}
+		}
+		m.btnCopyDrift.ConnectClicked(&m.cbCopyDriftClicked)
+	}
+
 	if m.btnApply != nil {
 		m.cbApplyClicked = func(_ gtk.Button) {
 			m.triggerApply()
@@ -192,7 +212,7 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 
 	dlg := adw.NewAlertDialog("Anti-Cheat Detected", body)
 	dlg.AddResponse("cancel", "Cancel")
-	dlg.AddResponse("apply", "Apply Anyway")
+	dlg.AddResponse("apply", "Apply")
 	dlg.SetResponseAppearance("apply", adw.ResponseDestructiveValue)
 	dlg.SetDefaultResponse("cancel")
 	dlg.SetCloseResponse("cancel")
@@ -273,9 +293,26 @@ func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
 	if busyOther {
 		busyTip = fmt.Sprintf("Waiting for %s (%s) to finish", strings.TrimSuffix(m.busyLabel, "…"), m.busyGameName)
 	}
+	if m.btnCopyDrift != nil {
+		m.cbCopyDriftClicked = func(_ gtk.Button) {
+			if m.lblDriftDetails == nil {
+				return
+			}
+			text := strings.TrimSpace(m.lblDriftDetails.GetText())
+			if text == "" {
+				return
+			}
+			m.popdownDrift()
+			if copyToClipboard(text) {
+				m.toast("Copied drift details")
+			}
+		}
+		m.btnCopyDrift.ConnectClicked(&m.cbCopyDriftClicked)
+	}
+
 	if m.btnApply != nil {
 		if reapplyDrift && !pending {
-			m.btnApply.SetLabel("_Re-apply")
+			m.btnApply.SetLabel("Re-_apply")
 		} else {
 			m.btnApply.SetLabel("_Apply")
 		}

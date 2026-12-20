@@ -121,7 +121,7 @@ func syntheticSmokeEntries() []GameEntry {
 			Configured:   true,
 			Applied:      true,
 			Drifted:      true,
-			DriftSummary: "dxgi.dll was modified on disk (SHA256 mismatch); re-apply mods to restore Solas files.",
+			DriftSummary: "dxgi.dll modified (SHA256 mismatch)",
 		},
 		{
 			Game: steam.Game{
@@ -234,7 +234,7 @@ func smokeActions() Actions {
 					TargetDir:    "/tmp/solas-smoke/Prey/Binaries/Danielle/x64/Release",
 					Files:        []string{"dxgi.dll", "Luma-Prey.addon64"},
 					Drifted:      true,
-					DriftSummary: "dxgi.dll was modified on disk (SHA256 mismatch); re-apply mods to restore Solas files.",
+					DriftSummary: "dxgi.dll modified (SHA256 mismatch)",
 				}, nil
 			default:
 				return ModStatus{Applied: false}, nil

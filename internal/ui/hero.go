@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
@@ -45,7 +46,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 
 	needLogoAsync := false
 	if logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
-		d.heroLogo.SetAlternativeText(game.Name + " logo")
+		d.heroLogo.SetAlternativeText(game.Name)
 		if cached, ok := d.logos.get(logoPath); ok {
 			d.applyCachedLogo(logoPath, cached)
 		} else {
@@ -203,7 +204,7 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 	}
 
 	if entry.Game.ProtonVersion != "" {
-		addPill("Proton " + entry.Game.ProtonVersion)
+		addPill(formatProtonLabel(entry.Game.ProtonVersion))
 	}
 
 	if entry.RenoDX != nil {
@@ -212,6 +213,20 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 		if entry.RenoDX.Generic {
 			pillText = "RenoDX (Generic)"
 			tooltip = fmt.Sprintf("Generic %s fallback: %s", entry.RenoDX.EngineLabel(), entry.RenoDX.AddonName)
+		}
+		lbl := gtk.NewLabel(pillText)
+		lbl.AddCssClass("caption")
+		lbl.AddCssClass("hero-pill-accent")
+		lbl.SetTooltipText(tooltip)
+		d.heroBadges.Append(&lbl.Widget)
+	}
+
+	if entry.Luma != nil {
+		pillText := "Luma"
+		tooltip := "Luma release available: " + entry.Luma.AssetName
+		if entry.Luma.Generic {
+			pillText = "Luma (Generic)"
+			tooltip = fmt.Sprintf("Generic %s fallback: %s", entry.Luma.EngineLabel(), entry.Luma.AssetName)
 		}
 		lbl := gtk.NewLabel(pillText)
 		lbl.AddCssClass("caption")
@@ -240,4 +255,15 @@ func (d *Detail) populateHeroBadges(entry GameEntry) {
 
 		d.heroBadges.Append(&pill.Widget)
 	}
+}
+
+func formatProtonLabel(version string) string {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(v), "proton") {
+		return v
+	}
+	return "Proton " + v
 }

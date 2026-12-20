@@ -37,6 +37,7 @@ type detailPreview struct {
 	rowUpscalers    *adw.ActionRow
 	rowAntiCheat    *adw.ActionRow
 	rowRenoDXMatch  *adw.ActionRow
+	rowLumaMatch    *adw.ActionRow
 	rowAppID        *adw.ActionRow
 	rowInstallDir   *adw.ActionRow
 	rowPrefix       *adw.ActionRow
@@ -100,6 +101,7 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error, notifyT
 	p.rowUpscalers = getActionRow(builder, "row_upscalers")
 	p.rowAntiCheat = getActionRow(builder, "row_anticheat")
 	p.rowRenoDXMatch = getActionRow(builder, "row_renodx_match")
+	p.rowLumaMatch = getActionRow(builder, "row_luma_match")
 	p.rowAppID = getActionRow(builder, "row_appid")
 	p.rowInstallDir = getActionRow(builder, "row_install_dir")
 	p.rowPrefix = getActionRow(builder, "row_prefix")
@@ -248,7 +250,6 @@ func (p *detailPreview) renderWarnings(warnings []planner.Warning) {
 			iconName = "dialog-information-symbolic"
 			severityLabel = "Information"
 		}
-		card.SetTooltipText(severityLabel)
 
 		icon := gtk.NewImageFromIconName(iconName)
 		icon.SetPixelSize(18)
@@ -317,6 +318,15 @@ func (p *detailPreview) renderInspection(entry GameEntry, targetExeOverride stri
 		setRowSubtitle(p.rowRenoDXMatch, matchText)
 	} else {
 		setRowSubtitle(p.rowRenoDXMatch, "None")
+	}
+	if entry.Luma != nil {
+		matchText := entry.Luma.AssetName
+		if entry.Luma.Generic {
+			matchText = fmt.Sprintf("%s (Generic %s fallback)", matchText, entry.Luma.EngineLabel())
+		}
+		setRowSubtitle(p.rowLumaMatch, matchText)
+	} else {
+		setRowSubtitle(p.rowLumaMatch, "None")
 	}
 
 	setRowSubtitle(p.rowAppID, game.AppID)

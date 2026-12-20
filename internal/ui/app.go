@@ -209,7 +209,9 @@ func (a *App) activate() {
 	}
 
 	a.errDialog = newErrorDialog(a.window, detailActions.LogPath, detailActions.OpenPath, a.showToast)
-	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showToastWithAction, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.handleModStateUpdated, a.handleConfiguredUpdated, a.openShadersPreferences)
+	a.detail = newDetail(builder, a.window, a.appCtx, a.hostInfo, detailActions, a.showToast, a.showToastWithAction, a.showError, a.handleEntryUpdated, a.handleAnalysisUpdated, a.handleModStateUpdated, a.handleConfiguredUpdated, a.openShadersPreferences, func() {
+		a.startScan(true)
+	})
 	a.sidebar = newSidebar(builder, a.appCtx, a.handleGameSelected, a.handleGameActivated, a.handleSidebarEmpty, func() {
 		a.startScan(true)
 	})
@@ -456,10 +458,10 @@ func (a *App) handleSidebarEmpty(hasGames bool) {
 		return
 	}
 	if hasGames {
-		a.detail.ShowEmpty("No Matching Games", "Clear or adjust the sidebar search filter to view installed games.")
+		a.detail.ShowEmpty("No Matching Games", "Clear or adjust the sidebar search filter to view installed games.", false)
 		return
 	}
-	a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan.")
+	a.detail.ShowEmpty("No Steam Games Found", "Install a Steam game or verify your Steam library path, then click Rescan Library.", true)
 }
 
 func (a *App) loadCSS() {

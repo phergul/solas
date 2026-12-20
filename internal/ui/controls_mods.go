@@ -44,7 +44,7 @@ func (c *detailControls) updateRenoDXAddonRow() {
 	case hasOptions:
 		c.rowModRenoDXAddon.SetSubtitle("None selected")
 	case !c.catalogIdx.HasRenoDXData():
-		c.rowModRenoDXAddon.SetSubtitle("Open Preferences -> Check for Updates to fetch addons")
+		c.rowModRenoDXAddon.SetSubtitle("Open Preferences and click Check for Updates to fetch addons")
 	default:
 		c.rowModRenoDXAddon.SetSubtitle("No catalog addons available")
 	}
@@ -81,7 +81,7 @@ func (c *detailControls) updateRenoDXRowSubtitle(enabled bool) {
 		c.rowModRenoDX.SetSubtitle("No automatic match")
 		c.rowModRenoDX.SetSensitive(true)
 	case !catalogLoaded:
-		c.rowModRenoDX.SetSubtitle("Catalog not loaded (check Preferences -> Check for Updates)")
+		c.rowModRenoDX.SetSubtitle("Catalog not loaded (open Preferences to check for updates)")
 		c.rowModRenoDX.SetSensitive(enabled)
 	case enabled:
 		c.rowModRenoDX.SetSubtitle("No matching addon in catalog")
@@ -120,7 +120,7 @@ func (c *detailControls) updateLumaRowSubtitle(enabled bool) {
 		c.rowModLuma.SetSubtitle(c.currentLuma.AssetName)
 		c.rowModLuma.SetSensitive(true)
 	case !catalogLoaded:
-		c.rowModLuma.SetSubtitle("Catalog not loaded (check Preferences -> Check for Updates)")
+		c.rowModLuma.SetSubtitle("Catalog not loaded (open Preferences to check for updates)")
 		c.rowModLuma.SetSensitive(enabled)
 	case enabled:
 		c.rowModLuma.SetSubtitle("No matching release in catalog")
