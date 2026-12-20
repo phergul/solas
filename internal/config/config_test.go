@@ -541,3 +541,61 @@ func TestTargetExeValidationAndPersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeTweaksFastPathAndSlowPath(t *testing.T) {
+	// Already normalized config takes the fast path without rebuilding Tweaks/ExtraEnv.
+	clean := GameConfig{
+		AppID: "1091500",
+		Tweaks: map[string]any{
+			"hdr_mode":               "gamescope",
+			"gamescope.width":        2560,
+			"gamescope.fullscreen":   false,
+			"ntsync":                 true,
+			"future_unknown_setting": "keep",
+		},
+		Mods: ModsConfig{
+			ReShade:  ReShadeAddon,
+			ProxyDLL: "dxgi.dll",
+		},
+		ExtraEnv:  map[string]string{"PROTON_LOG": "1"},
+		ExtraArgs: []string{"--skip-launcher"},
+	}
+	clean.Normalize()
+
+	tweaksPtr := reflect.ValueOf(clean.Tweaks).UnsafePointer()
+	envPtr := reflect.ValueOf(clean.ExtraEnv).UnsafePointer()
+	clean.Normalize()
+	if reflect.ValueOf(clean.Tweaks).UnsafePointer() != tweaksPtr {
+		t.Error("Normalize() rebuilt an already-normalized Tweaks map")
+	}
+	if reflect.ValueOf(clean.ExtraEnv).UnsafePointer() != envPtr {
+		t.Error("Normalize() rebuilt an already-normalized ExtraEnv map")
+	}
+	if clean.Tweaks["gamescope.width"] != 2560 || clean.Tweaks["future_unknown_setting"] != "keep" {
+		t.Fatalf("Normalize fast path corrupted Tweaks: %+v", clean.Tweaks)
+	}
+
+	// Dirty config triggers deterministic slow-path cleanup: trims keys, coerces JSON float64,
+	// strips default/invalid values and nil unknown keys.
+	dirty := GameConfig{
+		AppID: " 1091500 ",
+		Tweaks: map[string]any{
+			" ntsync ":           true,
+			"gamescope.width":    float64(1920),
+			"hdr_mode":           "off",
+			"gamemode":           "not-a-bool",
+			"unknown_nil":        nil,
+			"unknown_preserved":  "ok",
+			"   ":                true,
+		},
+	}
+	dirty.Normalize()
+	wantTweaks := map[string]any{
+		"ntsync":            true,
+		"gamescope.width":   1920,
+		"unknown_preserved": "ok",
+	}
+	if !reflect.DeepEqual(dirty.Tweaks, wantTweaks) {
+		t.Fatalf("Normalize dirty Tweaks = %+v, want %+v", dirty.Tweaks, wantTweaks)
+	}
+}

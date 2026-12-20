@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"bytes"
+	"errors"
 	"image"
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 
@@ -25,26 +28,31 @@ const (
 
 	capsuleThumbTargetW = 68
 	capsuleThumbTargetH = 100
+
+	maxArtworkBytes = 16 << 20
 )
 
 type decodedRGBA struct {
-	pix    []byte
-	width  int
-	height int
-	stride int
-	dispW  int32
-	dispH  int32
-	ok     bool
+	pix      []byte
+	rawBytes []byte
+	width    int
+	height   int
+	stride   int
+	dispW    int32
+	dispH    int32
+	ok       bool
 }
 
 type cachedLogo struct {
-	texture *gdk.MemoryTexture
+	texture *gdk.Texture
 	dispW   int32
 	dispH   int32
+	failed  bool
 }
 
 type cachedTexture struct {
-	texture *gdk.MemoryTexture
+	texture *gdk.Texture
+	failed  bool
 }
 
 // fifoCache is a bounded FIFO cache for decoded textures (caching both hits and misses).
@@ -113,23 +121,58 @@ func newTextureCache(maxEntries int) *fifoCache[cachedTexture] {
 	})
 }
 
-func buildMemoryTexture(d decodedRGBA) *gdk.MemoryTexture {
-	if !d.ok || d.width <= 0 || d.height <= 0 || len(d.pix) == 0 {
+func buildTexture(d decodedRGBA) *gdk.Texture {
+	if d.ok && d.width > 0 && d.height > 0 && len(d.pix) > 0 {
+		gbytes := glib.NewBytes(d.pix, uint(len(d.pix)))
+		if gbytes == nil {
+			return nil
+		}
+		tex := gdk.NewMemoryTexture(
+			int32(d.width),
+			int32(d.height),
+			gdk.MemoryR8g8b8a8PremultipliedValue,
+			gbytes,
+			uint(d.stride),
+		)
+		gbytes.Unref()
+		if tex == nil {
+			return nil
+		}
+		return &tex.Texture
+	}
+	if len(d.rawBytes) > 0 {
+		gbytes := glib.NewBytes(d.rawBytes, uint(len(d.rawBytes)))
+		if gbytes == nil {
+			return nil
+		}
+		tex, err := gdk.NewTextureFromBytes(gbytes)
+		gbytes.Unref()
+		if err != nil {
+			if gerr, ok := errors.AsType[*glib.Error](err); ok && gerr != nil {
+				gerr.Free()
+			}
+			if tex != nil {
+				tex.Unref()
+			}
+			return nil
+		}
+		return tex
+	}
+	return nil
+}
+
+func readArtworkBytes(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
 		return nil
 	}
-	gbytes := glib.NewBytes(d.pix, uint(len(d.pix)))
-	if gbytes == nil {
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxArtworkBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxArtworkBytes {
 		return nil
 	}
-	tex := gdk.NewMemoryTexture(
-		int32(d.width),
-		int32(d.height),
-		gdk.MemoryR8g8b8a8PremultipliedValue,
-		gbytes,
-		uint(d.stride),
-	)
-	gbytes.Unref()
-	return tex
+	return data
 }
 
 func toRGBA(img image.Image) *image.RGBA {
@@ -144,15 +187,14 @@ func toRGBA(img image.Image) *image.RGBA {
 
 // decodeTrimmedLogo decodes and alpha-trims a Steam logo image off the GTK main thread.
 func decodeTrimmedLogo(path string) decodedRGBA {
-	f, err := os.Open(path)
-	if err != nil {
+	data := readArtworkBytes(path)
+	if len(data) == 0 {
 		return decodedRGBA{}
 	}
-	defer f.Close()
 
-	img, _, err := image.Decode(f)
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return decodedRGBA{}
+		return decodedRGBA{rawBytes: data}
 	}
 
 	srcBounds := img.Bounds()
@@ -215,15 +257,14 @@ func decodeTrimmedLogo(path string) decodedRGBA {
 
 // decodeImageRGBA decodes an image file into premultiplied RGBA bytes off the GTK main thread.
 func decodeImageRGBA(path string) decodedRGBA {
-	f, err := os.Open(path)
-	if err != nil {
+	data := readArtworkBytes(path)
+	if len(data) == 0 {
 		return decodedRGBA{}
 	}
-	defer f.Close()
 
-	img, _, err := image.Decode(f)
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return decodedRGBA{}
+		return decodedRGBA{rawBytes: data}
 	}
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
@@ -243,15 +284,14 @@ func decodeImageRGBA(path string) decodedRGBA {
 // decodeScaledCapsule decodes and downscales a capsule image off the GTK main thread
 // to cover targetW x targetH at 2x HiDPI resolution using box-area averaging.
 func decodeScaledCapsule(path string, targetW, targetH int) decodedRGBA {
-	f, err := os.Open(path)
-	if err != nil {
+	data := readArtworkBytes(path)
+	if len(data) == 0 {
 		return decodedRGBA{}
 	}
-	defer f.Close()
 
-	img, _, err := image.Decode(f)
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return decodedRGBA{}
+		return decodedRGBA{rawBytes: data}
 	}
 	bounds := img.Bounds()
 	srcW, srcH := bounds.Dx(), bounds.Dy()

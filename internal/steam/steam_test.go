@@ -393,6 +393,68 @@ func TestScanAndFindLocalConfigWithGlobMetacharactersInPath(t *testing.T) {
 	}
 }
 
+func TestScanRootsPreIndexedArtworkAndDuplicatePrecedence(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Steam")
+	lib2 := filepath.Join(t.TempDir(), "Library2")
+
+	mustMkdirAll(t, filepath.Join(root, "steamapps", "common", "Alpha Primary"))
+	mustMkdirAll(t, filepath.Join(lib2, "steamapps", "common", "Alpha Secondary"))
+	mustMkdirAll(t, filepath.Join(lib2, "steamapps", "common", "Legacy Art Game"))
+
+	vdf := `"libraryfolders"
+{
+	"0" { "path" "` + root + `" }
+	"1" { "path" "` + lib2 + `" }
+}`
+	writeTestFile(t, filepath.Join(root, "steamapps", "libraryfolders.vdf"), vdf)
+
+	// Duplicate AppID 500 in both root and lib2: root (library 0) must win deterministically.
+	writeTestFile(t, filepath.Join(root, "steamapps", "appmanifest_500.acf"), `"AppState"
+{
+	"appid" "500"
+	"name" "Alpha Primary"
+	"StateFlags" "4"
+	"installdir" "Alpha Primary"
+}`)
+	writeTestFile(t, filepath.Join(lib2, "steamapps", "appmanifest_500.acf"), `"AppState"
+{
+	"appid" "500"
+	"name" "Alpha Secondary"
+	"StateFlags" "4"
+	"installdir" "Alpha Secondary"
+}`)
+	writeTestFile(t, filepath.Join(lib2, "steamapps", "appmanifest_600.acf"), `"AppState"
+{
+	"appid" "600"
+	"name" "Legacy Art Game"
+	"StateFlags" "4"
+	"installdir" "Legacy Art Game"
+}`)
+
+	cacheDir := filepath.Join(root, "appcache", "librarycache")
+	writeTestFile(t, filepath.Join(cacheDir, "500", "hashdir", "library_600x900.jpg"), "cap500")
+	writeTestFile(t, filepath.Join(cacheDir, "500", "library_hero.jpg"), "hero500")
+	writeTestFile(t, filepath.Join(cacheDir, "600_header.jpg"), "legacy-cap600")
+	writeTestFile(t, filepath.Join(cacheDir, "600_logo.png"), "legacy-logo600")
+
+	games, err := ScanRoot(root)
+	if err != nil {
+		t.Fatalf("ScanRoot failed: %v", err)
+	}
+	if len(games) != 2 {
+		t.Fatalf("got %d games (%+v), want 2", len(games), games)
+	}
+	if games[0].AppID != "500" || games[0].Name != "Alpha Primary" {
+		t.Errorf("games[0] = %+v, want AppID 500 Alpha Primary (first library precedence)", games[0])
+	}
+	if filepath.Base(games[0].Artwork.Capsule) != "library_600x900.jpg" || filepath.Base(games[0].Artwork.Hero) != "library_hero.jpg" {
+		t.Errorf("games[0].Artwork = %+v, want capsule+hero", games[0].Artwork)
+	}
+	if games[1].AppID != "600" || filepath.Base(games[1].Artwork.Capsule) != "600_header.jpg" || filepath.Base(games[1].Artwork.Logo) != "600_logo.png" {
+		t.Errorf("games[1] = %+v, want legacy artwork", games[1])
+	}
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"log/slog"
 	"os"
 	"sync"
 
@@ -38,6 +39,15 @@ var renodxPickerUI string
 //go:embed style.css
 var styleCSS string
 
+type startupStateMsg struct {
+	prefs      config.Preferences
+	hasPrefs   bool
+	catalog    catalog.Index
+	hasCatalog bool
+	shaders    []fetch.InstalledShaderPack
+	hasShaders bool
+}
+
 // App owns the GTK4 / Libadwaita application shell and retains signal handler closures.
 type App struct {
 	adwApp           *adw.Application
@@ -55,13 +65,18 @@ type App struct {
 	screenshotDir    string
 	screenshotFailed bool
 
-	sidebar     *Sidebar
-	detail      *Detail
-	preferences *PreferencesDialog
-	about       *AboutDialog
-	shortcuts   *ShortcutsDialog
-	errDialog   *errorDialog
-	catalogIdx  catalog.Index
+	sidebar        *Sidebar
+	detail         *Detail
+	preferences    *PreferencesDialog
+	about          *AboutDialog
+	shortcuts      *ShortcutsDialog
+	errDialog      *errorDialog
+	catalogSet     bool
+	prefsApplied   bool
+	shadersApplied bool
+
+	startupLoading bool
+	startupSlot    asyncSlot[startupStateMsg]
 
 	scanCancelMu sync.Mutex
 	scanCancel   context.CancelFunc
@@ -138,6 +153,7 @@ func Run(version string, info host.Info, actions Actions) int {
 func (a *App) shutdown() {
 	if a.detail != nil {
 		a.detail.FlushPendingSave()
+		a.detail.cfgSlot.invalidate()
 		a.detail.cancelHeroArt()
 		a.detail.hookSlot.invalidate()
 		if a.detail.modOps != nil {
@@ -147,11 +163,13 @@ func (a *App) shutdown() {
 	if a.sidebar != nil {
 		a.sidebar.cancelRescanTimer()
 		a.sidebar.cancelCapsuleLoads()
+		a.sidebar.cancelCatalogMatches()
 	}
 	if a.preferences != nil {
 		a.preferences.cleanup()
 	}
 
+	a.startupSlot.invalidate()
 	a.scanCancelMu.Lock()
 	if a.scanCancel != nil {
 		a.scanCancel()
@@ -217,26 +235,8 @@ func (a *App) activate() {
 	})
 	a.preferences = newPreferencesDialog(builder, a.window, a.appCtx, detailActions, a.showToast, a.showErrorOn, a.applyPreferences, a.handleCatalogUpdated, a.handleShadersChanged)
 
-	if detailActions.LoadPreferences != nil {
-		if cfg, err := detailActions.LoadPreferences(); err == nil {
-			a.applyPreferences(cfg)
-		}
-	}
-
-	if detailActions.ListInstalledShaders != nil {
-		if installed, err := detailActions.ListInstalledShaders(); err == nil && a.detail != nil {
-			a.detail.SetInstalledShaders(installed)
-		}
-	}
-
-	if detailActions.LoadCatalog != nil {
-		if idx, err := detailActions.LoadCatalog(); err == nil {
-			a.catalogIdx = idx
-			if a.detail != nil {
-				a.detail.SetCatalog(idx)
-			}
-		}
-	}
+	a.startupSlot.init(a.applyStartupState)
+	a.startStartupLoad(detailActions)
 
 	a.prefsAction = gio.NewSimpleAction("preferences", nil)
 	a.onPreferences = func(_ gio.SimpleAction, _ uintptr) {
@@ -377,7 +377,77 @@ func (a *App) showErrorOn(parent *gtk.Widget, heading, summary, details string) 
 	a.showToast(heading + ": " + details)
 }
 
+func (a *App) startStartupLoad(actions Actions) {
+	if actions.LoadPreferences == nil && actions.ListInstalledShaders == nil && actions.LoadCatalog == nil {
+		return
+	}
+	a.startupLoading = true
+	gen := a.startupSlot.nextGen()
+	ctx := a.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	go func() {
+		var msg startupStateMsg
+		if actions.LoadPreferences != nil {
+			if cfg, err := actions.LoadPreferences(); err != nil {
+				slog.Warn("failed to load preferences on startup", "err", err)
+			} else {
+				msg.prefs = cfg
+				msg.hasPrefs = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if actions.ListInstalledShaders != nil {
+			if installed, err := actions.ListInstalledShaders(); err != nil {
+				slog.Warn("failed to list installed shaders on startup", "err", err)
+			} else {
+				msg.shaders = installed
+				msg.hasShaders = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if actions.LoadCatalog != nil {
+			if idx, err := actions.LoadCatalog(); err != nil {
+				slog.Warn("failed to load catalog on startup", "err", err)
+			} else {
+				msg.catalog = idx
+				msg.hasCatalog = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		a.startupSlot.deliver(gen, msg)
+	}()
+}
+
+func (a *App) applyStartupState(msg startupStateMsg) {
+	a.startupLoading = false
+	if msg.hasPrefs && !a.prefsApplied {
+		a.applyPreferences(msg.prefs)
+	}
+	if msg.hasShaders && !a.shadersApplied {
+		a.handleShadersChanged(msg.shaders)
+	}
+	if msg.hasCatalog && !a.catalogSet {
+		a.catalogSet = true
+		if a.detail != nil {
+			a.detail.SetCatalog(msg.catalog)
+		}
+	}
+	if a.preferences != nil {
+		a.preferences.seedStartupState(msg)
+	}
+}
+
 func (a *App) applyPreferences(cfg config.Preferences) {
+	a.prefsApplied = true
 	show := !cfg.HideWindowControls
 	if a.sidebarHeaderBar != nil {
 		a.sidebarHeaderBar.SetShowStartTitleButtons(show)
@@ -420,7 +490,7 @@ func (a *App) handleCatalogUpdated(idx catalog.Index) {
 	if !idx.HasRenoDXData() && !idx.HasLumaData() && len(idx.SpecialK) == 0 {
 		return
 	}
-	a.catalogIdx = idx
+	a.catalogSet = true
 	if a.sidebar != nil {
 		a.sidebar.UpdateRenoDXMatches(idx)
 	}
@@ -430,6 +500,7 @@ func (a *App) handleCatalogUpdated(idx catalog.Index) {
 }
 
 func (a *App) handleShadersChanged(installed []fetch.InstalledShaderPack) {
+	a.shadersApplied = true
 	if a.detail != nil {
 		a.detail.SetInstalledShaders(installed)
 	}

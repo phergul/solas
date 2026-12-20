@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gobject"
@@ -24,6 +25,19 @@ type cacheOpResult struct {
 	summary  fetch.CacheSummary
 	hasSum   bool
 	err      error
+}
+
+type prefsOpenResult struct {
+	pageName         string
+	prefs            config.Preferences
+	hasPrefs         bool
+	catalog          catalog.Index
+	hasCatalog       bool
+	cache            fetch.CacheSummary
+	hasCache         bool
+	shadersDir       string
+	installedShaders []fetch.InstalledShaderPack
+	hasShaders       bool
 }
 
 // PreferencesDialog owns the Preferences modal for appearance, mod versions, and cache management.
@@ -74,6 +88,10 @@ type PreferencesDialog struct {
 	specialKValues   []string
 	cacheRows        []*adw.ActionRow
 
+	openLoading        bool
+	dirtySinceOpen     bool
+	everOpened         bool
+	openSlot           asyncSlot[prefsOpenResult]
 	refreshing         bool
 	refreshSlot        asyncSlot[catalogRefreshResult]
 	cacheBusy          bool
@@ -138,6 +156,7 @@ func newPreferencesDialog(
 	p.rowCacheSummary = getActionRow(builder, "row_cache_summary")
 	p.rowCacheFiles = getExpanderRow(builder, "row_cache_files")
 
+	p.openSlot.init(p.handlePendingOpen)
 	p.refreshSlot.init(p.handlePendingRefresh)
 	p.cacheSlot.init(p.handlePendingCacheOp)
 	p.initShadersTab(builder)
@@ -188,6 +207,21 @@ func (p *PreferencesDialog) wireSignals() {
 	}
 }
 
+func (p *PreferencesDialog) seedStartupState(msg startupStateMsg) {
+	if p.everOpened || p.dirtySinceOpen {
+		return
+	}
+	if msg.hasPrefs {
+		p.current = msg.prefs
+	}
+	if msg.hasCatalog {
+		p.currentCatalog = msg.catalog
+	}
+	if msg.hasShaders {
+		p.installedShaders = msg.shaders
+	}
+}
+
 func (p *PreferencesDialog) Present() {
 	p.PresentPage("general")
 }
@@ -197,22 +231,10 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 		return
 	}
 
-	if p.actions.LoadPreferences != nil {
-		if cfg, err := p.actions.LoadPreferences(); err != nil {
-			slog.Warn("failed to load preferences", "err", err)
-		} else {
-			p.current = cfg
-		}
-	}
-	if p.actions.LoadCatalog != nil {
-		if idx, err := p.actions.LoadCatalog(); err != nil {
-			slog.Warn("failed to load catalog", "err", err)
-		} else {
-			p.currentCatalog = idx
-		}
-	}
-	p.reloadCacheAndVersions()
-	p.reloadShaders()
+	p.everOpened = true
+	p.dirtySinceOpen = false
+	p.openLoading = true
+
 	if pageName != "" {
 		p.dialog.SetVisiblePageName(pageName)
 	}
@@ -220,8 +242,91 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 		p.dialog.Present(&p.parentWindow.Widget)
 	}
 
+	inspectCache := !p.cacheBusy && p.actions.InspectCache != nil
+	listShaders := !p.shaderBusy && p.actions.ListInstalledShaders != nil
+	gen := p.openSlot.nextGen()
+	ctx := p.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	go func() {
+		res := prefsOpenResult{pageName: pageName}
+		if p.actions.LoadPreferences != nil {
+			if cfg, err := p.actions.LoadPreferences(); err != nil {
+				slog.Warn("failed to load preferences", "err", err)
+			} else {
+				res.prefs = cfg
+				res.hasPrefs = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if p.actions.LoadCatalog != nil {
+			if idx, err := p.actions.LoadCatalog(); err != nil {
+				slog.Warn("failed to load catalog", "err", err)
+			} else {
+				res.catalog = idx
+				res.hasCatalog = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if inspectCache {
+			if summary, err := p.actions.InspectCache(); err != nil {
+				slog.Warn("failed to inspect download cache", "err", err)
+			} else {
+				res.cache = summary
+				res.hasCache = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if p.actions.ShadersDir != nil {
+			res.shadersDir = strings.TrimSpace(p.actions.ShadersDir())
+		}
+		if listShaders {
+			if installed, err := p.actions.ListInstalledShaders(); err != nil {
+				slog.Warn("failed to list installed shader packs", "err", err)
+			} else {
+				res.installedShaders = installed
+				res.hasShaders = true
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		p.openSlot.deliver(gen, res)
+	}()
+}
+
+func (p *PreferencesDialog) handlePendingOpen(res prefsOpenResult) {
+	p.openLoading = false
+	if res.hasPrefs && !p.dirtySinceOpen {
+		p.current = res.prefs
+	}
+	if res.hasCatalog && !p.refreshing {
+		p.currentCatalog = res.catalog
+	}
+	if res.hasCache && !p.cacheBusy {
+		p.currentCache = res.cache
+	}
+	if res.shadersDir != "" {
+		p.shadersDir = res.shadersDir
+	}
+	if res.hasShaders && !p.shaderBusy {
+		p.installedShaders = res.installedShaders
+	}
+
+	p.renderControls()
+	p.renderCache()
+	p.renderShaders()
+
 	needRefresh := len(p.currentCatalog.ReShade) == 0 && len(p.currentCatalog.OptiScaler) == 0 && len(p.currentCatalog.SpecialK) == 0 && !p.currentCatalog.HasRenoDXData() && !p.currentCatalog.HasLumaData()
-	if pageName == "shaders" && !p.currentCatalog.HasShaderPacksData() {
+	if res.pageName == "shaders" && !p.currentCatalog.HasShaderPacksData() {
 		needRefresh = true
 	}
 	if needRefresh {
@@ -260,6 +365,7 @@ func (p *PreferencesDialog) renderControls() {
 }
 
 func (p *PreferencesDialog) saveSelection() {
+	p.dirtySinceOpen = true
 	if p.rowWindowControls != nil {
 		p.current.HideWindowControls = !p.rowWindowControls.GetActive()
 	}

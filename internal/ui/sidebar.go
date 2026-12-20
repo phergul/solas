@@ -29,6 +29,23 @@ type sidebarSearchMeta struct {
 	lowerAppID string
 }
 
+type sidebarMatchInput struct {
+	appID      string
+	name       string
+	installDir string
+	analysis   inspect.Analysis
+}
+
+type sidebarMatchItem struct {
+	appID  string
+	renodx *catalog.RenoDXMatch
+	luma   *catalog.LumaMatch
+}
+
+type sidebarMatchResult struct {
+	items []sidebarMatchItem
+}
+
 type sidebarRowWidgets struct {
 	pic             *gtk.Picture
 	fallbackIcon    *gtk.Image
@@ -75,6 +92,8 @@ type Sidebar struct {
 	thumbCancel  context.CancelFunc
 	thumbPending []capsuleDecodeResult
 	thumbIdle    bool
+
+	matchSlot asyncSlot[sidebarMatchResult]
 
 	onSelect   func(GameEntry)
 	onActivate func(GameEntry)
@@ -135,6 +154,7 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 		s.applyPendingCapsules()
 		return glib.SOURCE_REMOVE
 	}
+	s.matchSlot.init(s.applyPendingCatalogMatches)
 
 	s.onRescanSpinnerTimer = func(_ uintptr) bool {
 		s.rescanTimerID = 0
@@ -376,16 +396,20 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		return
 	}
 
-	rw.fallbackIcon.SetVisible(false)
-	rw.pic.SetVisible(true)
 	if cached, hit := s.capsules.get(rw.capsule); hit {
 		if cached.texture != nil {
+			rw.fallbackIcon.SetVisible(false)
+			rw.pic.SetVisible(true)
 			rw.pic.SetPaintable(cached.texture)
 		} else {
-			rw.pic.SetFilename(rw.capsule)
+			rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
+			rw.pic.SetVisible(false)
+			rw.fallbackIcon.SetVisible(true)
 		}
 		return
 	}
+	rw.fallbackIcon.SetVisible(false)
+	rw.pic.SetVisible(true)
 	rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
 }
 
@@ -432,6 +456,7 @@ func (s *Sidebar) SetLoading(loading bool) {
 
 func (s *Sidebar) SetEntries(entries []GameEntry, scanErr error) {
 	s.SetLoading(false)
+	s.matchSlot.invalidate()
 
 	if scanErr != nil {
 		s.allEntries = nil
@@ -504,24 +529,37 @@ func (s *Sidebar) UpdateAnalysis(appID string, analysis inspect.Analysis) {
 }
 
 func (s *Sidebar) UpdateConfigured(appID string, configured bool) {
+	entry, ok := s.entriesByID[appID]
+	if !ok || entry.Configured == configured {
+		return
+	}
+	entry.Configured = configured
+	s.entriesByID[appID] = entry
 	for i := range s.allEntries {
 		if s.allEntries[i].Game.AppID == appID {
 			s.allEntries[i].Configured = configured
 			break
 		}
 	}
-	if entry, ok := s.entriesByID[appID]; ok {
-		entry.Configured = configured
-		s.entriesByID[appID] = entry
-		if s.activeFilterName() == sidebarFilterConfigured {
-			s.applyFilter()
-		} else if rw := s.boundByAppID[appID]; rw != nil {
-			s.bindRowWidgets(rw, appID)
-		}
+	if s.activeFilterName() == sidebarFilterConfigured {
+		s.applyFilter()
+	} else if rw := s.boundByAppID[appID]; rw != nil {
+		s.bindRowWidgets(rw, appID)
 	}
 }
 
 func (s *Sidebar) UpdateModState(appID string, applied, drifted bool, summary string) {
+	entry, ok := s.entriesByID[appID]
+	if !ok {
+		return
+	}
+	if entry.Applied == applied && entry.Drifted == drifted && entry.DriftSummary == summary {
+		return
+	}
+	entry.Applied = applied
+	entry.Drifted = drifted
+	entry.DriftSummary = summary
+	s.entriesByID[appID] = entry
 	for i := range s.allEntries {
 		if s.allEntries[i].Game.AppID == appID {
 			s.allEntries[i].Applied = applied
@@ -530,42 +568,116 @@ func (s *Sidebar) UpdateModState(appID string, applied, drifted bool, summary st
 			break
 		}
 	}
-	if entry, ok := s.entriesByID[appID]; ok {
-		entry.Applied = applied
-		entry.Drifted = drifted
-		entry.DriftSummary = summary
-		s.entriesByID[appID] = entry
-		if s.activeFilterName() == sidebarFilterConfigured {
-			s.applyFilter()
-		} else if rw := s.boundByAppID[appID]; rw != nil {
-			s.bindRowWidgets(rw, appID)
-		}
+	if s.activeFilterName() == sidebarFilterConfigured {
+		s.applyFilter()
+	} else if rw := s.boundByAppID[appID]; rw != nil {
+		s.bindRowWidgets(rw, appID)
 	}
 }
 
 func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 	if len(s.allEntries) == 0 {
+		s.matchSlot.invalidate()
 		return
 	}
-	matcher := idx.NewRenoDXMatcher()
-	lumaMatcher := idx.NewLumaMatcher()
-	for i := range s.allEntries {
-		g := s.allEntries[i].Game
-		m := matcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
-		lm := lumaMatcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
-		s.allEntries[i].RenoDX = m
-		s.allEntries[i].Luma = lm
-		if entry, ok := s.entriesByID[g.AppID]; ok {
-			entry.RenoDX = m
-			entry.Luma = lm
-			s.entriesByID[g.AppID] = entry
+
+	inputs := make([]sidebarMatchInput, len(s.allEntries))
+	for i, e := range s.allEntries {
+		inputs[i] = sidebarMatchInput{
+			appID:      e.Game.AppID,
+			name:       e.Game.Name,
+			installDir: e.Game.InstallDir,
+			analysis:   e.Analysis,
 		}
 	}
+
+	gen := s.matchSlot.nextGen()
+	ctx := s.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	go func() {
+		matcher := idx.NewRenoDXMatcher()
+		lumaMatcher := idx.NewLumaMatcher()
+		items := make([]sidebarMatchItem, len(inputs))
+		for i, in := range inputs {
+			if ctx.Err() != nil {
+				return
+			}
+			items[i] = sidebarMatchItem{
+				appID:  in.appID,
+				renodx: matcher.MatchGame(in.appID, in.name, in.installDir, in.analysis),
+				luma:   lumaMatcher.MatchGame(in.appID, in.name, in.installDir, in.analysis),
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.matchSlot.deliver(gen, sidebarMatchResult{items: items})
+	}()
+}
+
+func (s *Sidebar) applyPendingCatalogMatches(res sidebarMatchResult) {
+	if len(s.allEntries) == 0 || len(res.items) == 0 {
+		return
+	}
+
+	byID := make(map[string]sidebarMatchItem, len(res.items))
+	for _, item := range res.items {
+		byID[item.appID] = item
+	}
+
+	var changedIDs []string
+	for i := range s.allEntries {
+		id := s.allEntries[i].Game.AppID
+		item, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if renoDXMatchEqual(s.allEntries[i].RenoDX, item.renodx) && lumaMatchEqual(s.allEntries[i].Luma, item.luma) {
+			continue
+		}
+		s.allEntries[i].RenoDX = item.renodx
+		s.allEntries[i].Luma = item.luma
+		if entry, exists := s.entriesByID[id]; exists {
+			entry.RenoDX = item.renodx
+			entry.Luma = item.luma
+			s.entriesByID[id] = entry
+		}
+		changedIDs = append(changedIDs, id)
+	}
+	if len(changedIDs) == 0 {
+		return
+	}
+
 	if s.activeFilterName() == sidebarFilterHDRMods {
 		s.applyFilter()
-	} else {
-		s.refreshBoundRows()
+		return
 	}
+	for _, id := range changedIDs {
+		if rw := s.boundByAppID[id]; rw != nil {
+			s.bindRowWidgets(rw, id)
+		}
+	}
+}
+
+func (s *Sidebar) cancelCatalogMatches() {
+	s.matchSlot.invalidate()
+}
+
+func renoDXMatchEqual(a, b *catalog.RenoDXMatch) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func lumaMatchEqual(a, b *catalog.LumaMatch) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (s *Sidebar) activeFilterName() string {

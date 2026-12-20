@@ -34,6 +34,13 @@ func (a *App) startScreenshotSequence() {
 	}
 
 	entries := syntheticSmokeEntries()
+	if a.detail != nil && a.detail.actions.LoadConfig != nil {
+		for _, e := range entries {
+			if cfg, _, err := a.detail.actions.LoadConfig(e.Game.AppID); err == nil {
+				a.detail.cfgCache[e.Game.AppID] = cfg
+			}
+		}
+	}
 	findEntry := func(appID string) GameEntry {
 		for _, e := range entries {
 			if e.Game.AppID == appID {
@@ -259,13 +266,20 @@ func (a *App) startScreenshotSequence() {
 				selectGame("1091500")
 				if a.preferences != nil {
 					a.preferences.PresentPage("general")
-					if a.preferences.rowCacheFiles != nil {
-						a.preferences.rowCacheFiles.SetExpanded(true)
-					}
 				}
 			},
 			isReady: func() bool {
-				return a.preferences == nil || (!a.preferences.cacheBusy && !a.preferences.refreshing)
+				if a.preferences == nil {
+					return true
+				}
+				if a.preferences.openLoading || a.preferences.cacheBusy || a.preferences.refreshing {
+					return false
+				}
+				if a.preferences.rowCacheFiles != nil && !a.preferences.rowCacheFiles.GetExpanded() {
+					a.preferences.rowCacheFiles.SetExpanded(true)
+					return false
+				}
+				return true
 			},
 		},
 		{
@@ -276,7 +290,7 @@ func (a *App) startScreenshotSequence() {
 				}
 			},
 			isReady: func() bool {
-				return a.preferences == nil || (!a.preferences.shaderBusy && !a.preferences.refreshing)
+				return a.preferences == nil || (!a.preferences.openLoading && !a.preferences.shaderBusy && !a.preferences.refreshing)
 			},
 		},
 		{
@@ -380,6 +394,10 @@ func (a *App) startScreenshotSequence() {
 
 		step := steps[idx]
 		if !waitingForPaint {
+			if a.startupLoading && retries < 10 {
+				retries++
+				return glib.SOURCE_CONTINUE
+			}
 			if step.prepare != nil {
 				step.prepare()
 			}
@@ -388,7 +406,7 @@ func (a *App) startScreenshotSequence() {
 			return glib.SOURCE_CONTINUE
 		}
 
-		if step.isReady != nil && !step.isReady() && retries < 10 {
+		if ((a.detail != nil && a.detail.isAsyncLoading()) || (step.isReady != nil && !step.isReady())) && retries < 10 {
 			retries++
 			return glib.SOURCE_CONTINUE
 		}

@@ -4,12 +4,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
 var (
-	reTechParen = regexp.MustCompile(`(?i)\((?:dx9|dx10|dx11|dx12|directx\s*\d+|vulkan|opengl|pc|steam|windows|64-?bit|32-?bit|x64|x86|hdr|win64|win32)\)`)
-	reExeSuffix = regexp.MustCompile(`(?i)(?:[-_\s]+(?:win64|win32|shipping|x64|x86|64|32|dx12|dx11|dx9|d3d12|d3d11|vk|vulkan|steam|retail|release|client|game))+$`)
+	normalizePatternsOnce sync.Once
+	reTechParen           *regexp.Regexp
+	reExeSuffix           *regexp.Regexp
 
 	editionSuffixes = []string{
 		"game of the year edition",
@@ -34,29 +36,59 @@ var (
 		"directors cut",
 		"intergrade",
 	}
-
-	romanNumerals = map[string]string{
-		"ii":    "2",
-		"iii":   "3",
-		"iv":    "4",
-		"v":     "5",
-		"vi":    "6",
-		"vii":   "7",
-		"viii":  "8",
-		"ix":    "9",
-		"x":     "10",
-		"xi":    "11",
-		"xii":   "12",
-		"xiii":  "13",
-		"xiv":   "14",
-		"xv":    "15",
-		"xvi":   "16",
-		"xvii":  "17",
-		"xviii": "18",
-		"xix":   "19",
-		"xx":    "20",
-	}
 )
+
+func initNormalizePatterns() {
+	normalizePatternsOnce.Do(func() {
+		reTechParen = regexp.MustCompile(`(?i)\((?:dx9|dx10|dx11|dx12|directx\s*\d+|vulkan|opengl|pc|steam|windows|64-?bit|32-?bit|x64|x86|hdr|win64|win32)\)`)
+		reExeSuffix = regexp.MustCompile(`(?i)(?:[-_\s]+(?:win64|win32|shipping|x64|x86|64|32|dx12|dx11|dx9|d3d12|d3d11|vk|vulkan|steam|retail|release|client|game))+$`)
+	})
+}
+
+func romanNumeralArabic(tok string) (string, bool) {
+	switch tok {
+	case "ii":
+		return "2", true
+	case "iii":
+		return "3", true
+	case "iv":
+		return "4", true
+	case "v":
+		return "5", true
+	case "vi":
+		return "6", true
+	case "vii":
+		return "7", true
+	case "viii":
+		return "8", true
+	case "ix":
+		return "9", true
+	case "x":
+		return "10", true
+	case "xi":
+		return "11", true
+	case "xii":
+		return "12", true
+	case "xiii":
+		return "13", true
+	case "xiv":
+		return "14", true
+	case "xv":
+		return "15", true
+	case "xvi":
+		return "16", true
+	case "xvii":
+		return "17", true
+	case "xviii":
+		return "18", true
+	case "xix":
+		return "19", true
+	case "xx":
+		return "20", true
+	default:
+		return "", false
+	}
+}
 
 func splitGameAliases(title string) []string {
 	raw := strings.TrimSpace(title)
@@ -78,7 +110,7 @@ func splitGameAliases(title string) []string {
 func extractPathCandidateSlugs(base string) []string {
 	var slugs []string
 	add := func(s string) {
-		if len(s) < 5 || ignoredExeDirSlugs[s] {
+		if len(s) < 5 || isIgnoredExeDirSlug(s) {
 			return
 		}
 		if !slices.Contains(slugs, s) {
@@ -91,9 +123,10 @@ func extractPathCandidateSlugs(base string) []string {
 }
 
 func extractExeCandidateSlugs(stem string) []string {
+	initNormalizePatterns()
 	var slugs []string
 	add := func(s string) {
-		if len(s) < 5 || ignoredExeDirSlugs[s] {
+		if len(s) < 5 || isIgnoredExeDirSlug(s) {
 			return
 		}
 		if !slices.Contains(slugs, s) {
@@ -194,7 +227,7 @@ func normalizeCanonicalFromStrict(strict string) string {
 			tokens[i] = "and"
 			continue
 		}
-		if arabic, ok := romanNumerals[tok]; ok {
+		if arabic, ok := romanNumeralArabic(tok); ok {
 			tokens[i] = arabic
 			continue
 		}
@@ -212,6 +245,7 @@ func normalizeCanonicalFromStrict(strict string) string {
 // before canonical normalization.
 func normalizeEditionStrippedTitle(s string) string {
 	if strings.ContainsRune(s, '(') {
+		initNormalizePatterns()
 		s = reTechParen.ReplaceAllString(s, " ")
 	}
 	return stripEditionSuffixes(normalizeCanonicalTitle(s))
@@ -219,6 +253,7 @@ func normalizeEditionStrippedTitle(s string) string {
 
 func normalizeEditionStrippedFromCanon(raw, canon string) string {
 	if strings.ContainsRune(raw, '(') {
+		initNormalizePatterns()
 		canon = normalizeCanonicalTitle(reTechParen.ReplaceAllString(raw, " "))
 	}
 	return stripEditionSuffixes(canon)

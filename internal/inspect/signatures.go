@@ -113,28 +113,27 @@ func detectAPIHintFile(lowerName string, apiHints map[GraphicsAPI]bool) {
 	}
 }
 
-func detectEngineDir(lowerRel, lowerName string, s *scanSignals) {
-	if lowerName == "engine" || strings.HasPrefix(lowerRel, "engine/binaries") {
+func detectEngineDir(slashRel, lowerName string, s *scanSignals) {
+	if !s.hasUEEngineDir && (lowerName == "engine" || hasPrefixFold(slashRel, "engine/binaries")) {
 		s.hasUEEngineDir = true
 	}
-	if (lowerName == "managed" || lowerName == "il2cpp_data") && strings.Contains(lowerRel, "_data/") {
+	if !s.hasUnityData && (lowerName == "managed" || lowerName == "il2cpp_data") && strings.Contains(strings.ToLower(slashRel), "_data/") {
 		s.hasUnityData = true
 	}
 }
 
 func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
-	lowerRel := strings.ToLower(slashRel)
 	switch {
 	case strings.HasSuffix(lowerName, "-win64-shipping.exe") || strings.HasSuffix(lowerName, "-wingdk-shipping.exe"):
 		s.hasUEWin64Shipping = true
 	case lowerName == "ue4prereqsetup_x64.exe" || lowerName == "ueprereqsetup_x64.exe":
 		s.hasUEPrereq = true
 	case strings.HasSuffix(lowerName, ".utoc") || strings.HasSuffix(lowerName, ".ucas"):
-		if strings.Contains(lowerRel, "content/paks/") {
+		if !s.hasUEPak && strings.Contains(strings.ToLower(slashRel), "content/paks/") {
 			s.hasUEPak = true
 		}
 	case strings.HasSuffix(lowerName, ".pak"):
-		if strings.Contains(lowerRel, "content/paks/") {
+		if !s.hasUEPak && strings.Contains(strings.ToLower(slashRel), "content/paks/") {
 			s.hasUEPak = true
 		}
 		if strings.HasPrefix(lowerName, "re_chunk_") {
@@ -145,17 +144,20 @@ func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
 		if lowerName == "unityplayer.dll" && s.unityPlayerPath == "" {
 			s.unityPlayerPath = fullPath
 		}
-	case (lowerName == "globalgamemanagers" || lowerName == "data.unity3d" || lowerName == "unity default resources") &&
-		strings.Contains(lowerRel, "_data/"):
-		s.hasUnityData = true
+	case lowerName == "globalgamemanagers" || lowerName == "data.unity3d" || lowerName == "unity default resources":
+		if !s.hasUnityData && strings.Contains(strings.ToLower(slashRel), "_data/") {
+			s.hasUnityData = true
+		}
 	case strings.HasSuffix(lowerName, ".pck"):
 		if isGodotPCKFile(fullPath) {
 			s.hasGodotPck = true
 		}
 	case lowerName == "redprelauncher.exe" || lowerName == "redlauncher.exe":
 		s.hasREDMarker = true
-	case strings.HasSuffix(lowerName, ".esm") && strings.HasPrefix(lowerRel, "data/"):
-		s.hasCreationESM = true
+	case strings.HasSuffix(lowerName, ".esm"):
+		if !s.hasCreationESM && hasPrefixFold(slashRel, "data/") {
+			s.hasCreationESM = true
+		}
 	case lowerName == "engine2.dll" || lowerName == "libengine2.so":
 		s.hasSource2DLL = true
 	case lowerName == "tier0.dll" || lowerName == "libtier0.so":
@@ -163,6 +165,10 @@ func detectEngineFile(slashRel, lowerName, fullPath string, s *scanSignals) {
 	case lowerName == "superbundlelayout.toc":
 		s.hasFrostbiteTOC = true
 	}
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 // isGodotPCKFile checks the 4-byte Godot PCK magic header ("GDPC") so Wwise audio .pck

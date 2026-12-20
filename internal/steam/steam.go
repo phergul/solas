@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // InstallType identifies how Steam is installed on the host.
@@ -123,79 +126,130 @@ func ScanRoot(rootPath string) ([]Game, error) {
 	return ScanRoots([]Root{{Path: canonical, Type: detectInstallType(canonical, InstallNative)}})
 }
 
+type rootScanContext struct {
+	root                Root
+	rootCanonical       string
+	launchOptsByApp     map[string]launchOptEntry
+	defaultLocalCfgPath string
+	cacheIdx            *libraryCacheIndex
+	libs                []string
+	libACFs             [][]string
+}
+
+type acfScanTask struct {
+	rootCtx      *rootScanContext
+	lib          string
+	steamappsDir string
+	acfPath      string
+}
+
+type acfScanResult struct {
+	game  Game
+	valid bool
+}
+
 // ScanRoots scans the provided Steam roots and returns deduplicated, sorted games.
 func ScanRoots(roots []Root) ([]Game, error) {
-	var (
-		games   []Game
-		seenApp = make(map[string]struct{})
-	)
+	if len(roots) == 0 {
+		return nil, nil
+	}
 
-	for _, root := range roots {
-		rootCanonical := canonicalPath(root.Path)
-		launchOptsByApp, defaultLocalCfgPath := readAllLaunchOptions(root.Path)
-		libs := resolveLibraries(root.Path)
-		for _, lib := range libs {
+	rootCtxs := make([]rootScanContext, len(roots))
+	var rootWG sync.WaitGroup
+	for i, root := range roots {
+		rootCtxs[i].root = root
+		rootWG.Go(func() {
+			rc := &rootCtxs[i]
+			rc.rootCanonical = canonicalPath(root.Path)
+
+			var prepWG sync.WaitGroup
+			prepWG.Go(func() {
+				rc.launchOptsByApp, rc.defaultLocalCfgPath = readAllLaunchOptions(root.Path)
+			})
+			prepWG.Go(func() {
+				rc.cacheIdx = newLibraryCacheIndex(root.Path)
+			})
+			prepWG.Go(func() {
+				rc.libs = resolveLibraries(root.Path)
+				rc.libACFs = make([][]string, len(rc.libs))
+				var libWG sync.WaitGroup
+				for li, lib := range rc.libs {
+					libWG.Go(func() {
+						steamappsDir := filepath.Join(lib, "steamapps")
+						entries, err := os.ReadDir(steamappsDir)
+						if err != nil {
+							return
+						}
+						var matches []string
+						for _, entry := range entries {
+							if entry.IsDir() {
+								continue
+							}
+							name := entry.Name()
+							if strings.HasPrefix(name, "appmanifest_") && strings.HasSuffix(name, ".acf") {
+								matches = append(matches, filepath.Join(steamappsDir, name))
+							}
+						}
+						rc.libACFs[li] = matches
+					})
+				}
+				libWG.Wait()
+			})
+			prepWG.Wait()
+		})
+	}
+	rootWG.Wait()
+
+	var tasks []acfScanTask
+	for ri := range rootCtxs {
+		rc := &rootCtxs[ri]
+		for li, lib := range rc.libs {
 			steamappsDir := filepath.Join(lib, "steamapps")
-			entries, err := os.ReadDir(steamappsDir)
-			if err != nil {
-				continue
-			}
-			var matches []string
-			for _, entry := range entries {
-				if entry.IsDir() {
-					continue
-				}
-				name := entry.Name()
-				if strings.HasPrefix(name, "appmanifest_") && strings.HasSuffix(name, ".acf") {
-					matches = append(matches, filepath.Join(steamappsDir, name))
-				}
-			}
-
-			for _, acfPath := range matches {
-				manifest, err := ParseAppManifest(acfPath)
-				if err != nil {
-					continue
-				}
-				// Steam StateFlags bit 4 (StateFullyInstalled) marks an installed game.
-				if manifest.HasStateFlags && manifest.StateFlags&4 == 0 {
-					continue
-				}
-				if isSteamTool(manifest.AppID, manifest.Name, manifest.InstallDir) {
-					continue
-				}
-				if _, exists := seenApp[manifest.AppID]; exists {
-					continue
-				}
-
-				installPath, ok := resolveSafeInstallPath(steamappsDir, manifest.InstallDir)
-				if !ok || !isDir(installPath) {
-					continue
-				}
-
-				prefixPath, protonVersion := resolveCompatData(lib, root.Path, rootCanonical, manifest.AppID)
-				launchOpts := ""
-				localCfgPath := defaultLocalCfgPath
-				if entry, ok := launchOptsByApp[manifest.AppID]; ok {
-					launchOpts = entry.options
-					localCfgPath = entry.vdfPath
-				}
-
-				seenApp[manifest.AppID] = struct{}{}
-				games = append(games, Game{
-					AppID:           manifest.AppID,
-					Name:            manifest.Name,
-					InstallDir:      installPath,
-					LibraryPath:     lib,
-					SteamRoot:       root.Path,
-					PrefixPath:      prefixPath,
-					ProtonVersion:   protonVersion,
-					LaunchOptions:   launchOpts,
-					LocalConfigPath: localCfgPath,
-					SizeOnDisk:      manifest.SizeOnDisk,
-					Artwork:         FindArtwork(root.Path, manifest.AppID),
+			for _, acfPath := range rc.libACFs[li] {
+				tasks = append(tasks, acfScanTask{
+					rootCtx:      rc,
+					lib:          lib,
+					steamappsDir: steamappsDir,
+					acfPath:      acfPath,
 				})
 			}
 		}
+	}
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+
+	results := make([]acfScanResult, len(tasks))
+	workers := min(max(runtime.NumCPU(), 2), 8, len(tasks))
+	var nextIdx atomic.Int64
+	var scanWG sync.WaitGroup
+	for range workers {
+		scanWG.Go(func() {
+			for {
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(tasks) {
+					return
+				}
+				results[idx] = scanOneACF(tasks[idx])
+			}
+		})
+	}
+	scanWG.Wait()
+
+	var (
+		games   []Game
+		seenApp = make(map[string]struct{}, len(tasks))
+	)
+	for i := range results {
+		if !results[i].valid {
+			continue
+		}
+		g := results[i].game
+		if _, exists := seenApp[g.AppID]; exists {
+			continue
+		}
+		seenApp[g.AppID] = struct{}{}
+		games = append(games, g)
 	}
 
 	slices.SortFunc(games, func(a, b Game) int {
@@ -206,6 +260,51 @@ func ScanRoots(roots []Root) ([]Game, error) {
 	})
 
 	return games, nil
+}
+
+func scanOneACF(task acfScanTask) acfScanResult {
+	manifest, err := ParseAppManifest(task.acfPath)
+	if err != nil {
+		return acfScanResult{}
+	}
+	// Steam StateFlags bit 4 (StateFullyInstalled) marks an installed game.
+	if manifest.HasStateFlags && manifest.StateFlags&4 == 0 {
+		return acfScanResult{}
+	}
+	if isSteamTool(manifest.AppID, manifest.Name, manifest.InstallDir) {
+		return acfScanResult{}
+	}
+
+	installPath, ok := resolveSafeInstallPath(task.steamappsDir, manifest.InstallDir)
+	if !ok || !isDir(installPath) {
+		return acfScanResult{}
+	}
+
+	rc := task.rootCtx
+	prefixPath, protonVersion := resolveCompatData(task.lib, rc.root.Path, rc.rootCanonical, manifest.AppID)
+	launchOpts := ""
+	localCfgPath := rc.defaultLocalCfgPath
+	if entry, ok := rc.launchOptsByApp[manifest.AppID]; ok {
+		launchOpts = entry.options
+		localCfgPath = entry.vdfPath
+	}
+
+	return acfScanResult{
+		valid: true,
+		game: Game{
+			AppID:           manifest.AppID,
+			Name:            manifest.Name,
+			InstallDir:      installPath,
+			LibraryPath:     task.lib,
+			SteamRoot:       rc.root.Path,
+			PrefixPath:      prefixPath,
+			ProtonVersion:   protonVersion,
+			LaunchOptions:   launchOpts,
+			LocalConfigPath: localCfgPath,
+			SizeOnDisk:      manifest.SizeOnDisk,
+			Artwork:         rc.cacheIdx.findArtwork(manifest.AppID),
+		},
+	}
 }
 
 func resolveLibraries(rootPath string) []string {

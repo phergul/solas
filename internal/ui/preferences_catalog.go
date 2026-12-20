@@ -11,35 +11,6 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 )
 
-func (p *PreferencesDialog) reloadCacheAndVersions() {
-	p.renderControls()
-	p.renderCache()
-	p.startInspectCache()
-}
-
-func (p *PreferencesDialog) startInspectCache() {
-	if p.cacheBusy || p.actions.InspectCache == nil {
-		return
-	}
-	gen := p.cacheSlot.nextGen()
-	ctx := p.appCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	go func() {
-		summary, err := p.actions.InspectCache()
-		if ctx.Err() != nil {
-			return
-		}
-		p.cacheSlot.deliver(gen, cacheOpResult{
-			wasClear: false,
-			summary:  summary,
-			hasSum:   err == nil,
-			err:      err,
-		})
-	}()
-}
-
 func (p *PreferencesDialog) startClearCache() {
 	if p.cacheBusy || p.actions.ClearCache == nil {
 		return

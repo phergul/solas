@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/phergul/solas/internal/config"
-	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 )
 
@@ -74,7 +73,7 @@ func Prepare(args []string, environ []string, store *config.Store) (argv []strin
 
 	// Avoid scanning the game directory at launch time to keep overhead <2ms.
 	// Non-DXGI games (DX9/OpenGL) rely on cfg.Mods.ProxyDLL persisted at configure/apply time.
-	plan := planner.Build(cfg, inspect.Analysis{})
+	plan := planner.BuildForRun(cfg)
 	return plan.EffectiveCommand(cmdArgs), MergeEnv(environ, plan.Env), nil
 }
 

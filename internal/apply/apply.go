@@ -319,14 +319,15 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	stager := newFileStager(targetRoot, backupFilesDir, prevByRel, len(resolvedFiles))
 
 	for _, rf := range resolvedFiles {
-		mf, stageErr := stager.stageFile(rf.RelPath, rf.Provider, rf.Role, rf.Config != nil, rf.Mutable)
+		mf, targetHash, stageErr := stager.stageFile(rf.RelPath, rf.Provider, rf.Role, rf.Config != nil, rf.Mutable)
 		if stageErr != nil {
 			stager.cleanup(backupDir, prevManifest)
 			return ApplyResult{}, stageErr
 		}
 		staged = append(staged, stagedFile{
-			resolved: rf,
-			manifest: mf,
+			resolved:   rf,
+			manifest:   mf,
+			targetHash: targetHash,
 		})
 	}
 

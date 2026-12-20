@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -20,6 +21,12 @@ type modOpResult struct {
 	outcome    ApplyOutcome
 	err        error
 	wasRestore bool
+}
+
+type modStatusResult struct {
+	appID  string
+	status ModStatus
+	err    error
 }
 
 // detailModOps manages async Apply/Restore buttons, deployment status display, and anti-cheat confirmation.
@@ -53,8 +60,12 @@ type detailModOps struct {
 	targetDir        string
 	currentAppID     string
 	currentStatus    ModStatus
+	statusCache      map[string]ModStatus
+	statusLoading    bool
+	syncSeq          uint64
 	providerVersions map[string]string
 
+	statusSlot   asyncSlot[modStatusResult]
 	opSlot       asyncSlot[modOpResult]
 	progressSlot asyncSlot[fetch.Progress]
 
@@ -92,6 +103,7 @@ func newDetailModOps(
 		onBusyChanged:     onBusyChanged,
 		onRestored:        onRestored,
 		onModStateChanged: onModStateChanged,
+		statusCache:       make(map[string]ModStatus),
 	}
 
 	m.btnApply = getButton(builder, "btn_apply_mods")
@@ -114,6 +126,7 @@ func newDetailModOps(
 	}
 	m.progress = newProgressView(builder, "mod_progress_revealer", "mod_progress_bar", "mod_progress_label")
 
+	m.statusSlot.init(m.handlePendingStatus)
 	m.opSlot.init(m.handlePendingOp)
 	m.progressSlot.init(func(p fetch.Progress) {
 		if m.busy && m.progress != nil {
@@ -224,22 +237,91 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 	dlg.Present(&m.parentWindow.Widget)
 }
 
-func (m *detailModOps) loadForGame(appID string) {
+func (m *detailModOps) loadForGame(entry GameEntry) {
 	m.popdownDrift()
-	m.currentAppID = appID
-	m.currentStatus = ModStatus{Applied: false}
+	m.statusSlot.invalidate()
+	m.statusLoading = false
 
-	if m.actions.ModStatus != nil && appID != "" {
-		status, err := m.actions.ModStatus(appID)
-		if err != nil {
-			m.toast("Failed to read mod status: " + err.Error())
-			return
-		}
-		m.currentStatus = status
-		if m.onModStateChanged != nil {
-			m.onModStateChanged(appID, status.Applied, status.Applied && status.Drifted, status.DriftSummary)
+	appID := entry.Game.AppID
+	m.currentAppID = appID
+	if cached, ok := m.statusCache[appID]; ok {
+		m.currentStatus = cached
+	} else {
+		m.currentStatus = ModStatus{
+			Applied:      entry.Applied,
+			Drifted:      entry.Applied && entry.Drifted,
+			DriftSummary: entry.DriftSummary,
 		}
 	}
+
+	if m.actions.ModStatus == nil || appID == "" {
+		return
+	}
+	m.statusLoading = true
+	gen := m.statusSlot.nextGen()
+	ctx := m.baseCtx()
+	go func() {
+		status, err := m.actions.ModStatus(appID)
+		if ctx.Err() != nil {
+			return
+		}
+		m.statusSlot.deliver(gen, modStatusResult{
+			appID:  appID,
+			status: status,
+			err:    err,
+		})
+	}()
+}
+
+func (m *detailModOps) handlePendingStatus(res modStatusResult) {
+	if res.appID != m.currentAppID {
+		return
+	}
+	m.statusLoading = false
+	if res.err != nil {
+		m.toast("Failed to read mod status: " + res.err.Error())
+		return
+	}
+	if m.busy && m.busyAppID == res.appID {
+		return
+	}
+	if m.statusCache == nil {
+		m.statusCache = make(map[string]ModStatus)
+	}
+	m.statusCache[res.appID] = res.status
+
+	prevStatus := m.currentStatus
+	m.currentStatus = res.status
+
+	prevApplied := prevStatus.Applied
+	prevDrifted := prevStatus.Applied && prevStatus.Drifted
+	nextDrifted := res.status.Applied && res.status.Drifted
+	if m.onModStateChanged != nil && (prevApplied != res.status.Applied || prevDrifted != nextDrifted || prevStatus.DriftSummary != res.status.DriftSummary) {
+		m.onModStateChanged(res.appID, res.status.Applied, nextDrifted, res.status.DriftSummary)
+	}
+	if !modStatusEqual(prevStatus, res.status) {
+		m.syncStateAndNotify()
+	}
+}
+
+func (m *detailModOps) cancelStatusLoad() {
+	m.statusSlot.invalidate()
+	m.statusLoading = false
+}
+
+func (m *detailModOps) clearStatusCache() {
+	clear(m.statusCache)
+}
+
+func modStatusEqual(a, b ModStatus) bool {
+	return a.Applied == b.Applied &&
+		a.TargetDir == b.TargetDir &&
+		a.Summary == b.Summary &&
+		a.Signature == b.Signature &&
+		a.Drifted == b.Drifted &&
+		a.DriftSummary == b.DriftSummary &&
+		a.TargetDirMissing == b.TargetDirMissing &&
+		slices.Equal(a.Files, b.Files)
 }
 
 func (m *detailModOps) popdownDrift() {
@@ -280,6 +362,7 @@ func (m *detailModOps) canReapplyDrift() bool {
 }
 
 func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
+	m.syncSeq++
 	m.lastPlan = plan
 	m.targetDir = targetDir
 	m.renderStatus()
@@ -292,22 +375,6 @@ func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
 	busyTip := ""
 	if busyOther {
 		busyTip = fmt.Sprintf("Waiting for %s (%s) to finish", strings.TrimSuffix(m.busyLabel, "…"), m.busyGameName)
-	}
-	if m.btnCopyDrift != nil {
-		m.cbCopyDriftClicked = func(_ gtk.Button) {
-			if m.lblDriftDetails == nil {
-				return
-			}
-			text := strings.TrimSpace(m.lblDriftDetails.GetText())
-			if text == "" {
-				return
-			}
-			m.popdownDrift()
-			if copyToClipboard(text) {
-				m.toast("Copied drift details")
-			}
-		}
-		m.btnCopyDrift.ConnectClicked(&m.cbCopyDriftClicked)
 	}
 
 	if m.btnApply != nil {
@@ -345,6 +412,10 @@ func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
 			m.btnRestore.SetTooltipText("Remove applied mods and restore original game files from backup")
 		}
 	}
+}
+
+func (m *detailModOps) syncStateAndNotify() {
+	m.syncState(m.lastPlan, m.targetDir)
 	if m.onBusyChanged != nil {
 		m.onBusyChanged(m.busy)
 	}
@@ -478,14 +549,13 @@ func (m *detailModOps) startRestore(entry GameEntry) {
 }
 
 func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn func(context.Context) (ApplyOutcome, error)) {
+	m.statusSlot.invalidate()
+	m.statusLoading = false
 	m.busy = true
 	m.busyAppID = appID
 	m.busyGameName = gameName
 	m.busyLabel = label
-	if m.onBusyChanged != nil {
-		m.onBusyChanged(true)
-	}
-	m.syncState(m.lastPlan, m.targetDir)
+	m.syncStateAndNotify()
 
 	gen := m.opSlot.nextGen()
 	progGen := m.progressSlot.nextGen()
@@ -516,6 +586,8 @@ func (m *detailModOps) runOp(appID, gameName, label string, wasRestore bool, fn 
 }
 
 func (m *detailModOps) cleanup() {
+	m.statusSlot.invalidate()
+	m.statusLoading = false
 	m.opSlot.invalidate()
 	m.progressSlot.invalidate()
 	if m.progress != nil {
@@ -531,9 +603,6 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 	m.progressSlot.invalidate()
 	if m.progress != nil {
 		m.progress.Hide()
-	}
-	if m.onBusyChanged != nil {
-		m.onBusyChanged(false)
 	}
 
 	if res.err != nil {
@@ -556,23 +625,31 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 		} else {
 			m.toast("Apply failed: " + res.err.Error())
 		}
-		m.syncState(m.lastPlan, m.targetDir)
+		m.syncStateAndNotify()
 		return
 	}
 
+	if m.statusCache == nil {
+		m.statusCache = make(map[string]ModStatus)
+	}
+	m.statusCache[res.appID] = res.outcome.Status
 	if res.appID == m.currentAppID {
 		m.currentStatus = res.outcome.Status
 	}
 	if m.onModStateChanged != nil {
 		m.onModStateChanged(res.appID, res.outcome.Status.Applied, res.outcome.Status.Applied && res.outcome.Status.Drifted, res.outcome.Status.DriftSummary)
 	}
+
+	beforeSync := m.syncSeq
 	if res.outcome.RefreshedAnalysis != nil && m.onAnalysis != nil {
 		m.onAnalysis(res.appID, *res.outcome.RefreshedAnalysis)
 	}
 	if res.wasRestore && m.onRestored != nil {
 		m.onRestored(res.appID)
 	}
-	m.syncState(m.lastPlan, m.targetDir)
+	if m.syncSeq == beforeSync {
+		m.syncStateAndNotify()
+	}
 
 	if res.outcome.Message != "" {
 		m.toast(res.outcome.Message)

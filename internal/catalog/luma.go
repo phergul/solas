@@ -101,14 +101,14 @@ func (idx Index) ListLumaAssets(arch inspect.Arch) []LumaAsset {
 	return out
 }
 
-// LoadOrRefreshLuma returns a fresh cached Index containing Luma data, refreshes from upstream
-// when stale or missing, and falls back to the cached Index when offline.
+// LoadOrRefreshLuma returns a fresh cached Index containing Luma data, refreshes only the Luma
+// source from upstream when stale or missing, and falls back to the cached Index when offline.
 func (c *Client) LoadOrRefreshLuma(ctx context.Context) (Index, error) {
 	idx, loadErr := c.Load()
 	if idx.HasLumaData() && idx.IsSourceFresh(sourceLuma, time.Now().UTC(), c.freshnessTTL()) {
 		return idx, nil
 	}
-	refreshed, refreshErr := c.Refresh(ctx)
+	refreshed, refreshErr := c.RefreshSources(ctx, SourceLuma)
 	if refreshed.HasLumaData() {
 		return refreshed, nil
 	}

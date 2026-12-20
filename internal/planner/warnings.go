@@ -40,7 +40,7 @@ type Warning struct {
 	Message  string          `json:"message"`
 }
 
-func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis) {
+func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis, targetFound bool) {
 	if analysis.HasAntiCheat() && cfg.Mods.AnyEnabled() {
 		names := make([]string, len(analysis.AntiCheat))
 		for i, ac := range analysis.AntiCheat {
@@ -118,18 +118,16 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		}
 	}
 
-	if cfg.TargetExe != "" && len(analysis.Candidates) > 0 {
-		if _, ok := analysis.ResolveTarget(cfg.TargetExe); !ok {
-			fallback := analysis.PrimaryRelExe
-			if fallback == "" {
-				fallback = "automatic detection"
-			}
-			plan.Warnings = append(plan.Warnings, Warning{
-				Code:     WarnTargetExeNotFound,
-				Severity: SeverityWarning,
-				Message:  fmt.Sprintf("Configured target executable %q was not found; falling back to %s.", cfg.TargetExe, fallback),
-			})
+	if cfg.TargetExe != "" && len(analysis.Candidates) > 0 && !targetFound {
+		fallback := analysis.PrimaryRelExe
+		if fallback == "" {
+			fallback = "automatic detection"
 		}
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     WarnTargetExeNotFound,
+			Severity: SeverityWarning,
+			Message:  fmt.Sprintf("Configured target executable %q was not found; falling back to %s.", cfg.TargetExe, fallback),
+		})
 	}
 }
 

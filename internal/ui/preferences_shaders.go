@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -161,20 +160,6 @@ func (p *PreferencesDialog) confirmRemoveRequiredShader(pack catalog.ShaderPack)
 	p.pendingRemoveRequiredPack = pack
 	dlg.ConnectResponse(&p.cbRemoveRequiredResponse)
 	dlg.Present(&p.dialog.Widget)
-}
-
-func (p *PreferencesDialog) reloadShaders() {
-	if p.actions.ShadersDir != nil {
-		p.shadersDir = strings.TrimSpace(p.actions.ShadersDir())
-	}
-	if p.actions.ListInstalledShaders != nil {
-		if installed, err := p.actions.ListInstalledShaders(); err != nil {
-			slog.Warn("failed to list installed shader packs", "err", err)
-		} else {
-			p.installedShaders = installed
-		}
-	}
-	p.renderShaders()
 }
 
 func (p *PreferencesDialog) renderShaders() {

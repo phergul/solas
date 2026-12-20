@@ -156,6 +156,8 @@ func (p *PreferencesDialog) startShaderUpdateAll() {
 }
 
 func (p *PreferencesDialog) cleanup() {
+	p.openSlot.invalidate()
+	p.openLoading = false
 	p.refreshSlot.invalidate()
 	p.cacheSlot.invalidate()
 	p.shaderOpSlot.invalidate()

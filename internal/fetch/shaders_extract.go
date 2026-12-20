@@ -24,6 +24,7 @@ func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.Shader
 
 	wrapperPrefix := detectCommonZipRoot(zr.File)
 	hasExplicitLayout := zipHasShaderDirs(zr.File, wrapperPrefix)
+	safeCheck := newSafeDirChecker(s.Dir)
 
 	allowFX := toLowerNameSet(pack.EffectFiles)
 	denyFX := toLowerNameSet(pack.DenyEffectFiles)
@@ -93,7 +94,7 @@ func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.Shader
 			continue
 		}
 
-		if !isSafeUnderDir(s.Dir, targetRel) {
+		if !safeCheck.isSafe(targetRel) {
 			return nil, nil, nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, targetRel)
 		}
 
@@ -170,7 +171,7 @@ func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.Shader
 
 	extracted := make([]string, 0, len(planned))
 	for _, item := range planned {
-		if !isSafeUnderDir(s.Dir, item.relPath) {
+		if !safeCheck.isSafe(item.relPath) {
 			rollbackFn()
 			cleanupFn()
 			return nil, nil, nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, item.relPath)
@@ -183,7 +184,7 @@ func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.Shader
 			return nil, nil, nil, fmt.Errorf("create directory for %s: %w", item.relPath, mkErr)
 		}
 		// Re-verify symlinks after MkdirAll.
-		if !isSafeUnderDir(s.Dir, item.relPath) {
+		if !safeCheck.isSafe(item.relPath) {
 			rollbackFn()
 			cleanupFn()
 			return nil, nil, nil, fmt.Errorf("%w: resolved path escapes shaders directory: %q", ErrInvalidShaderArchive, item.relPath)
@@ -286,22 +287,22 @@ func classifyShaderEntry(rel string, hasExplicitLayout bool) (kind, subRel strin
 }
 
 func classifyExplicitShaderEntry(rel string) (kind, subRel string, ok bool) {
-	parts := strings.Split(rel, "/")
-	for i := range len(parts) - 1 {
-		switch strings.ToLower(parts[i]) {
-		case "shaders":
-			rest := strings.Join(parts[i+1:], "/")
-			if rest != "" {
-				return "Shaders", rest, true
+	rest := rel
+	for {
+		seg, after, hasSlash := strings.Cut(rest, "/")
+		if !hasSlash {
+			return "", "", false
+		}
+		if after != "" {
+			if strings.EqualFold(seg, "shaders") {
+				return "Shaders", after, true
 			}
-		case "textures":
-			rest := strings.Join(parts[i+1:], "/")
-			if rest != "" {
-				return "Textures", rest, true
+			if strings.EqualFold(seg, "textures") {
+				return "Textures", after, true
 			}
 		}
+		rest = after
 	}
-	return "", "", false
 }
 
 func sanitizeZipEntryPath(raw string) (string, bool) {
@@ -334,26 +335,43 @@ func hasHiddenSegment(rel string) bool {
 	return false
 }
 
-func isSafeUnderDir(baseDir, relSlash string) bool {
+type safeDirChecker struct {
+	cleanBase      string
+	realBase       string
+	baseNotExist   bool
+	baseEvalFailed bool
+}
+
+func newSafeDirChecker(baseDir string) safeDirChecker {
 	cleanBase := filepath.Clean(baseDir)
-	full := filepath.Clean(filepath.Join(cleanBase, filepath.FromSlash(relSlash)))
-	rel, err := filepath.Rel(cleanBase, full)
+	realBase, err := filepath.EvalSymlinks(cleanBase)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return safeDirChecker{cleanBase: cleanBase, baseNotExist: true}
+		}
+		return safeDirChecker{cleanBase: cleanBase, baseEvalFailed: true}
+	}
+	return safeDirChecker{
+		cleanBase: cleanBase,
+		realBase:  filepath.Clean(realBase),
+	}
+}
+
+func (c safeDirChecker) isSafe(relSlash string) bool {
+	full := filepath.Clean(filepath.Join(c.cleanBase, filepath.FromSlash(relSlash)))
+	rel, err := filepath.Rel(c.cleanBase, full)
 	if err != nil {
 		return false
 	}
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return false
 	}
-
-	// Verify symlinks on baseDir and every existing ancestor of full do not escape baseDir.
-	realBase, err := filepath.EvalSymlinks(cleanBase)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return true
-		}
+	if c.baseNotExist {
+		return true
+	}
+	if c.baseEvalFailed {
 		return false
 	}
-	realBase = filepath.Clean(realBase)
 
 	// Walk up from full to find the deepest existing path component and evaluate symlinks there.
 	checkPath := full
@@ -363,19 +381,23 @@ func isSafeUnderDir(baseDir, relSlash string) bool {
 			if evalErr != nil {
 				return false
 			}
-			realRel, relErr := filepath.Rel(realBase, filepath.Clean(realCheck))
+			realRel, relErr := filepath.Rel(c.realBase, filepath.Clean(realCheck))
 			if relErr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) {
 				return false
 			}
 			break
 		}
 		parent := filepath.Dir(checkPath)
-		if parent == checkPath || parent == cleanBase {
+		if parent == checkPath || parent == c.cleanBase {
 			break
 		}
 		checkPath = parent
 	}
 	return true
+}
+
+func isSafeUnderDir(baseDir, relSlash string) bool {
+	return newSafeDirChecker(baseDir).isSafe(relSlash)
 }
 
 func toLowerNameSet(items []string) map[string]bool {

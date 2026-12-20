@@ -5,25 +5,39 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 var (
-	reMarkdownLink   = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
-	reBareURL        = regexp.MustCompile(`https?://[^\s<>)"'` + "`" + `|]+`)
-	reAddonFile      = regexp.MustCompile(`(?i)\b([a-z0-9][a-z0-9._-]*\.addon(?:64|32))\b`)
-	reSteamAppURL    = regexp.MustCompile(`(?i)(?:store\.steampowered\.com|steamdb\.info)/app/(\d+)`)
-	reHTMLBreak      = regexp.MustCompile(`(?i)<br\s*/?>`)
-	reHTMLTag        = regexp.MustCompile(`<[^>]+>`)
-	reEmojiShortcode = regexp.MustCompile(`:[a-zA-Z0-9_+-]+:`)
-
-	markdownFormatReplacer = strings.NewReplacer(
-		"**", "",
-		"__", "",
-		"~~", "",
-		"`", "",
-		"*", "",
-	)
+	markdownPatternsOnce   sync.Once
+	reMarkdownLink         *regexp.Regexp
+	reBareURL              *regexp.Regexp
+	reAddonFile            *regexp.Regexp
+	reSteamAppURL          *regexp.Regexp
+	reHTMLBreak            *regexp.Regexp
+	reHTMLTag              *regexp.Regexp
+	reEmojiShortcode       *regexp.Regexp
+	markdownFormatReplacer *strings.Replacer
 )
+
+func initMarkdownPatterns() {
+	markdownPatternsOnce.Do(func() {
+		reMarkdownLink = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+		reBareURL = regexp.MustCompile(`https?://[^\s<>)"'` + "`" + `|]+`)
+		reAddonFile = regexp.MustCompile(`(?i)\b([a-z0-9][a-z0-9._-]*\.addon(?:64|32))\b`)
+		reSteamAppURL = regexp.MustCompile(`(?i)(?:store\.steampowered\.com|steamdb\.info)/app/(\d+)`)
+		reHTMLBreak = regexp.MustCompile(`(?i)<br\s*/?>`)
+		reHTMLTag = regexp.MustCompile(`<[^>]+>`)
+		reEmojiShortcode = regexp.MustCompile(`:[a-zA-Z0-9_+-]+:`)
+		markdownFormatReplacer = strings.NewReplacer(
+			"**", "",
+			"__", "",
+			"~~", "",
+			"`", "",
+			"*", "",
+		)
+	})
+}
 
 type modsTableColumns struct {
 	name       int
@@ -35,7 +49,7 @@ type modsTableColumns struct {
 // ParseRenoDXModsMarkdown extracts game mod entries and .addon64/.addon32 links
 // from the clshortfuse/renodx wiki Mods.md document.
 func ParseRenoDXModsMarkdown(markdown string) []RenoDXMod {
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+	initMarkdownPatterns()
 
 	var (
 		out              []RenoDXMod
@@ -88,8 +102,12 @@ func ParseRenoDXModsMarkdown(markdown string) []RenoDXMod {
 		out = append(out, m)
 	}
 
-	for i := 0; i < len(lines); i++ {
-		rawLine := lines[i]
+	rest := markdown
+	hasMore := true
+	for hasMore {
+		var rawLine string
+		rawLine, rest, hasMore = strings.Cut(rest, "\n")
+		rawLine = strings.TrimSuffix(rawLine, "\r")
 		trimmed := strings.TrimSpace(rawLine)
 
 		// Skip fenced code blocks (``` or ~~~).
@@ -132,13 +150,15 @@ func ParseRenoDXModsMarkdown(markdown string) []RenoDXMod {
 		}
 
 		// Detect Markdown table header + separator pair.
-		if !inTable && strings.Contains(trimmed, "|") && i+1 < len(lines) {
-			nextTrimmed := strings.TrimSpace(lines[i+1])
+		if !inTable && strings.Contains(trimmed, "|") && hasMore {
+			nextRaw, afterNext, nextHasMore := strings.Cut(rest, "\n")
+			nextTrimmed := strings.TrimSpace(strings.TrimSuffix(nextRaw, "\r"))
 			if isMarkdownTableSeparator(nextTrimmed) {
 				headerCells := splitMarkdownTableRow(trimmed)
 				cols = detectModsTableColumns(headerCells)
 				inTable = true
-				i++ // skip separator line
+				rest = afterNext
+				hasMore = nextHasMore
 				continue
 			}
 		}
@@ -257,19 +277,33 @@ func parseModsBulletLine(line string, inGenericSection bool) (RenoDXMod, bool) {
 }
 
 func extractRowLinksAndAddons(text string, mod *RenoDXMod) {
+	initMarkdownPatterns()
+
 	considerURL := func(rawURL string) {
 		cleanURL := strings.TrimRight(strings.TrimSpace(rawURL), ".,;)")
 		if cleanURL == "" {
 			return
 		}
+		u, err := url.Parse(cleanURL)
+		if err != nil || u.Host == "" {
+			if mod.SteamAppID == "" {
+				if m := reSteamAppURL.FindStringSubmatch(cleanURL); len(m) == 2 {
+					mod.SteamAppID = m[1]
+				}
+			}
+			return
+		}
 		if mod.SteamAppID == "" {
-			if m := reSteamAppURL.FindStringSubmatch(cleanURL); len(m) == 2 {
-				mod.SteamAppID = m[1]
+			host := u.Hostname()
+			if strings.EqualFold(host, "store.steampowered.com") || strings.EqualFold(host, "steamdb.info") {
+				if m := reSteamAppURL.FindStringSubmatch(cleanURL); len(m) == 2 {
+					mod.SteamAppID = m[1]
+				}
 			}
 		}
 
-		addonName := extractAddonNameFromURL(cleanURL)
-		if addonName == "" || validateCatalogURL(cleanURL) != nil {
+		addonName := extractAddonNameFromParsedURL(u)
+		if addonName == "" || validateParsedCatalogURL(u, cleanURL) != nil {
 			return
 		}
 		lower := strings.ToLower(addonName)
@@ -286,17 +320,44 @@ func extractRowLinksAndAddons(text string, mod *RenoDXMod) {
 		}
 	}
 
-	for _, m := range reMarkdownLink.FindAllStringSubmatch(text, -1) {
-		if len(m) >= 3 {
-			considerURL(m[2])
+	var mdMatches [][]int
+	if strings.Contains(text, "](") {
+		mdMatches = reMarkdownLink.FindAllStringSubmatchIndex(text, -1)
+		for _, m := range mdMatches {
+			if len(m) >= 6 && m[4] >= 0 && m[5] >= m[4] {
+				considerURL(text[m[4]:m[5]])
+			}
 		}
 	}
-	for _, u := range reBareURL.FindAllString(text, -1) {
-		considerURL(u)
+
+	scanBareURLs := func(segment string) {
+		if !strings.Contains(segment, "://") {
+			return
+		}
+		for _, u := range reBareURL.FindAllString(segment, -1) {
+			considerURL(u)
+		}
+	}
+	if len(mdMatches) == 0 {
+		scanBareURLs(text)
+	} else {
+		pos := 0
+		for _, m := range mdMatches {
+			if len(m) >= 6 && m[4] >= pos {
+				scanBareURLs(text[pos:m[4]])
+				pos = m[5]
+			}
+		}
+		if pos < len(text) {
+			scanBareURLs(text[pos:])
+		}
 	}
 
 	// Also pick up inline addon filenames (e.g. `renodx-cp2077.addon64`) that lack a direct URL.
 	if mod.Addon64 != "" && mod.Addon32 != "" {
+		return
+	}
+	if strings.IndexByte(text, '.') < 0 {
 		return
 	}
 	for _, m := range reAddonFile.FindAllStringSubmatch(text, -1) {
@@ -313,14 +374,12 @@ func extractRowLinksAndAddons(text string, mod *RenoDXMod) {
 	}
 }
 
-func extractAddonNameFromURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
+func extractAddonNameFromParsedURL(u *url.URL) string {
 	base := path.Base(u.Path)
-	if unescaped, err := url.PathUnescape(base); err == nil {
-		base = unescaped
+	if strings.ContainsRune(base, '%') {
+		if unescaped, err := url.PathUnescape(base); err == nil {
+			base = unescaped
+		}
 	}
 	if !isAddonFilename(base) {
 		return ""
@@ -385,6 +444,7 @@ func splitMarkdownTableRow(line string) []string {
 }
 
 func cleanMarkdownText(raw string) string {
+	initMarkdownPatterns()
 	s := raw
 	if strings.ContainsRune(s, '<') {
 		s = reHTMLBreak.ReplaceAllString(s, " ")
@@ -402,6 +462,7 @@ func cleanMarkdownText(raw string) string {
 // NormalizeRenoDXStatus cleans markdown formatting and GitHub emoji shortcodes
 // (such as ":white_check_mark:") from a RenoDX wiki status cell into plain text.
 func NormalizeRenoDXStatus(raw string) string {
+	initMarkdownPatterns()
 	cleaned := cleanMarkdownText(raw)
 	if cleaned == "" {
 		return ""

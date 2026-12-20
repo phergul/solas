@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/phergul/solas/internal/catalog"
 )
@@ -268,6 +269,97 @@ func TestShaderStoreGitHubArchiveWithDirectoryEntries(t *testing.T) {
 	}
 	assertExists(t, filepath.Join(root, "Shaders", "MyEffect.fx"))
 	assertMissing(t, filepath.Join(root, "Shaders", "flat-pack-main", "MyEffect.fx"))
+}
+
+func TestShaderStoreListInstalledDoesNotBlockDuringDownload(t *testing.T) {
+	packZip := buildTestZip(t, map[string]string{
+		"repo/Shaders/Async.fx": "// async shader",
+	})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		_, _ = w.Write(packZip)
+	}))
+	defer srv.Close()
+
+	root := filepath.Join(t.TempDir(), "shaders")
+	store := NewShaderStore(root)
+	store.HTTPClient = srv.Client()
+
+	installDone := make(chan error, 1)
+	go func() {
+		_, err := store.Install(t.Context(), catalog.ShaderPack{
+			ID:          "async-pack",
+			Name:        "Async Pack",
+			DownloadURL: srv.URL + "/async.zip",
+		})
+		installDone <- err
+	}()
+
+	<-started
+
+	listDone := make(chan error, 1)
+	go func() {
+		_, err := store.ListInstalled()
+		listDone <- err
+	}()
+
+	select {
+	case err := <-listDone:
+		if err != nil {
+			t.Fatalf("ListInstalled during download failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("ListInstalled blocked while Install HTTP download was in progress")
+	}
+
+	close(release)
+	if err := <-installDone; err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	installed, err := store.ListInstalled()
+	if err != nil || len(installed) != 1 || installed[0].ID != "async-pack" {
+		t.Fatalf("ListInstalled after Install = (%+v, %v), want [async-pack]", installed, err)
+	}
+}
+
+func TestShaderStoreRejectsSymlinkEscape(t *testing.T) {
+	packZip := buildTestZip(t, map[string]string{
+		"repo/Shaders/EvilLink/Escape.fx": "// escaped",
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(packZip)
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	outside := filepath.Join(tmp, "outside")
+	root := filepath.Join(tmp, "shaders")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureShadersLayout(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "Shaders", "EvilLink")); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewShaderStore(root)
+	store.HTTPClient = srv.Client()
+	_, err := store.Install(t.Context(), catalog.ShaderPack{
+		ID:          "symlink-escape",
+		Name:        "Symlink Escape",
+		DownloadURL: srv.URL + "/evil.zip",
+	})
+	if !errors.Is(err, ErrInvalidShaderArchive) {
+		t.Fatalf("expected ErrInvalidShaderArchive for symlink escape, got %v", err)
+	}
+	assertMissing(t, filepath.Join(outside, "Escape.fx"))
 }
 
 func assertExists(t *testing.T, p string) {

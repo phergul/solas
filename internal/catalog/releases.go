@@ -11,18 +11,25 @@ import (
 )
 
 // LoadOrRefreshRenoDX returns a fresh cached Index containing RenoDX data, refreshes
-// from upstream when stale or missing, and falls back to the cached Index when offline.
+// only stale or missing RenoDX sources from upstream, and falls back to the cached Index when offline.
 func (c *Client) LoadOrRefreshRenoDX(ctx context.Context) (Index, error) {
 	idx, loadErr := c.Load()
 	now := time.Now().UTC()
 	ttl := c.freshnessTTL()
-	if idx.HasRenoDXData() &&
-		idx.IsSourceFresh(sourceRenoDXMods, now, ttl) &&
-		idx.IsSourceFresh(sourceRenoDXAssets, now, ttl) {
+	modsFresh := idx.IsSourceFresh(sourceRenoDXMods, now, ttl)
+	assetsFresh := idx.IsSourceFresh(sourceRenoDXAssets, now, ttl)
+	if idx.HasRenoDXData() && modsFresh && assetsFresh {
 		return idx, nil
 	}
 
-	refreshed, refreshErr := c.Refresh(ctx)
+	var need SourceMask
+	if !idx.HasRenoDXData() || !modsFresh {
+		need |= SourceRenoDXMods
+	}
+	if !idx.HasRenoDXData() || !assetsFresh {
+		need |= SourceRenoDXAssets
+	}
+	refreshed, refreshErr := c.RefreshSources(ctx, need)
 	if refreshed.HasRenoDXData() {
 		return refreshed, nil
 	}
@@ -47,7 +54,7 @@ func (c *Client) ResolveReShadeVersion(ctx context.Context, preferred string, ca
 		return idx.ReShade[0].Version, nil
 	}
 
-	refreshed, refreshErr := c.Refresh(ctx)
+	refreshed, refreshErr := c.RefreshSources(ctx, SourceReShade)
 	if len(refreshed.ReShade) > 0 {
 		return refreshed.ReShade[0].Version, nil
 	}
@@ -69,7 +76,7 @@ func (c *Client) ResolveReShadeVersion(ctx context.Context, preferred string, ca
 // ResolveOptiScalerRelease resolves the requested OptiScaler release (or the latest stable release when
 // preferred is empty) from the fresh catalog, an online refresh, a stale catalog, or locally cached versions.
 func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string, cachedVersions []string) (Release, error) {
-	return c.resolveArchiveRelease(ctx, "OptiScaler", sourceOptiScaler, func(idx Index) []Release {
+	return c.resolveArchiveRelease(ctx, "OptiScaler", sourceOptiScaler, SourceOptiScaler, func(idx Index) []Release {
 		return idx.OptiScaler
 	}, preferred, cachedVersions)
 }
@@ -77,7 +84,7 @@ func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string,
 // ResolveSpecialKRelease resolves the requested Special K release (or the latest stable release when
 // preferred is empty) from the fresh catalog, an online refresh, a stale catalog, or locally cached versions.
 func (c *Client) ResolveSpecialKRelease(ctx context.Context, preferred string, cachedVersions []string) (Release, error) {
-	return c.resolveArchiveRelease(ctx, "Special K", sourceSpecialK, func(idx Index) []Release {
+	return c.resolveArchiveRelease(ctx, "Special K", sourceSpecialK, SourceSpecialK, func(idx Index) []Release {
 		return idx.SpecialK
 	}, preferred, cachedVersions)
 }
@@ -86,6 +93,7 @@ func (c *Client) resolveArchiveRelease(
 	ctx context.Context,
 	label string,
 	source string,
+	sourceMask SourceMask,
 	selectReleases func(Index) []Release,
 	preferred string,
 	cachedVersions []string,
@@ -111,7 +119,7 @@ func (c *Client) resolveArchiveRelease(
 		}
 	}
 
-	refreshed, refreshErr := c.Refresh(ctx)
+	refreshed, refreshErr := c.RefreshSources(ctx, sourceMask)
 	if rel, ok := findOptiScalerRelease(selectReleases(refreshed), want); ok {
 		return rel, nil
 	}

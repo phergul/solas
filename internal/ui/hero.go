@@ -36,7 +36,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 			if cached.texture != nil {
 				d.heroPicture.SetPaintable(cached.texture)
 			} else {
-				d.heroPicture.SetFilename(heroPath)
+				d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
 			}
 		} else {
 			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
@@ -48,7 +48,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 	if logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
 		d.heroLogo.SetAlternativeText(game.Name)
 		if cached, ok := d.logos.get(logoPath); ok {
-			d.applyCachedLogo(logoPath, cached)
+			d.applyCachedLogo(cached)
 		} else {
 			d.heroLogo.SetPaintable((*gdk.PaintableBase)(nil))
 			d.heroLogoWrap.SetVisible(false)
@@ -120,21 +120,23 @@ func (d *Detail) cancelHeroArt() {
 	d.artSlot.invalidate()
 }
 
-func (d *Detail) applyCachedLogo(logoPath string, cached cachedLogo) {
+func (d *Detail) applyCachedLogo(cached cachedLogo) {
 	if cached.texture != nil {
 		if d.heroLogoSpacer != nil {
 			d.heroLogoSpacer.SetSizeRequest(min(cached.dispW, 260), cached.dispH)
 		}
 		d.heroLogo.SetPaintable(cached.texture)
-	} else {
-		if d.heroLogoSpacer != nil {
-			d.heroLogoSpacer.SetSizeRequest(min(heroLogoMaxWidth, 260), heroLogoMaxHeight)
+		d.heroLogoWrap.SetVisible(true)
+		if d.heroTitle != nil {
+			d.heroTitle.SetVisible(false)
 		}
-		d.heroLogo.SetFilename(logoPath)
+		return
 	}
-	d.heroLogoWrap.SetVisible(true)
+	d.heroLogo.SetPaintable((*gdk.PaintableBase)(nil))
+	d.heroLogoWrap.SetVisible(false)
 	if d.heroTitle != nil {
-		d.heroTitle.SetVisible(false)
+		d.heroTitle.SetText(d.current.Game.Name)
+		d.heroTitle.SetVisible(true)
 	}
 }
 
@@ -144,28 +146,32 @@ func (d *Detail) applyPendingHeroArt(res heroArtResult) {
 	}
 
 	if res.heroPath != "" && d.heroPicture != nil {
-		if tex := buildMemoryTexture(res.heroImg); tex != nil {
+		if tex := buildTexture(res.heroImg); tex != nil {
 			d.heroes.put(res.heroPath, cachedTexture{texture: tex})
 			d.heroPicture.SetPaintable(tex)
 		} else {
-			d.heroes.put(res.heroPath, cachedTexture{})
-			d.heroPicture.SetFilename(res.heroPath)
+			d.heroes.put(res.heroPath, cachedTexture{failed: true})
+			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
 		}
 	}
 
 	if res.logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
-		if tex := buildMemoryTexture(res.logoImg); tex != nil {
+		if tex := buildTexture(res.logoImg); tex != nil {
+			dispW, dispH := res.logoImg.dispW, res.logoImg.dispH
+			if !res.logoImg.ok {
+				dispW, dispH = fitLogoSize(int(tex.GetWidth()), int(tex.GetHeight()))
+			}
 			entry := cachedLogo{
 				texture: tex,
-				dispW:   res.logoImg.dispW,
-				dispH:   res.logoImg.dispH,
+				dispW:   dispW,
+				dispH:   dispH,
 			}
 			d.logos.put(res.logoPath, entry)
-			d.applyCachedLogo(res.logoPath, entry)
+			d.applyCachedLogo(entry)
 		} else {
-			entry := cachedLogo{}
+			entry := cachedLogo{failed: true}
 			d.logos.put(res.logoPath, entry)
-			d.applyCachedLogo(res.logoPath, entry)
+			d.applyCachedLogo(entry)
 		}
 	}
 }

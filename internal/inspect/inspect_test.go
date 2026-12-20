@@ -1,7 +1,9 @@
 package inspect
 
 import (
+	"bytes"
 	"context"
+	"debug/pe"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -516,5 +518,72 @@ func TestAnalyzeMultiExecutableCandidatesAndResolveTarget(t *testing.T) {
 	}
 	if missing.PrimaryRelExe != "bin/bg3.exe" {
 		t.Errorf("ResolveTarget(missing) fallback = %q, want bin/bg3.exe", missing.PrimaryRelExe)
+	}
+}
+
+type countingReaderAt struct {
+	data  []byte
+	reads int
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	c.reads++
+	return bytes.NewReader(c.data).ReadAt(p, off)
+}
+
+func TestPEChunkCacheBoundaryAndEviction(t *testing.T) {
+	totalSize := (peMaxCachedChunks + 4) * peChunkSize
+	data := make([]byte, totalSize)
+
+	// Place a NUL-terminated DLL name straddling the 64 KiB boundary.
+	boundaryOff := peChunkSize - 5
+	copy(data[boundaryOff:], "d3d12core.dll\x00")
+
+	// Place strings in chunk 0 and across > peMaxCachedChunks chunks.
+	copy(data[128:], "kernel32.dll\x00")
+	copy(data[256:], "dxgi.dll\x00")
+	lateOff := (peMaxCachedChunks + 2) * peChunkSize
+	copy(data[lateOff+32:], "vulkan-1.dll\x00")
+
+	sections := []*pe.Section{
+		{
+			VirtualAddress: 0x1000,
+			VirtualSize:    uint32(totalSize),
+			Size:           uint32(totalSize),
+			Offset:         0,
+		},
+	}
+
+	cra := &countingReaderAt{data: data}
+	cache := newPEChunkCache(sections, cra)
+
+	// Multiple strings in chunk 0 must share a single ReadAt call.
+	if got := readCStringAtRVA(sections, cache, 0x1000+128); got != "kernel32.dll" {
+		t.Fatalf("chunk 0 first string = %q, want kernel32.dll", got)
+	}
+	if got := readCStringAtRVA(sections, cache, 0x1000+256); got != "dxgi.dll" {
+		t.Fatalf("chunk 0 second string = %q, want dxgi.dll", got)
+	}
+	if cra.reads != 1 {
+		t.Fatalf("expected 1 ReadAt for same-chunk strings, got %d", cra.reads)
+	}
+
+	// String straddling chunk 0 -> chunk 1 boundary.
+	if got := readCStringAtRVA(sections, cache, uint32(0x1000+boundaryOff)); got != "d3d12core.dll" {
+		t.Fatalf("boundary string = %q, want d3d12core.dll", got)
+	}
+	if cra.reads != 2 {
+		t.Fatalf("expected 2 ReadAt calls after boundary read, got %d", cra.reads)
+	}
+
+	// Touch more than peMaxCachedChunks distinct chunks and verify cache stays bounded.
+	for i := range peMaxCachedChunks + 3 {
+		_ = cache.getChunk(int64(i))
+	}
+	if len(cache.chunks) > peMaxCachedChunks {
+		t.Fatalf("chunk cache exceeded cap: len=%d max=%d", len(cache.chunks), peMaxCachedChunks)
+	}
+	if got := readCStringAtRVA(sections, cache, uint32(0x1000+lateOff+32)); got != "vulkan-1.dll" {
+		t.Fatalf("late chunk string = %q, want vulkan-1.dll", got)
 	}
 }

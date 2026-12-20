@@ -41,6 +41,22 @@ const (
 	sourceShaderPacks  = "shader_packs"
 )
 
+// SourceMask selects one or more upstream catalog sources for targeted refreshes.
+type SourceMask uint32
+
+const (
+	SourceReShade SourceMask = 1 << iota
+	SourceOptiScaler
+	SourceSpecialK
+	SourceRenoDXMods
+	SourceRenoDXAssets
+	SourceLuma
+	SourceShaderPacks
+
+	SourceRenoDX = SourceRenoDXMods | SourceRenoDXAssets
+	SourceAll    = SourceReShade | SourceOptiScaler | SourceSpecialK | SourceRenoDXMods | SourceRenoDXAssets | SourceLuma | SourceShaderPacks
+)
+
 // ErrNoVersionAvailable indicates no version could be resolved from remote catalog or local cache.
 var ErrNoVersionAvailable = errors.New("no release version available")
 
@@ -182,9 +198,20 @@ func (c *Client) Save(idx Index) error {
 	return nil
 }
 
-// Refresh queries upstream GitHub APIs, the RenoDX wiki index, and EffectPackages.ini
+// Refresh queries all upstream GitHub APIs, the RenoDX wiki index, and EffectPackages.ini
 // concurrently and updates catalog.json.
 func (c *Client) Refresh(ctx context.Context) (Index, error) {
+	return c.RefreshSources(ctx, SourceAll)
+}
+
+// RefreshSources queries only the selected upstream catalog sources concurrently and merges
+// their results into catalog.json, preserving unselected sources, data, timestamps, and ETags.
+func (c *Client) RefreshSources(ctx context.Context, sources SourceMask) (Index, error) {
+	sources &= SourceAll
+	if sources == 0 {
+		return c.Load()
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -201,6 +228,30 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	nextSources := maps.Clone(prev.Sources)
 	if nextSources == nil {
 		nextSources = make(map[string]SourceState, 7)
+		if !prev.UpdatedAt.IsZero() {
+			legacyState := SourceState{UpdatedAt: prev.UpdatedAt}
+			if len(prev.ReShade) > 0 {
+				nextSources[sourceReShade] = legacyState
+			}
+			if len(prev.OptiScaler) > 0 {
+				nextSources[sourceOptiScaler] = legacyState
+			}
+			if len(prev.SpecialK) > 0 {
+				nextSources[sourceSpecialK] = legacyState
+			}
+			if len(prev.RenoDX) > 0 {
+				nextSources[sourceRenoDXMods] = legacyState
+			}
+			if len(prev.RenoDXAssets) > 0 {
+				nextSources[sourceRenoDXAssets] = legacyState
+			}
+			if len(prev.Luma) > 0 {
+				nextSources[sourceLuma] = legacyState
+			}
+			if len(prev.ShaderPacks) > 0 {
+				nextSources[sourceShaderPacks] = legacyState
+			}
+		}
 	}
 	next := Index{
 		UpdatedAt:    prev.UpdatedAt,
@@ -222,13 +273,15 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	}
 
 	type sourceTask struct {
+		mask  SourceMask
 		key   string
 		label string
 		run   func() (etag string, notMod bool, hasNewData bool, apply func(), err error)
 	}
 
-	tasks := []sourceTask{
+	allTasks := []sourceTask{
 		{
+			mask:  SourceReShade,
 			key:   sourceReShade,
 			label: "reshade releases",
 			run: func() (string, bool, bool, func(), error) {
@@ -237,6 +290,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 			},
 		},
 		{
+			mask:  SourceOptiScaler,
 			key:   sourceOptiScaler,
 			label: "optiscaler releases",
 			run: func() (string, bool, bool, func(), error) {
@@ -245,6 +299,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 			},
 		},
 		{
+			mask:  SourceSpecialK,
 			key:   sourceSpecialK,
 			label: "specialk releases",
 			run: func() (string, bool, bool, func(), error) {
@@ -253,6 +308,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 			},
 		},
 		{
+			mask:  SourceRenoDXMods,
 			key:   sourceRenoDXMods,
 			label: "renodx mods index",
 			run: func() (string, bool, bool, func(), error) {
@@ -261,6 +317,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 			},
 		},
 		{
+			mask:  SourceRenoDXAssets,
 			key:   sourceRenoDXAssets,
 			label: "renodx snapshot assets",
 			run: func() (string, bool, bool, func(), error) {
@@ -269,6 +326,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 			},
 		},
 		{
+			mask:  SourceLuma,
 			key:   sourceLuma,
 			label: "luma releases",
 			run: func() (string, bool, bool, func(), error) {
@@ -277,6 +335,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 			},
 		},
 		{
+			mask:  SourceShaderPacks,
 			key:   sourceShaderPacks,
 			label: "reshade shader packs",
 			run: func() (string, bool, bool, func(), error) {
@@ -284,6 +343,13 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 				return etag, notMod, len(items) > 0, func() { next.ShaderPacks = items }, err
 			},
 		},
+	}
+
+	tasks := make([]sourceTask, 0, len(allTasks))
+	for _, task := range allTasks {
+		if sources&task.mask != 0 {
+			tasks = append(tasks, task)
+		}
 	}
 
 	type sourceResult struct {
@@ -296,22 +362,36 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		err        error
 	}
 	results := make([]sourceResult, len(tasks))
-	var wg sync.WaitGroup
-	for i, task := range tasks {
-		wg.Go(func() {
-			etag, notMod, hasNewData, applyFn, err := task.run()
-			results[i] = sourceResult{
-				key:        task.key,
-				label:      task.label,
-				etag:       etag,
-				notMod:     notMod,
-				hasNewData: hasNewData,
-				apply:      applyFn,
-				err:        err,
-			}
-		})
+	if len(tasks) == 1 {
+		task := tasks[0]
+		etag, notMod, hasNewData, applyFn, err := task.run()
+		results[0] = sourceResult{
+			key:        task.key,
+			label:      task.label,
+			etag:       etag,
+			notMod:     notMod,
+			hasNewData: hasNewData,
+			apply:      applyFn,
+			err:        err,
+		}
+	} else {
+		var wg sync.WaitGroup
+		for i, task := range tasks {
+			wg.Go(func() {
+				etag, notMod, hasNewData, applyFn, err := task.run()
+				results[i] = sourceResult{
+					key:        task.key,
+					label:      task.label,
+					etag:       etag,
+					notMod:     notMod,
+					hasNewData: hasNewData,
+					apply:      applyFn,
+					err:        err,
+				}
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 
 	var errs []error
 	for _, r := range results {
@@ -457,7 +537,14 @@ func (c *Client) doGetConditional(ctx context.Context, rawURL, accept, etag stri
 
 func validateCatalogURL(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
+	if err != nil {
+		return fmt.Errorf("invalid URL %q", rawURL)
+	}
+	return validateParsedCatalogURL(u, rawURL)
+}
+
+func validateParsedCatalogURL(u *url.URL, rawURL string) error {
+	if u == nil || u.Host == "" {
 		return fmt.Errorf("invalid URL %q", rawURL)
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -487,7 +574,7 @@ func noDowngradeHTTPClient(hc *http.Client) *http.Client {
 		if len(via) > 0 && !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
 			req.Header.Del("Authorization")
 		}
-		if err := validateCatalogURL(req.URL.String()); err != nil {
+		if err := validateParsedCatalogURL(req.URL, req.URL.String()); err != nil {
 			return err
 		}
 		if origCheckRedirect != nil {

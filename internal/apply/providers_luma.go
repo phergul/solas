@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/fetch"
@@ -107,17 +108,25 @@ func (p *LumaProvider) resolveSpec(ctx context.Context, match *catalog.LumaMatch
 	}
 
 	if downloadURL == "" && p.Catalog != nil {
-		if idx, err := p.Catalog.Load(); err == nil {
+		idx, loadErr := p.Catalog.Load()
+		if loadErr == nil {
 			if asset, ok := idx.ResolveLumaAsset(file.Filename); ok {
 				downloadURL = asset.DownloadURL
 				sha256Hex = asset.SHA256
 			}
 		}
 		if downloadURL == "" {
-			if idx, err := p.Catalog.LoadOrRefreshLuma(ctx); err == nil {
-				if asset, ok := idx.ResolveLumaAsset(file.Filename); ok {
-					downloadURL = asset.DownloadURL
-					sha256Hex = asset.SHA256
+			now := time.Now().UTC()
+			ttl := catalogFreshnessTTL(p.Catalog)
+			fresh := loadErr == nil &&
+				idx.HasLumaData() &&
+				idx.IsSourceFresh("luma", now, ttl)
+			if !fresh {
+				if refreshed, _ := p.Catalog.RefreshSources(ctx, catalog.SourceLuma); refreshed.HasLumaData() {
+					if asset, ok := refreshed.ResolveLumaAsset(file.Filename); ok {
+						downloadURL = asset.DownloadURL
+						sha256Hex = asset.SHA256
+					}
 				}
 			}
 		}

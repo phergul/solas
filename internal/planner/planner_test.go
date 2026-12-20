@@ -795,3 +795,152 @@ func TestBuildTargetExeOverrideAndFallbackWarning(t *testing.T) {
 		t.Errorf("fallback plan = (arch=%q, proxy=%q), want (x64, dxgi.dll)", missingPlan.Arch, missingPlan.PrimaryProxy.Filename)
 	}
 }
+
+func TestBuildForRunMatchesBuildAcrossMatrix(t *testing.T) {
+	baseCmd := []string{"/path/to/proton", "waitforexitandrun", "game.exe"}
+
+	reshadeModes := []config.ReShadeMode{config.ReShadeOff, config.ReShadeStandard, config.ReShadeAddon}
+	proxyOverrides := []string{"", "d3d9.dll", "d3d11", "winmm.dll", "../evil.dll"}
+
+	// Exhaustive mod chaining matrix parity.
+	for _, sk := range []bool{false, true} {
+		for _, opti := range []bool{false, true} {
+			for _, rs := range reshadeModes {
+				for _, reno := range []bool{false, true} {
+					for _, luma := range []bool{false, true} {
+						for _, alt := range []bool{false, true} {
+							for _, spoof := range []bool{false, true} {
+								for _, proxy := range proxyOverrides {
+									cfg := config.GameConfig{
+										AppID: "1091500",
+										Mods: config.ModsConfig{
+											SpecialK:         sk,
+											OptiScaler:       opti,
+											ReShade:          rs,
+											RenoDX:           reno,
+											Luma:             luma,
+											AltProxyFallback: alt,
+											DLSSSpoofing:     spoof,
+											ProxyDLL:         proxy,
+										},
+									}
+									full := Build(cfg, inspect.Analysis{})
+									cfg.Normalize() // BuildForRun expects Store.Load-normalized input.
+									fast := BuildForRun(cfg)
+
+									if fast.AppID != full.AppID {
+										t.Fatalf("mods=%+v AppID=%q != %q", cfg.Mods, fast.AppID, full.AppID)
+									}
+									if !reflect.DeepEqual(fast.Env, full.Env) {
+										t.Fatalf("mods=%+v Env=%v != %v", cfg.Mods, fast.Env, full.Env)
+									}
+									if fast.WineDLLOverrides != full.WineDLLOverrides {
+										t.Fatalf("mods=%+v WineDLLOverrides=%q != %q", cfg.Mods, fast.WineDLLOverrides, full.WineDLLOverrides)
+									}
+									if !reflect.DeepEqual(fast.DLLOverrides, full.DLLOverrides) {
+										t.Fatalf("mods=%+v DLLOverrides=%+v != %+v", cfg.Mods, fast.DLLOverrides, full.DLLOverrides)
+									}
+									if fast.PrimaryProxy != (PlannedFile{}) || len(fast.ChainedFiles) != 0 || len(fast.INIEdits) != 0 || len(fast.Warnings) != 0 {
+										t.Fatalf("BuildForRun populated unused preview/apply fields: %+v", fast)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Tweaks, unnormalized keys, ExtraEnv WINEDLLOVERRIDES merging, and ExtraArgs parity.
+	cases := []config.GameConfig{
+		{
+			AppID: " 1091500 ",
+			Tweaks: map[string]any{
+				" hdr_mode ":             "gamescope",
+				"gamescope.width":        float64(2560),
+				"gamescope.height":       1440,
+				"gamescope.refresh_rate": 144,
+				"gamescope.vrr":          true,
+				"gamemode":               true,
+				"mangohud":               true,
+				"ntsync":                 true,
+			},
+			Mods: config.ModsConfig{
+				SpecialK:     true,
+				OptiScaler:   true,
+				RenoDX:       true,
+				DLSSSpoofing: true,
+				ProxyDLL:     "d3d11.dll",
+			},
+			ExtraEnv: map[string]string{
+				" WINEDLLOVERRIDES ": "custom=n;dxgi=b",
+				"PROTON_LOG":         "1",
+				"BAD=KEY":            "ignored",
+			},
+			ExtraArgs: []string{"", "--launcher-skip", "-dx12"},
+		},
+		{
+			AppID: "200",
+			Tweaks: map[string]any{
+				"hdr_mode":     "wayland",
+				"fsr4_upgrade": true,
+				"lsfg_vk":      true,
+			},
+		},
+		{
+			AppID: "300",
+			Mods:  config.ModsConfig{ReShade: config.ReShadeStandard, ProxyDLL: "d3d9.dll"},
+			ExtraEnv: map[string]string{
+				"FOO": "bar",
+			},
+			ExtraArgs: []string{"-windowed"},
+		},
+	}
+
+	for _, cfg := range cases {
+		full := Build(cfg, inspect.Analysis{})
+		cfg.Normalize() // BuildForRun expects Store.Load-normalized input.
+		fast := BuildForRun(cfg)
+		if !reflect.DeepEqual(fast.Env, full.Env) {
+			t.Errorf("app=%s Env=%v != %v", cfg.AppID, fast.Env, full.Env)
+		}
+		if !reflect.DeepEqual(fast.Wrappers, full.Wrappers) {
+			t.Errorf("app=%s Wrappers=%v != %v", cfg.AppID, fast.Wrappers, full.Wrappers)
+		}
+		if !reflect.DeepEqual(fast.ExtraArgs, full.ExtraArgs) {
+			t.Errorf("app=%s ExtraArgs=%v != %v", cfg.AppID, fast.ExtraArgs, full.ExtraArgs)
+		}
+		if !reflect.DeepEqual(fast.EffectiveCommand(baseCmd), full.EffectiveCommand(baseCmd)) {
+			t.Errorf("app=%s EffectiveCommand=%v != %v", cfg.AppID, fast.EffectiveCommand(baseCmd), full.EffectiveCommand(baseCmd))
+		}
+	}
+
+	// Custom registry parity with comma/semi env merges.
+	customJSON := `{
+		"version": 1,
+		"groups": [{"id": "g", "title": "G", "column": "right"}],
+		"tweaks": [
+			{
+				"id": "a", "group": "g", "title": "A", "kind": "bool",
+				"env": {"DXVK_HUD": "fps", "CUSTOM_SEMI": "one"},
+				"env_merge": {"DXVK_HUD": "comma", "CUSTOM_SEMI": "semi"}
+			},
+			{
+				"id": "b", "group": "g", "title": "B", "kind": "bool",
+				"env": {"DXVK_HUD": "frametimes,fps", "CUSTOM_SEMI": "two"},
+				"env_merge": {"DXVK_HUD": "comma", "CUSTOM_SEMI": "semi"}
+			}
+		]
+	}`
+	reg, err := tweaks.Parse([]byte(customJSON))
+	if err != nil {
+		t.Fatalf("Parse custom registry: %v", err)
+	}
+	customCfg := config.GameConfig{AppID: "1", Tweaks: map[string]any{"a": true, "b": true}}
+	fullCustom := BuildWithRegistry(reg, customCfg, inspect.Analysis{})
+	fastCustom := BuildForRunWithRegistry(reg, customCfg)
+	if !reflect.DeepEqual(fastCustom.Env, fullCustom.Env) {
+		t.Errorf("BuildForRunWithRegistry Env=%v != %v", fastCustom.Env, fullCustom.Env)
+	}
+}

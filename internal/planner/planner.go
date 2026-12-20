@@ -148,7 +148,10 @@ func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) strin
 	if cfg.TargetExe != "" {
 		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
 	}
+	return resolvePrimaryProxy(cfg, analysis)
+}
 
+func resolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) string {
 	// If ProxyDLL was auto-persisted from an earlier scan and we have live API analysis now,
 	// re-detect from analysis so game API updates aren't permanently stuck on an old proxy.
 	if !(cfg.Mods.ProxyDLLAuto && len(analysis.GraphicsAPIs) > 0) {
@@ -256,7 +259,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		return
 	}
 
-	primaryDLL := ResolvePrimaryProxy(cfg, analysis)
+	primaryDLL := resolvePrimaryProxy(cfg, analysis)
 	primaryOverride := dllOverrideName(primaryDLL)
 
 	reshadeFile := "ReShade64.dll"
@@ -465,15 +468,7 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
 	}
 
-	if len(plan.DLLOverrides) > 0 {
-		plan.DLLOverrides = dedupeDLLOverrides(plan.DLLOverrides)
-		parts := make([]string, len(plan.DLLOverrides))
-		for i, ov := range plan.DLLOverrides {
-			parts[i] = ov.String()
-		}
-		plan.WineDLLOverrides = strings.Join(parts, ";")
-		plan.Env["WINEDLLOVERRIDES"] = plan.WineDLLOverrides
-	}
+	finalizeDLLOverrides(plan)
 }
 
 func dedupeDLLOverrides(overrides []DLLOverride) []DLLOverride {
@@ -538,20 +533,95 @@ func specialKINIEdit(proxyDLL string, loadReShade bool, arch inspect.Arch) INIEd
 	}
 }
 
+func buildModLaunchOverrides(plan *Plan, cfg config.GameConfig) {
+	mods := cfg.Mods
+	if !mods.AnyEnabled() {
+		return
+	}
+
+	primaryDLL := resolvePrimaryProxy(cfg, inspect.Analysis{})
+	primaryOverride := dllOverrideName(primaryDLL)
+	hasReShadeStack := mods.ReShadeEnabled() || mods.RenoDX || mods.Luma
+
+	switch {
+	case mods.SpecialK:
+		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: primaryOverride, Mode: "n,b"})
+		if mods.OptiScaler {
+			plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "winmm", Mode: "n,b"})
+		}
+		if hasReShadeStack {
+			plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "d3dcompiler_47", Mode: "n"})
+		}
+
+	case mods.OptiScaler && hasReShadeStack && mods.AltProxyFallback:
+		plan.DLLOverrides = append(plan.DLLOverrides,
+			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
+			DLLOverride{DLL: "winmm", Mode: "n,b"},
+			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
+		)
+
+	case mods.OptiScaler && hasReShadeStack:
+		plan.DLLOverrides = append(plan.DLLOverrides,
+			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
+			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
+		)
+
+	case mods.OptiScaler:
+		optiOverride := primaryOverride
+		if mods.AltProxyFallback {
+			optiOverride = "winmm"
+		}
+		plan.DLLOverrides = append(plan.DLLOverrides,
+			DLLOverride{DLL: optiOverride, Mode: "n,b"},
+		)
+
+	case mods.RenoDX || mods.Luma, mods.ReShadeEnabled():
+		plan.DLLOverrides = append(plan.DLLOverrides,
+			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
+			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
+		)
+	}
+
+	if mods.OptiScaler && mods.DLSSSpoofing {
+		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
+		plan.Env["PROTON_FORCE_NVAPI"] = "1"
+		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
+	}
+
+	finalizeDLLOverrides(plan)
+}
+
+func finalizeDLLOverrides(plan *Plan) {
+	if len(plan.DLLOverrides) == 0 {
+		return
+	}
+	plan.DLLOverrides = dedupeDLLOverrides(plan.DLLOverrides)
+	parts := make([]string, len(plan.DLLOverrides))
+	for i, ov := range plan.DLLOverrides {
+		parts[i] = ov.String()
+	}
+	plan.WineDLLOverrides = strings.Join(parts, ";")
+	plan.Env["WINEDLLOVERRIDES"] = plan.WineDLLOverrides
+}
+
 func buildExtraEnvAndArgs(plan *Plan, cfg config.GameConfig) {
 	for k, v := range cfg.ExtraEnv {
-		if k == "WINEDLLOVERRIDES" {
-			merged := MergeWineDLLOverrides(plan.Env["WINEDLLOVERRIDES"], v)
-			plan.WineDLLOverrides = merged
-			if merged != "" {
-				plan.Env["WINEDLLOVERRIDES"] = merged
-			}
-			continue
-		}
-		plan.Env[k] = v
+		applyExtraEnvEntry(plan, k, v)
 	}
 
 	if len(cfg.ExtraArgs) > 0 {
 		plan.ExtraArgs = append(plan.ExtraArgs, cfg.ExtraArgs...)
 	}
+}
+
+func applyExtraEnvEntry(plan *Plan, k, v string) {
+	if k == "WINEDLLOVERRIDES" {
+		merged := MergeWineDLLOverrides(plan.Env["WINEDLLOVERRIDES"], v)
+		plan.WineDLLOverrides = merged
+		if merged != "" {
+			plan.Env["WINEDLLOVERRIDES"] = merged
+		}
+		return
+	}
+	plan.Env[k] = v
 }

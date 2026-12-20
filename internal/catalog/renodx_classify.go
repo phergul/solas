@@ -7,60 +7,6 @@ import (
 )
 
 var (
-	genericAddonStems = map[string]bool{
-		"generic":      true,
-		"universal":    true,
-		"unreal":       true,
-		"unrealengine": true,
-		"ue":           true,
-		"ue4":          true,
-		"ue5":          true,
-		"ueextended":   true,
-		"ue4extended":  true,
-		"ue5extended":  true,
-		"unity":        true,
-		"unityengine":  true,
-		"cryengine":    true,
-		"godot":        true,
-		"dx9":          true,
-		"dx10":         true,
-		"dx11":         true,
-		"dx12":         true,
-		"d3d9":         true,
-		"d3d11":        true,
-		"d3d12":        true,
-	}
-
-	genericModNames = map[string]bool{
-		"generic":                true,
-		"universal":              true,
-		"unreal engine":          true,
-		"unreal engine 4":        true,
-		"unreal engine 5":        true,
-		"unreal engine 4 5":      true,
-		"unreal engine extended": true,
-		"ue extended":            true,
-		"unity":                  true,
-		"unity engine":           true,
-		"cryengine":              true,
-		"godot":                  true,
-		"directx 9":              true,
-		"directx 11":             true,
-		"directx 12":             true,
-		"generic unreal":         true,
-		"generic unity":          true,
-	}
-
-	// Generic executable/directory names that must never be matched as game identifiers.
-	ignoredExeDirSlugs = map[string]bool{
-		"game": true, "start": true, "play": true, "main": true,
-		"client": true, "launcher": true, "bootstrap": true, "shipping": true,
-		"win64": true, "win32": true, "binaries": true, "retail": true,
-		"release": true, "steam": true, "common": true, "steamapps": true,
-		"unreal": true, "unity": true, "godot": true, "demo": true,
-		"gameclient": true, "gamelauncher": true, "application": true,
-	}
-
 	unrealFallbackStems = []string{
 		"ueextended", "ue4extended", "ue5extended",
 		"unrealengine", "unreal", "ue5", "ue4", "ue",
@@ -72,6 +18,49 @@ var (
 		"godot",
 	}
 )
+
+func isGenericAddonStem(stem string) bool {
+	switch stem {
+	case "generic", "universal",
+		"unreal", "unrealengine", "ue", "ue4", "ue5",
+		"ueextended", "ue4extended", "ue5extended",
+		"unity", "unityengine", "cryengine", "godot",
+		"dx9", "dx10", "dx11", "dx12",
+		"d3d9", "d3d11", "d3d12":
+		return true
+	default:
+		return false
+	}
+}
+
+func isKnownGenericModName(norm string) bool {
+	switch norm {
+	case "generic", "universal",
+		"unreal engine", "unreal engine 4", "unreal engine 5", "unreal engine 4 5",
+		"unreal engine extended", "ue extended",
+		"unity", "unity engine", "cryengine", "godot",
+		"directx 9", "directx 11", "directx 12",
+		"generic unreal", "generic unity":
+		return true
+	default:
+		return false
+	}
+}
+
+// isIgnoredExeDirSlug reports generic executable/directory names that must never be matched as game identifiers.
+func isIgnoredExeDirSlug(slug string) bool {
+	switch slug {
+	case "game", "start", "play", "main",
+		"client", "launcher", "bootstrap", "shipping",
+		"win64", "win32", "binaries", "retail",
+		"release", "steam", "common", "steamapps",
+		"unreal", "unity", "godot", "demo",
+		"gameclient", "gamelauncher", "application":
+		return true
+	default:
+		return false
+	}
+}
 
 func pickModAddonForArch(
 	mod RenoDXMod,
@@ -234,7 +223,7 @@ func isGenericModName(name string) bool {
 	if norm == "" {
 		return false
 	}
-	if genericModNames[norm] {
+	if isKnownGenericModName(norm) {
 		return true
 	}
 	return strings.HasPrefix(norm, "generic ") || strings.HasPrefix(norm, "universal ")
@@ -245,5 +234,5 @@ func isGenericAddonFilename(name string) bool {
 	if stem == "" {
 		return false
 	}
-	return genericAddonStems[stem]
+	return isGenericAddonStem(stem)
 }

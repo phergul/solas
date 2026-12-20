@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 
+	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/glib"
 	"golang.org/x/sync/errgroup"
 )
@@ -89,10 +90,10 @@ func (s *Sidebar) applyPendingCapsules() {
 		}
 		cached, hit := s.capsules.get(res.path)
 		if !hit {
-			if tex := buildMemoryTexture(res.img); tex != nil {
+			if tex := buildTexture(res.img); tex != nil {
 				cached = cachedTexture{texture: tex}
 			} else {
-				cached = cachedTexture{}
+				cached = cachedTexture{failed: true}
 			}
 			s.capsules.put(res.path, cached)
 		}
@@ -102,9 +103,13 @@ func (s *Sidebar) applyPendingCapsules() {
 			continue
 		}
 		if cached.texture != nil {
+			rw.fallbackIcon.SetVisible(false)
+			rw.pic.SetVisible(true)
 			rw.pic.SetPaintable(cached.texture)
 		} else {
-			rw.pic.SetFilename(res.path)
+			rw.pic.SetPaintable((*gdk.PaintableBase)(nil))
+			rw.pic.SetVisible(false)
+			rw.fallbackIcon.SetVisible(true)
 		}
 	}
 }

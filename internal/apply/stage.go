@@ -57,10 +57,16 @@ func (s *fileStager) cleanup(backupDir string, prevManifest *Manifest) {
 	}
 }
 
-func (s *fileStager) stageFile(relPath, provider, role string, isPatch, mutable bool) (ManifestFile, error) {
+type cachedTargetHash struct {
+	sha256  string
+	size    int64
+	modTime time.Time
+}
+
+func (s *fileStager) stageFile(relPath, provider, role string, isPatch, mutable bool) (ManifestFile, cachedTargetHash, error) {
 	normRel, err := validateRelPath(relPath)
 	if err != nil {
-		return ManifestFile{}, err
+		return ManifestFile{}, cachedTargetHash{}, err
 	}
 	s.activeSet[normRel] = true
 
@@ -69,19 +75,21 @@ func (s *fileStager) stageFile(relPath, provider, role string, isPatch, mutable 
 		prev.Provider = provider
 		prev.Role = role
 		prev.Mutable = mutable
+		var cached cachedTargetHash
 		if !mutable && prev.AppliedSHA256 != "" {
-			updated, err := s.refreshDriftedBackup(prev)
+			updated, hashInfo, err := s.refreshDriftedBackup(prev)
 			if err != nil {
-				return ManifestFile{}, err
+				return ManifestFile{}, cachedTargetHash{}, err
 			}
 			prev = updated
+			cached = hashInfo
 		}
-		return prev, nil
+		return prev, cached, nil
 	}
 
 	fi, exists, statErr := rootStatExisting(s.targetRoot, normRel)
 	if statErr != nil {
-		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", normRel, statErr)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("stat target file %s: %w", normRel, statErr)
 	}
 	if !exists {
 		return ManifestFile{
@@ -90,17 +98,17 @@ func (s *fileStager) stageFile(relPath, provider, role string, isPatch, mutable 
 			Provider: provider,
 			Role:     role,
 			Mutable:  mutable,
-		}, nil
+		}, cachedTargetHash{}, nil
 	}
 	if fi.IsDir() {
-		return ManifestFile{}, fmt.Errorf("target path %s is a directory", normRel)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("target path %s is a directory", normRel)
 	}
 
 	backupName := backupFilenameForRelPath(normRel)
 	backupDst := filepath.Join(s.backupFilesDir, backupName)
 	origSHA, copyErr := rootCopyToHostAtomic(s.targetRoot, normRel, backupDst, fi.Mode().Perm())
 	if copyErr != nil {
-		return ManifestFile{}, fmt.Errorf("backup original %s: %w", normRel, copyErr)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("backup original %s: %w", normRel, copyErr)
 	}
 	s.createdBackupFiles = append(s.createdBackupFiles, backupDst)
 	action := ActionReplaced
@@ -116,32 +124,37 @@ func (s *fileStager) stageFile(relPath, provider, role string, isPatch, mutable 
 		BackupFile:     backupName,
 		OriginalSHA256: origSHA,
 		OriginalMode:   fi.Mode().Perm(),
-	}, nil
+	}, cachedTargetHash{sha256: origSHA, size: fi.Size(), modTime: fi.ModTime()}, nil
 }
 
 // refreshDriftedBackup preserves a Steam-updated or newly-added game file on disk before
 // re-applying over a drifted deployment so a later Restore recovers the updated game original.
-func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, error) {
+func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, cachedTargetHash, error) {
 	fi, exists, statErr := rootStatExisting(s.targetRoot, prev.RelPath)
 	if statErr != nil {
-		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", prev.RelPath, statErr)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("stat target file %s: %w", prev.RelPath, statErr)
 	}
 	if !exists {
-		return prev, nil
+		return prev, cachedTargetHash{}, nil
 	}
 	if fi.IsDir() {
-		return ManifestFile{}, fmt.Errorf("target path %s is a directory", prev.RelPath)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("target path %s is a directory", prev.RelPath)
 	}
 
 	dstSHA, hashErr := rootSHA256File(s.targetRoot, prev.RelPath)
 	if hashErr != nil {
-		return ManifestFile{}, fmt.Errorf("hash target file %s: %w", prev.RelPath, hashErr)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("hash target file %s: %w", prev.RelPath, hashErr)
+	}
+	cached := cachedTargetHash{
+		sha256:  dstSHA,
+		size:    fi.Size(),
+		modTime: fi.ModTime(),
 	}
 	if strings.EqualFold(dstSHA, prev.AppliedSHA256) {
-		return prev, nil
+		return prev, cached, nil
 	}
 	if prev.Action == ActionReplaced && prev.OriginalSHA256 != "" && strings.EqualFold(dstSHA, prev.OriginalSHA256) {
-		return prev, nil
+		return prev, cached, nil
 	}
 
 	oldBackupName := prev.BackupFile
@@ -156,13 +169,16 @@ func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, erro
 		var err error
 		backupName, err = uniqueBackupFilename(s.backupFilesDir, backupFilenameForRelPath(prev.RelPath))
 		if err != nil {
-			return ManifestFile{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, err)
+			return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, err)
 		}
 	}
 	backupDst := filepath.Join(s.backupFilesDir, backupName)
 	newOrigSHA, copyErr := rootCopyToHostAtomic(s.targetRoot, prev.RelPath, backupDst, fi.Mode().Perm())
 	if copyErr != nil {
-		return ManifestFile{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, copyErr)
+		return ManifestFile{}, cachedTargetHash{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, copyErr)
+	}
+	if newOrigSHA != dstSHA {
+		cached = cachedTargetHash{}
 	}
 	s.trackBackup(backupDst)
 	if oldBackupName != "" && oldBackupName != backupName {
@@ -172,7 +188,7 @@ func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, erro
 	prev.BackupFile = backupName
 	prev.OriginalSHA256 = newOrigSHA
 	prev.OriginalMode = fi.Mode().Perm()
-	return prev, nil
+	return prev, cached, nil
 }
 
 func uniqueBackupFilename(dir, baseName string) (string, error) {
@@ -214,8 +230,9 @@ func (m *Manager) rollbackIfFresh(appID string, prevManifest *Manifest, applyErr
 }
 
 type stagedFile struct {
-	resolved ResolvedFile
-	manifest ManifestFile
+	resolved   ResolvedFile
+	manifest   ManifestFile
+	targetHash cachedTargetHash
 }
 
 func deployStagedFiles(targetRoot *os.Root, staged []stagedFile, res *ApplyResult) error {
@@ -235,20 +252,27 @@ func deployStagedFiles(targetRoot *os.Root, staged []stagedFile, res *ApplyResul
 		}
 
 		if rf.SrcPath != "" {
-			if err := deployCopiedFile(targetRoot, relPath, rf.SrcPath, &s.manifest, res); err != nil {
+			if err := deployCopiedFile(targetRoot, relPath, rf.SrcPath, s.targetHash, &s.manifest, res); err != nil {
 				return fmt.Errorf("deploy %s: %w", relPath, err)
 			}
 			continue
 		}
 
-		if err := deployInlineFile(targetRoot, relPath, rf.Content, &s.manifest, res); err != nil {
+		if err := deployInlineFile(targetRoot, relPath, rf.Content, s.targetHash, &s.manifest, res); err != nil {
 			return fmt.Errorf("deploy %s: %w", relPath, err)
 		}
 	}
 	return nil
 }
 
-func deployCopiedFile(targetRoot *os.Root, relPath, srcPath string, manifest *ManifestFile, res *ApplyResult) error {
+func cachedOrHashTarget(targetRoot *os.Root, relPath string, dstInfo os.FileInfo, cached cachedTargetHash) (string, error) {
+	if cached.sha256 != "" && dstInfo.Size() == cached.size && dstInfo.ModTime().Equal(cached.modTime) {
+		return cached.sha256, nil
+	}
+	return rootSHA256File(targetRoot, relPath)
+}
+
+func deployCopiedFile(targetRoot *os.Root, relPath, srcPath string, cached cachedTargetHash, manifest *ManifestFile, res *ApplyResult) error {
 	// Skip pre-hashing when destination is missing or its size differs from source.
 	dstInfo, exists, dstErr := rootStatExisting(targetRoot, relPath)
 	if dstErr != nil {
@@ -260,7 +284,7 @@ func deployCopiedFile(targetRoot *os.Root, relPath, srcPath string, manifest *Ma
 			if hashErr != nil {
 				return fmt.Errorf("hash resolved artifact %s: %w", srcPath, hashErr)
 			}
-			if existingSHA, err := rootSHA256File(targetRoot, relPath); err == nil && existingSHA == srcSHA {
+			if existingSHA, err := cachedOrHashTarget(targetRoot, relPath, dstInfo, cached); err == nil && existingSHA == srcSHA {
 				manifest.AppliedSHA256 = existingSHA
 				res.DeployedFiles = append(res.DeployedFiles, relPath)
 				return nil
@@ -278,7 +302,7 @@ func deployCopiedFile(targetRoot *os.Root, relPath, srcPath string, manifest *Ma
 	return nil
 }
 
-func deployInlineFile(targetRoot *os.Root, relPath string, content []byte, manifest *ManifestFile, res *ApplyResult) error {
+func deployInlineFile(targetRoot *os.Root, relPath string, content []byte, cached cachedTargetHash, manifest *ManifestFile, res *ApplyResult) error {
 	sum := sha256.Sum256(content)
 	wantSHA := hex.EncodeToString(sum[:])
 
@@ -287,7 +311,7 @@ func deployInlineFile(targetRoot *os.Root, relPath string, content []byte, manif
 		return dstErr
 	}
 	if exists && !dstInfo.IsDir() && dstInfo.Size() == int64(len(content)) {
-		if existingSHA, err := rootSHA256File(targetRoot, relPath); err == nil && existingSHA == wantSHA {
+		if existingSHA, err := cachedOrHashTarget(targetRoot, relPath, dstInfo, cached); err == nil && existingSHA == wantSHA {
 			manifest.AppliedSHA256 = existingSHA
 			res.DeployedFiles = append(res.DeployedFiles, relPath)
 			return nil

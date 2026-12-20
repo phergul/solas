@@ -13,17 +13,21 @@ import (
 	"github.com/phergul/solas/internal/inspect"
 )
 
+func (c *detailControls) refreshRenoDXData(configuredAddon string, match *catalog.RenoDXMatch) {
+	c.currentRenoDX = match
+	if strings.TrimSpace(configuredAddon) != "" || c.userRenoDXOverride == "" {
+		c.userRenoDXOverride = catalog.DeriveRenoDXOverride(configuredAddon, match)
+	}
+	c.renodxOptions = c.cachedRenoDXOptions(c.currentArch)
+	c.updateRenoDXAddonRow()
+}
+
 func (c *detailControls) updateRenoDX(enabled bool, configuredAddon string, match *catalog.RenoDXMatch) {
 	prevPop := c.populating
 	c.populating = true
 	defer func() { c.populating = prevPop }()
 
-	c.currentRenoDX = match
-	if strings.TrimSpace(configuredAddon) != "" || c.userRenoDXOverride == "" {
-		c.userRenoDXOverride = catalog.DeriveRenoDXOverride(configuredAddon, match)
-	}
-	c.renodxOptions = c.catalogIdx.ListRenoDXAddons(c.currentArch)
-	c.updateRenoDXAddonRow()
+	c.refreshRenoDXData(configuredAddon, match)
 	c.updateRenoDXRowSubtitle(enabled)
 }
 
@@ -92,15 +96,19 @@ func (c *detailControls) updateRenoDXRowSubtitle(enabled bool) {
 	}
 }
 
+func (c *detailControls) refreshLumaData(configuredMod string, match *catalog.LumaMatch) {
+	c.currentLuma = match
+	if strings.TrimSpace(configuredMod) != "" || c.userLumaOverride == "" {
+		c.userLumaOverride = catalog.DeriveLumaOverride(configuredMod, match)
+	}
+}
+
 func (c *detailControls) updateLuma(enabled bool, configuredMod string, match *catalog.LumaMatch) {
 	prevPop := c.populating
 	c.populating = true
 	defer func() { c.populating = prevPop }()
 
-	c.currentLuma = match
-	if strings.TrimSpace(configuredMod) != "" || c.userLumaOverride == "" {
-		c.userLumaOverride = catalog.DeriveLumaOverride(configuredMod, match)
-	}
+	c.refreshLumaData(configuredMod, match)
 	c.updateLumaRowSubtitle(enabled)
 }
 

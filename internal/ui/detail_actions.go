@@ -54,7 +54,7 @@ func (d *Detail) wireActionButtons() {
 
 	if d.btnPlay != nil {
 		d.cbPlayClicked = func(_ gtk.Button) {
-			if !d.hasCurrent || d.actions.PlayGame == nil {
+			if !d.hasCurrent || d.cfgLoading || d.actions.PlayGame == nil {
 				return
 			}
 			d.controls.commitPendingEntries()
@@ -74,7 +74,7 @@ func (d *Detail) wireActionButtons() {
 
 	if d.btnReset != nil {
 		d.cbResetClicked = func(_ gtk.Button) {
-			if !d.hasCurrent || (d.modOps != nil && d.modOps.busy) {
+			if !d.hasCurrent || d.cfgLoading || (d.modOps != nil && d.modOps.busy) {
 				return
 			}
 			if d.parentWindow != nil {
@@ -363,9 +363,10 @@ func (d *Detail) confirmReset() {
 }
 
 func (d *Detail) performReset() {
-	if !d.hasCurrent {
+	if !d.hasCurrent || d.cfgLoading {
 		return
 	}
+	d.cfgSlot.invalidate()
 	d.cancelPendingSave()
 	if d.actions.ResetConfig != nil {
 		if err := d.actions.ResetConfig(d.current.Game.AppID); err != nil {
@@ -374,6 +375,10 @@ func (d *Detail) performReset() {
 		}
 	}
 	d.currentCfg = config.DefaultGameConfig(d.current.Game.AppID)
+	if d.cfgCache == nil {
+		d.cfgCache = make(map[string]config.GameConfig)
+	}
+	d.cfgCache[d.current.Game.AppID] = d.currentCfg
 	resolved, _ := d.current.Analysis.ResolveTarget("")
 	if resolved.PrimaryRelExe != d.current.Analysis.PrimaryRelExe || resolved.Arch != d.current.Analysis.Arch {
 		d.current.Analysis = resolved

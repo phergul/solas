@@ -334,17 +334,26 @@ func sortArchCandidates(entries []archiveEntry, arch inspect.Arch) []archiveEntr
 
 // archPathPreference returns 0 for paths matching arch, 1 for arch-neutral paths, and 2 for conflicting arch paths.
 func archPathPreference(entryName string, arch inspect.Arch) int {
-	norm := strings.ToLower(strings.ReplaceAll(entryName, `\`, "/"))
-	parts := strings.Split(norm, "/")
-	if len(parts) <= 1 {
-		return 1
-	}
 	var hasX64, hasX86 bool
-	for _, seg := range parts[:len(parts)-1] {
-		switch seg {
-		case "x64", "win64", "amd64", "64", "x86_64":
+	rest := entryName
+	for {
+		idx := strings.IndexAny(rest, `/\`)
+		if idx < 0 {
+			break
+		}
+		seg := rest[:idx]
+		rest = rest[idx+1:]
+		switch {
+		case strings.EqualFold(seg, "x64"),
+			strings.EqualFold(seg, "win64"),
+			strings.EqualFold(seg, "amd64"),
+			seg == "64",
+			strings.EqualFold(seg, "x86_64"):
 			hasX64 = true
-		case "x86", "win32", "i386", "32":
+		case strings.EqualFold(seg, "x86"),
+			strings.EqualFold(seg, "win32"),
+			strings.EqualFold(seg, "i386"),
+			seg == "32":
 			hasX86 = true
 		}
 	}

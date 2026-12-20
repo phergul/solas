@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/fetch"
@@ -495,17 +496,26 @@ func (p *RenoDXProvider) resolveSpec(ctx context.Context, match *catalog.RenoDXM
 	}
 
 	if downloadURL == "" && p.Catalog != nil {
-		if idx, err := p.Catalog.Load(); err == nil {
+		idx, loadErr := p.Catalog.Load()
+		if loadErr == nil {
 			if asset, ok := idx.ResolveRenoDXAddon(file.Filename); ok {
 				downloadURL = asset.DownloadURL
 				sha256Hex = asset.SHA256
 			}
 		}
 		if downloadURL == "" {
-			if idx, err := p.Catalog.LoadOrRefreshRenoDX(ctx); err == nil {
-				if asset, ok := idx.ResolveRenoDXAddon(file.Filename); ok {
-					downloadURL = asset.DownloadURL
-					sha256Hex = asset.SHA256
+			now := time.Now().UTC()
+			ttl := catalogFreshnessTTL(p.Catalog)
+			fresh := loadErr == nil &&
+				idx.HasRenoDXData() &&
+				idx.IsSourceFresh("renodx_mods", now, ttl) &&
+				idx.IsSourceFresh("renodx_assets", now, ttl)
+			if !fresh {
+				if refreshed, _ := p.Catalog.RefreshSources(ctx, catalog.SourceRenoDX); refreshed.HasRenoDXData() {
+					if asset, ok := refreshed.ResolveRenoDXAddon(file.Filename); ok {
+						downloadURL = asset.DownloadURL
+						sha256Hex = asset.SHA256
+					}
 				}
 			}
 		}
@@ -575,6 +585,13 @@ func (p *D3DCompilerProvider) specForArch(arch inspect.Arch) fetch.ArtifactSpec 
 		return *p.X64Spec
 	}
 	return fetch.DefaultD3DCompiler47Spec(inspect.ArchX64)
+}
+
+func catalogFreshnessTTL(c *catalog.Client) time.Duration {
+	if c != nil && c.FreshnessTTL > 0 {
+		return c.FreshnessTTL
+	}
+	return 24 * time.Hour
 }
 
 func findPlannedINI(plan planner.Plan, targetFile string) (string, bool) {

@@ -127,24 +127,6 @@ func (s *ShaderStore) ListInstalled() ([]InstalledShaderPack, error) {
 // Install downloads and extracts pack into s.Dir, updating installed.json and removing any
 // obsolete files from a prior version of the same pack while preserving unrelated files.
 func (s *ShaderStore) Install(ctx context.Context, pack catalog.ShaderPack) (ShaderInstallResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	unlock := s.lockStore()
-	defer unlock()
-	return s.installLocked(ctx, pack)
-}
-
-func (s *ShaderStore) lockStore() func() {
-	lockPath := filepath.Join(s.Dir, ".solas-shaders.lock")
-	unlock, lockErr := config.AcquireFileLock(lockPath)
-	if lockErr != nil {
-		slog.Warn("failed to acquire shader store lock; continuing unlocked", "path", lockPath, "err", lockErr)
-		return func() {}
-	}
-	return unlock
-}
-
-func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack) (ShaderInstallResult, error) {
 	packID := strings.TrimSpace(pack.ID)
 	if packID == "" {
 		return ShaderInstallResult{}, errors.New("shader pack ID must not be empty")
@@ -161,11 +143,36 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 	if packName == "" {
 		packName = packID
 	}
+
+	// Download to a unique temp file before acquiring store locks so GUI reads
+	// (ListInstalled) are never stalled during network I/O.
 	tmpZip, archiveSHA, err := s.downloadArchiveTemp(ctx, dlURL, "Downloading "+packName)
 	if err != nil {
 		return ShaderInstallResult{}, err
 	}
 	defer func() { _ = os.Remove(tmpZip) }()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock := s.lockStore()
+	defer unlock()
+	return s.installFromArchiveLocked(ctx, pack, packID, packName, dlURL, tmpZip, archiveSHA)
+}
+
+func (s *ShaderStore) lockStore() func() {
+	lockPath := filepath.Join(s.Dir, ".solas-shaders.lock")
+	unlock, lockErr := config.AcquireFileLock(lockPath)
+	if lockErr != nil {
+		slog.Warn("failed to acquire shader store lock; continuing unlocked", "path", lockPath, "err", lockErr)
+		return func() {}
+	}
+	return unlock
+}
+
+func (s *ShaderStore) installFromArchiveLocked(ctx context.Context, pack catalog.ShaderPack, packID, packName, dlURL, tmpZip, archiveSHA string) (ShaderInstallResult, error) {
+	if _, err := EnsureShadersLayout(s.Dir); err != nil {
+		return ShaderInstallResult{}, err
+	}
 
 	manifest, err := s.loadManifestLocked()
 	if err != nil {
@@ -209,13 +216,9 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 	}
 	defer cleanupBackup()
 
-	name := strings.TrimSpace(pack.Name)
-	if name == "" {
-		name = packID
-	}
 	installed := InstalledShaderPack{
 		ID:                 packID,
-		Name:               name,
+		Name:               packName,
 		DownloadURL:        dlURL,
 		InstallPath:        normInstallPath,
 		TextureInstallPath: normTexPath,
@@ -271,22 +274,16 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 // InstallWithRequired ensures any Required shader packs (such as Standard effects providing
 // ReShade.fxh) are installed before installing pack.
 func (s *ShaderStore) InstallWithRequired(ctx context.Context, pack catalog.ShaderPack, catalogPacks []catalog.ShaderPack) ([]ShaderInstallResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	unlock := s.lockStore()
-	defer unlock()
-
-	manifest, err := s.loadManifestLocked()
-	if err != nil {
-		return nil, err
-	}
-	installedSet := make(map[string]bool, len(manifest.Packs))
-	for _, p := range manifest.Packs {
-		installedSet[strings.ToLower(p.ID)] = true
-	}
-
-	var results []ShaderInstallResult
+	var neededRequired []catalog.ShaderPack
 	if !pack.Required {
+		manifest, err := s.LoadManifest()
+		if err != nil {
+			return nil, err
+		}
+		installedSet := make(map[string]bool, len(manifest.Packs))
+		for _, p := range manifest.Packs {
+			installedSet[strings.ToLower(p.ID)] = true
+		}
 		for _, cp := range catalogPacks {
 			if !cp.Required || strings.EqualFold(cp.ID, pack.ID) {
 				continue
@@ -294,16 +291,21 @@ func (s *ShaderStore) InstallWithRequired(ctx context.Context, pack catalog.Shad
 			if installedSet[strings.ToLower(cp.ID)] {
 				continue
 			}
-			res, err := s.installLocked(ctx, cp)
-			if err != nil {
-				return results, fmt.Errorf("install required shader pack %s: %w", cp.Name, err)
-			}
-			results = append(results, res)
+			neededRequired = append(neededRequired, cp)
 			installedSet[strings.ToLower(cp.ID)] = true
 		}
 	}
 
-	res, err := s.installLocked(ctx, pack)
+	var results []ShaderInstallResult
+	for _, cp := range neededRequired {
+		res, err := s.Install(ctx, cp)
+		if err != nil {
+			return results, fmt.Errorf("install required shader pack %s: %w", cp.Name, err)
+		}
+		results = append(results, res)
+	}
+
+	res, err := s.Install(ctx, pack)
 	if err != nil {
 		return results, err
 	}
@@ -454,8 +456,9 @@ func (s *ShaderStore) allFilesPresent(files []string) bool {
 	if len(files) == 0 {
 		return false
 	}
+	safeCheck := newSafeDirChecker(s.Dir)
 	for _, rel := range files {
-		if !isSafeUnderDir(s.Dir, rel) {
+		if !safeCheck.isSafe(rel) {
 			return false
 		}
 		fi, err := os.Stat(filepath.Join(s.Dir, filepath.FromSlash(rel)))
@@ -470,9 +473,10 @@ func (s *ShaderStore) removeRelativeFiles(files []string) int {
 	removed := 0
 	shadersRoot := filepath.Clean(filepath.Join(s.Dir, "Shaders"))
 	texturesRoot := filepath.Clean(filepath.Join(s.Dir, "Textures"))
+	safeCheck := newSafeDirChecker(s.Dir)
 
 	for _, rel := range files {
-		if !isSafeUnderDir(s.Dir, rel) {
+		if !safeCheck.isSafe(rel) {
 			continue
 		}
 		full := filepath.Join(s.Dir, filepath.FromSlash(rel))

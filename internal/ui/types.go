@@ -143,10 +143,13 @@ func (a *App) applyPendingScan(msg scanResultMsg) {
 	}
 
 	if msg.catalog.HasRenoDXData() || msg.catalog.HasLumaData() {
-		a.catalogIdx = msg.catalog
+		a.catalogSet = true
 		if a.detail != nil {
 			a.detail.SetCatalog(msg.catalog)
 		}
+	}
+	if a.detail != nil {
+		a.detail.ClearCaches()
 	}
 
 	if a.sidebar != nil {

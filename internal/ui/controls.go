@@ -38,6 +38,7 @@ type detailControls struct {
 	currentRenoDX      *catalog.RenoDXMatch
 	userRenoDXOverride string
 	renodxOptions      []catalog.RenoDXOption
+	renodxOptionsCache map[inspect.Arch][]catalog.RenoDXOption
 	currentLuma        *catalog.LumaMatch
 	userLumaOverride   string
 
@@ -313,6 +314,19 @@ func (c *detailControls) emitChanged() {
 
 func (c *detailControls) setCatalog(idx catalog.Index) {
 	c.catalogIdx = idx
+	clear(c.renodxOptionsCache)
+}
+
+func (c *detailControls) cachedRenoDXOptions(arch inspect.Arch) []catalog.RenoDXOption {
+	if c.renodxOptionsCache == nil {
+		c.renodxOptionsCache = make(map[inspect.Arch][]catalog.RenoDXOption, 3)
+	}
+	if opts, ok := c.renodxOptionsCache[arch]; ok {
+		return opts
+	}
+	opts := c.catalogIdx.ListRenoDXAddons(arch)
+	c.renodxOptionsCache[arch] = opts
+	return opts
 }
 
 func (c *detailControls) setInstalledShaders(packs []fetch.InstalledShaderPack) {

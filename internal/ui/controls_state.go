@@ -27,45 +27,60 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	}
 
 	c.appliedExtraEnv = config.FormatExtraEnv(cfg.ExtraEnv)
-	if c.rowExtraEnv != nil {
+	if c.rowExtraEnv != nil && c.rowExtraEnv.GetText() != c.appliedExtraEnv {
 		c.rowExtraEnv.SetText(c.appliedExtraEnv)
 	}
 	c.appliedExtraArgs = config.FormatExtraArgs(cfg.ExtraArgs)
-	if c.rowExtraArgs != nil {
+	if c.rowExtraArgs != nil && c.rowExtraArgs.GetText() != c.appliedExtraArgs {
 		c.rowExtraArgs.SetText(c.appliedExtraArgs)
 	}
 
 	if c.rowModReShade != nil {
-		c.rowModReShade.SetSelected(reshadeModeToIndex(cfg.Mods.ReShade))
+		if idx := reshadeModeToIndex(cfg.Mods.ReShade); c.rowModReShade.GetSelected() != idx {
+			c.rowModReShade.SetSelected(idx)
+		}
 	}
 	if c.rowModRenoDX != nil {
-		c.rowModRenoDX.SetEnableExpansion(cfg.Mods.RenoDX)
-		c.rowModRenoDX.SetExpanded(cfg.Mods.RenoDX && (c.userRenoDXOverride != "" || renodx == nil))
+		if c.rowModRenoDX.GetEnableExpansion() != cfg.Mods.RenoDX {
+			c.rowModRenoDX.SetEnableExpansion(cfg.Mods.RenoDX)
+		}
+		wantExpanded := cfg.Mods.RenoDX && (c.userRenoDXOverride != "" || renodx == nil)
+		if c.rowModRenoDX.GetExpanded() != wantExpanded {
+			c.rowModRenoDX.SetExpanded(wantExpanded)
+		}
 	}
-	if c.rowModLuma != nil {
+	if c.rowModLuma != nil && c.rowModLuma.GetActive() != cfg.Mods.Luma {
 		c.rowModLuma.SetActive(cfg.Mods.Luma)
 	}
 	if c.rowModOptiScaler != nil {
-		c.rowModOptiScaler.SetEnableExpansion(cfg.Mods.OptiScaler)
-		c.rowModOptiScaler.SetExpanded(cfg.Mods.OptiScaler && (cfg.Mods.AltProxyFallback || cfg.Mods.DLSSSpoofing))
+		if c.rowModOptiScaler.GetEnableExpansion() != cfg.Mods.OptiScaler {
+			c.rowModOptiScaler.SetEnableExpansion(cfg.Mods.OptiScaler)
+		}
+		wantExpanded := cfg.Mods.OptiScaler && (cfg.Mods.AltProxyFallback || cfg.Mods.DLSSSpoofing)
+		if c.rowModOptiScaler.GetExpanded() != wantExpanded {
+			c.rowModOptiScaler.SetExpanded(wantExpanded)
+		}
 	}
-	if c.rowModAltProxy != nil {
+	if c.rowModAltProxy != nil && c.rowModAltProxy.GetActive() != cfg.Mods.AltProxyFallback {
 		c.rowModAltProxy.SetActive(cfg.Mods.AltProxyFallback)
 	}
 	if c.rowModOptiScalerNVAPI != nil {
-		c.rowModOptiScalerNVAPI.SetActive(cfg.Mods.DLSSSpoofing && c.hostInfo.GPUVendor != host.GPUNVIDIA)
+		wantNVAPI := cfg.Mods.DLSSSpoofing && c.hostInfo.GPUVendor != host.GPUNVIDIA
+		if c.rowModOptiScalerNVAPI.GetActive() != wantNVAPI {
+			c.rowModOptiScalerNVAPI.SetActive(wantNVAPI)
+		}
 	}
-	if c.rowModSpecialK != nil {
+	if c.rowModSpecialK != nil && c.rowModSpecialK.GetActive() != cfg.Mods.SpecialK {
 		c.rowModSpecialK.SetActive(cfg.Mods.SpecialK)
 	}
 
 	c.populateTargetExe(cfg.TargetExe, analysis, false)
-	c.updateRenoDX(cfg.Mods.RenoDX, cfg.Mods.RenoDXAddon, renodx)
-	c.updateLuma(cfg.Mods.Luma, cfg.Mods.LumaMod, luma)
-	c.syncDependentSensitivity()
+	c.refreshRenoDXData(cfg.Mods.RenoDXAddon, renodx)
+	c.refreshLumaData(cfg.Mods.LumaMod, luma)
+	c.syncModSensitivity()
 }
 
-func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe string, renodx *catalog.RenoDXMatch, renoDXEnabled bool, luma *catalog.LumaMatch, lumaEnabled bool) {
+func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe string, renodx *catalog.RenoDXMatch, _ bool, luma *catalog.LumaMatch, _ bool) {
 	prevPop := c.populating
 	c.populating = true
 	defer func() { c.populating = prevPop }()
@@ -74,8 +89,8 @@ func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe str
 	c.currentArch = analysis.Arch
 	c.currentDLSSOnly = analysis.IsDLSSOnly()
 	c.syncTargetExeSubtitle(targetExe)
-	c.updateRenoDX(renoDXEnabled, c.userRenoDXOverride, renodx)
-	c.updateLuma(lumaEnabled, c.userLumaOverride, luma)
+	c.refreshRenoDXData(c.userRenoDXOverride, renodx)
+	c.refreshLumaData(c.userLumaOverride, luma)
 	c.syncDependentSensitivity()
 }
 

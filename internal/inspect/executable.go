@@ -13,6 +13,7 @@ type exeCandidate struct {
 	size    int64
 	depth   int
 	arch    Arch
+	apis    []GraphicsAPI
 	score   int
 }
 

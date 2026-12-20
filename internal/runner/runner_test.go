@@ -365,6 +365,39 @@ func TestParseRunArgsErrorsAndExtraEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestPrepareModsOnlyWithoutTweaksMatchesPlannerBuild(t *testing.T) {
+	store := config.NewStore(t.TempDir())
+	cfg := config.DefaultGameConfig("1091500")
+	cfg.Mods = config.ModsConfig{
+		SpecialK:     true,
+		OptiScaler:   true,
+		Luma:         true,
+		DLSSSpoofing: true,
+		ProxyDLL:     "d3d11.dll",
+	}
+	cfg.ExtraArgs = []string{"-skipintro"}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	baseEnv := []string{"SteamAppId=1091500", "WINEDLLOVERRIDES=existing=b"}
+	cmd := []string{"/path/to/proton", "waitforexitandrun", "game.exe"}
+	argv, env, err := Prepare(append([]string{"--"}, cmd...), baseEnv, store)
+	if err != nil {
+		t.Fatalf("Prepare failed: %v", err)
+	}
+
+	fullPlan := planner.Build(cfg, inspect.Analysis{})
+	wantArgv := fullPlan.EffectiveCommand(cmd)
+	wantEnv := MergeEnv(baseEnv, fullPlan.Env)
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("argv = %v, want %v", argv, wantArgv)
+	}
+	if !reflect.DeepEqual(env, wantEnv) {
+		t.Errorf("env = %v, want %v", env, wantEnv)
+	}
+}
+
 func envToMap(env []string) map[string]string {
 	m := make(map[string]string, len(env))
 	for _, entry := range env {

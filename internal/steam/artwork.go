@@ -38,6 +38,73 @@ type artworkDirIndex struct {
 	files map[string]bool
 }
 
+type libraryCacheIndex struct {
+	cacheDir  string
+	appDirs   map[string]bool
+	flatFiles map[string]bool
+	exists    bool
+}
+
+// newLibraryCacheIndex scans <steamRoot>/appcache/librarycache once so ScanRoots can
+// resolve artwork for all games without probing up to 12 legacy paths via os.Stat per game.
+func newLibraryCacheIndex(steamRoot string) *libraryCacheIndex {
+	if steamRoot == "" {
+		return &libraryCacheIndex{}
+	}
+	cacheDir := filepath.Join(steamRoot, "appcache", "librarycache")
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return &libraryCacheIndex{cacheDir: cacheDir}
+	}
+
+	appDirs := make(map[string]bool)
+	flatFiles := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() {
+			appDirs[name] = true
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			if fi, statErr := os.Stat(filepath.Join(cacheDir, name)); statErr == nil {
+				if fi.IsDir() {
+					appDirs[name] = true
+				} else {
+					flatFiles[name] = true
+				}
+			}
+			continue
+		}
+		flatFiles[name] = true
+	}
+
+	return &libraryCacheIndex{
+		cacheDir:  cacheDir,
+		appDirs:   appDirs,
+		flatFiles: flatFiles,
+		exists:    true,
+	}
+}
+
+func (idx *libraryCacheIndex) findArtwork(appID string) Artwork {
+	if idx == nil || !idx.exists || appID == "" {
+		return Artwork{}
+	}
+	appDir := filepath.Join(idx.cacheDir, appID)
+	var (
+		directFiles map[string]bool
+		subdirs     []artworkDirIndex
+	)
+	if idx.appDirs[appID] {
+		directFiles, subdirs = readArtworkAppDir(appDir)
+	}
+	return Artwork{
+		Capsule: resolveArtworkSlot(idx.cacheDir, appDir, appID, directFiles, subdirs, idx.flatFiles, capsuleCandidates),
+		Hero:    resolveArtworkSlot(idx.cacheDir, appDir, appID, directFiles, subdirs, idx.flatFiles, heroCandidates),
+		Logo:    resolveArtworkSlot(idx.cacheDir, appDir, appID, directFiles, subdirs, idx.flatFiles, logoCandidates),
+	}
+}
+
 // FindArtwork locates cached capsule, hero, and logo images for appID under steamRoot.
 // Checks <root>/appcache/librarycache/<appid>/<file>, hashed subdirectories
 // <root>/appcache/librarycache/<appid>/*/<file>, and legacy flat <appid>_<file>.
@@ -48,37 +115,40 @@ func FindArtwork(steamRoot, appID string) Artwork {
 
 	cacheDir := filepath.Join(steamRoot, "appcache", "librarycache")
 	appDir := filepath.Join(cacheDir, appID)
-
-	var (
-		directFiles map[string]bool
-		subdirs     []artworkDirIndex
-	)
-	if entries, err := os.ReadDir(appDir); err == nil {
-		directFiles = make(map[string]bool, len(entries))
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() {
-				subdirs = append(subdirs, artworkDirIndex{path: filepath.Join(appDir, name)})
-				continue
-			}
-			if entry.Type()&os.ModeSymlink != 0 {
-				if isRegularFile(filepath.Join(appDir, name)) {
-					directFiles[name] = true
-				}
-				continue
-			}
-			directFiles[name] = true
-		}
-	}
+	directFiles, subdirs := readArtworkAppDir(appDir)
 
 	return Artwork{
-		Capsule: resolveArtworkSlot(cacheDir, appDir, appID, directFiles, subdirs, capsuleCandidates),
-		Hero:    resolveArtworkSlot(cacheDir, appDir, appID, directFiles, subdirs, heroCandidates),
-		Logo:    resolveArtworkSlot(cacheDir, appDir, appID, directFiles, subdirs, logoCandidates),
+		Capsule: resolveArtworkSlot(cacheDir, appDir, appID, directFiles, subdirs, nil, capsuleCandidates),
+		Hero:    resolveArtworkSlot(cacheDir, appDir, appID, directFiles, subdirs, nil, heroCandidates),
+		Logo:    resolveArtworkSlot(cacheDir, appDir, appID, directFiles, subdirs, nil, logoCandidates),
 	}
 }
 
-func resolveArtworkSlot(cacheDir, appDir, appID string, directFiles map[string]bool, subdirs []artworkDirIndex, candidates []string) string {
+func readArtworkAppDir(appDir string) (map[string]bool, []artworkDirIndex) {
+	entries, err := os.ReadDir(appDir)
+	if err != nil {
+		return nil, nil
+	}
+	directFiles := make(map[string]bool, len(entries))
+	var subdirs []artworkDirIndex
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() {
+			subdirs = append(subdirs, artworkDirIndex{path: filepath.Join(appDir, name)})
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			if isRegularFile(filepath.Join(appDir, name)) {
+				directFiles[name] = true
+			}
+			continue
+		}
+		directFiles[name] = true
+	}
+	return directFiles, subdirs
+}
+
+func resolveArtworkSlot(cacheDir, appDir, appID string, directFiles map[string]bool, subdirs []artworkDirIndex, flatFiles map[string]bool, candidates []string) string {
 	// 1. Direct under <cacheDir>/<appID>/<file>
 	for _, name := range candidates {
 		if directFiles[name] {
@@ -100,7 +170,14 @@ func resolveArtworkSlot(cacheDir, appDir, appID string, directFiles map[string]b
 
 	// 3. Legacy flat naming <cacheDir>/<appID>_<file>
 	for _, name := range candidates {
-		p := filepath.Join(cacheDir, appID+"_"+name)
+		flatName := appID + "_" + name
+		if flatFiles != nil {
+			if flatFiles[flatName] {
+				return filepath.Join(cacheDir, flatName)
+			}
+			continue
+		}
+		p := filepath.Join(cacheDir, flatName)
 		if isRegularFile(p) {
 			return p
 		}

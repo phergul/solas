@@ -148,11 +148,21 @@ func zipEntryBaseName(name string) string {
 }
 
 func entryDepth(name string) int {
-	norm := strings.Trim(strings.ReplaceAll(name, `\`, "/"), "/")
-	if norm == "" {
-		return 0
+	start := 0
+	for start < len(name) && (name[start] == '/' || name[start] == '\\') {
+		start++
 	}
-	return strings.Count(norm, "/")
+	end := len(name)
+	for end > start && (name[end-1] == '/' || name[end-1] == '\\') {
+		end--
+	}
+	depth := 0
+	for i := start; i < end; i++ {
+		if name[i] == '/' || name[i] == '\\' {
+			depth++
+		}
+	}
+	return depth
 }
 
 func isSevenZipArchive(archivePath string) bool {

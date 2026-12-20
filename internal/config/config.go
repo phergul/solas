@@ -220,32 +220,54 @@ func (c *GameConfig) Normalize() {
 	c.AppID = strings.TrimSpace(c.AppID)
 	c.TargetExe = NormalizeRelPath(c.TargetExe)
 
-	reg := tweaks.Default()
 	if len(c.Tweaks) > 0 {
-		clean := make(map[string]any, len(c.Tweaks))
-		for _, rawKey := range slices.Sorted(maps.Keys(c.Tweaks)) {
-			k := strings.TrimSpace(rawKey)
-			if k == "" {
-				continue
+		reg := tweaks.Default()
+		needsClean := false
+		for rawKey, rawVal := range c.Tweaks {
+			if rawKey == "" || strings.TrimSpace(rawKey) != rawKey {
+				needsClean = true
+				break
 			}
-			rawVal := c.Tweaks[rawKey]
-			if _, known := reg.Lookup(k); known {
-				norm, valid := reg.NormalizeValue(k, rawVal)
-				if !valid || reg.IsDefaultValue(k, norm) {
-					continue
+			if def, known := reg.Lookup(rawKey); known {
+				// Tweak values are canonical scalars (bool/int/string), so == is safe.
+				norm, valid := reg.NormalizeValue(rawKey, rawVal)
+				if !valid || norm == def.Default || norm != rawVal {
+					needsClean = true
+					break
 				}
-				clean[k] = norm
 				continue
 			}
-			// Preserve unknown tweak keys safely (e.g. from future schemas).
-			if rawVal != nil {
-				clean[k] = rawVal
+			if rawVal == nil {
+				needsClean = true
+				break
 			}
 		}
-		if len(clean) == 0 {
-			c.Tweaks = nil
-		} else {
-			c.Tweaks = clean
+		if needsClean {
+			clean := make(map[string]any, len(c.Tweaks))
+			for _, rawKey := range slices.Sorted(maps.Keys(c.Tweaks)) {
+				k := strings.TrimSpace(rawKey)
+				if k == "" {
+					continue
+				}
+				rawVal := c.Tweaks[rawKey]
+				if _, known := reg.Lookup(k); known {
+					norm, valid := reg.NormalizeValue(k, rawVal)
+					if !valid || reg.IsDefaultValue(k, norm) {
+						continue
+					}
+					clean[k] = norm
+					continue
+				}
+				// Preserve unknown tweak keys safely (e.g. from future schemas).
+				if rawVal != nil {
+					clean[k] = rawVal
+				}
+			}
+			if len(clean) == 0 {
+				c.Tweaks = nil
+			} else {
+				c.Tweaks = clean
+			}
 		}
 	} else {
 		c.Tweaks = nil

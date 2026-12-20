@@ -272,7 +272,7 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 
 		if d.IsDir() {
 			detectAntiCheatDir(lowerName, signals.antiCheat)
-			detectEngineDir(strings.ToLower(slashRel), lowerName, &signals)
+			detectEngineDir(slashRel, lowerName, &signals)
 
 			if depth > maxWalkDepth {
 				return filepath.SkipDir
@@ -310,13 +310,9 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			if isIgnoredHelperExe(lowerName) {
 				return nil
 			}
-			arch, peErr := inspectPEArch(path)
+			peInfo, size, peErr := inspectPEWithSize(path)
 			if peErr != nil {
 				return nil
-			}
-			var size int64
-			if fi, statErr := os.Stat(path); statErr == nil && !fi.IsDir() {
-				size = fi.Size()
 			}
 			candidates = append(candidates, exeCandidate{
 				path:    path,
@@ -324,7 +320,8 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 				lower:   lowerName,
 				size:    size,
 				depth:   depth,
-				arch:    arch,
+				arch:    peInfo.Arch,
+				apis:    DetectAPIsFromImports(peInfo.ImportedDLLs),
 			})
 			return nil
 		}
@@ -380,14 +377,12 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 
 	buildPECandidate := func(c exeCandidate) ExecutableCandidate {
 		targetDir := filepath.Dir(c.path)
-		apis := make(map[GraphicsAPI]bool, len(signals.apiHints))
+		apis := make(map[GraphicsAPI]bool, len(signals.apiHints)+len(c.apis))
 		for api := range signals.apiHints {
 			apis[api] = true
 		}
-		if peInfo, peErr := InspectPE(c.path); peErr == nil {
-			for _, api := range DetectAPIsFromImports(peInfo.ImportedDLLs) {
-				apis[api] = true
-			}
+		for _, api := range c.apis {
+			apis[api] = true
 		}
 
 		// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.

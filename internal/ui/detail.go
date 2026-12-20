@@ -23,6 +23,13 @@ type autoHookResult struct {
 	wasUnhook bool
 }
 
+type configLoadResult struct {
+	appID  string
+	cfg    config.GameConfig
+	exists bool
+	err    error
+}
+
 const saveDebounceMs uint32 = 150
 
 // Detail owns the hero banner, action buttons, and coordinates per-game controls and live preview.
@@ -74,6 +81,9 @@ type Detail struct {
 	hasCurrent bool
 	current    GameEntry
 	currentCfg config.GameConfig
+	cfgCache   map[string]config.GameConfig
+	cfgSlot    asyncSlot[configLoadResult]
+	cfgLoading bool
 	catalogIdx catalog.Index
 
 	hookBusy         bool
@@ -133,8 +143,10 @@ func newDetail(
 		onModStateUpdated:   onModStateUpdated,
 		onConfiguredUpdated: onConfiguredUpdated,
 		onRescan:            onRescan,
+		cfgCache:            make(map[string]config.GameConfig),
 	}
 	d.artSlot.init(d.applyPendingHeroArt)
+	d.cfgSlot.init(d.handlePendingConfigLoad)
 	d.onSaveTimer = func(_ uintptr) bool {
 		d.saveTimer = 0
 		d.writePendingSave()
@@ -211,6 +223,8 @@ func (d *Detail) toast(msg string) {
 
 func (d *Detail) ShowEmpty(title, description string, showRescan bool) {
 	d.FlushPendingSave()
+	d.cfgSlot.invalidate()
+	d.cfgLoading = false
 	d.cancelHeroArt()
 	d.hasCurrent = false
 	if d.titleLabel != nil {
@@ -226,6 +240,7 @@ func (d *Detail) ShowEmpty(title, description string, showRescan bool) {
 		d.preview.renderWarnings(nil)
 	}
 	if d.modOps != nil {
+		d.modOps.cancelStatusLoad()
 		d.modOps.popdownDrift()
 	}
 	if d.emptyPage != nil {
@@ -244,13 +259,25 @@ func (d *Detail) ShowEmpty(title, description string, showRescan bool) {
 	}
 }
 
+func (d *Detail) ClearCaches() {
+	clear(d.cfgCache)
+	if d.modOps != nil {
+		d.modOps.clearStatusCache()
+	}
+}
+
+func (d *Detail) isAsyncLoading() bool {
+	return d.cfgLoading || (d.modOps != nil && d.modOps.statusLoading)
+}
+
 func (d *Detail) ShowGame(entry GameEntry) {
 	d.FlushPendingSave()
+	d.cfgSlot.invalidate()
+	d.cfgLoading = false
 
 	d.hasCurrent = true
 	d.current = entry
 	game := entry.Game
-	analysis := entry.Analysis
 
 	if d.titleLabel != nil {
 		d.titleLabel.SetText(game.Name)
@@ -264,36 +291,45 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		d.headerActions.SetVisible(true)
 	}
 
-	// Load per-game config (or default when unconfigured).
 	cfg := config.DefaultGameConfig(game.AppID)
-	if d.actions.LoadConfig != nil {
-		loaded, _, err := d.actions.LoadConfig(game.AppID)
-		if err != nil {
-			d.toast("Failed to load config for " + game.Name + ": " + err.Error())
-		} else {
-			cfg = loaded
+	needAsyncConfig := false
+	if cached, ok := d.cfgCache[game.AppID]; ok {
+		cfg = cached
+	} else if d.actions.LoadConfig != nil {
+		needAsyncConfig = true
+		if entry.Configured {
+			d.cfgLoading = true
 		}
 	}
 	d.currentCfg = cfg
-
-	resolvedAnalysis, _ := analysis.ResolveTarget(cfg.TargetExe)
-	if resolvedAnalysis.PrimaryRelExe != analysis.PrimaryRelExe || resolvedAnalysis.Arch != analysis.Arch {
-		d.current.Analysis = resolvedAnalysis
-		if d.catalogIdx.HasRenoDXData() {
-			d.current.RenoDX = d.catalogIdx.MatchGame(game.AppID, game.Name, game.InstallDir, resolvedAnalysis)
-		}
-		if d.catalogIdx.HasLumaData() {
-			d.current.Luma = d.catalogIdx.MatchLumaGame(game.AppID, game.Name, game.InstallDir, resolvedAnalysis)
-		}
-	}
-	analysis = d.current.Analysis
+	d.resolveCurrentTargetExe(cfg.TargetExe)
 
 	d.renderHero(d.current)
-	d.controls.populate(cfg, analysis, d.current.RenoDX, d.current.Luma)
-	d.updateHookStatus()
-	d.modOps.loadForGame(game.AppID)
+	d.controls.populate(cfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
+	d.modOps.loadForGame(d.current)
 	d.refreshPreview()
 	d.preview.renderInspection(d.current, cfg.TargetExe)
+
+	if needAsyncConfig {
+		gen := d.cfgSlot.nextGen()
+		appID := game.AppID
+		ctx := d.appCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		go func() {
+			loaded, exists, err := d.actions.LoadConfig(appID)
+			if ctx.Err() != nil {
+				return
+			}
+			d.cfgSlot.deliver(gen, configLoadResult{
+				appID:  appID,
+				cfg:    loaded,
+				exists: exists,
+				err:    err,
+			})
+		}()
+	}
 
 	if d.scroll != nil {
 		if vadj := d.scroll.GetVadjustment(); vadj != nil {
@@ -305,10 +341,57 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	}
 }
 
-func (d *Detail) handleControlsChanged() {
-	if !d.hasCurrent {
+func (d *Detail) resolveCurrentTargetExe(targetExe string) bool {
+	analysis := d.current.Analysis
+	resolved, _ := analysis.ResolveTarget(targetExe)
+	if resolved.PrimaryRelExe == analysis.PrimaryRelExe && resolved.Arch == analysis.Arch {
+		return false
+	}
+	d.current.Analysis = resolved
+	g := d.current.Game
+	if d.catalogIdx.HasRenoDXData() {
+		d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
+	}
+	if d.catalogIdx.HasLumaData() {
+		d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, resolved)
+	}
+	return true
+}
+
+func (d *Detail) handlePendingConfigLoad(res configLoadResult) {
+	if !d.hasCurrent || d.current.Game.AppID != res.appID {
 		return
 	}
+	d.cfgLoading = false
+	if res.err != nil {
+		d.toast("Failed to load config for " + d.current.Game.Name + ": " + res.err.Error())
+		return
+	}
+	if d.hasPendingSave {
+		return
+	}
+	if d.cfgCache == nil {
+		d.cfgCache = make(map[string]config.GameConfig)
+	}
+	d.cfgCache[res.appID] = res.cfg
+	if !res.exists && res.cfg.IsDefault() && d.currentCfg.IsDefault() {
+		return
+	}
+
+	d.currentCfg = res.cfg
+	if d.resolveCurrentTargetExe(res.cfg.TargetExe) {
+		d.populateHeroBadges(d.current)
+	}
+	d.controls.populate(res.cfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
+	d.refreshPreview()
+	d.preview.renderInspection(d.current, res.cfg.TargetExe)
+}
+
+func (d *Detail) handleControlsChanged() {
+	if !d.hasCurrent || d.cfgLoading {
+		return
+	}
+	d.cfgSlot.invalidate()
 	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 	if cfg.TargetExe != d.currentCfg.TargetExe {
 		resolved, _ := d.current.Analysis.ResolveTarget(cfg.TargetExe)
@@ -330,6 +413,10 @@ func (d *Detail) handleControlsChanged() {
 		}
 	}
 	d.currentCfg = cfg
+	if d.cfgCache == nil {
+		d.cfgCache = make(map[string]config.GameConfig)
+	}
+	d.cfgCache[d.current.Game.AppID] = cfg
 	configured := !cfg.IsDefault()
 	if d.current.Configured != configured {
 		d.current.Configured = configured
@@ -373,6 +460,9 @@ func (d *Detail) cancelPendingSave() {
 
 // FlushPendingSave commits any pending entry edits and debounced config writes immediately.
 func (d *Detail) FlushPendingSave() {
+	if d.cfgLoading {
+		return
+	}
 	if d.hasCurrent && d.controls != nil {
 		func() {
 			d.flushingSave = true
@@ -393,6 +483,10 @@ func (d *Detail) writePendingSave() {
 	}
 	cfg := d.pendingSaveCfg
 	d.hasPendingSave = false
+	if d.cfgCache == nil {
+		d.cfgCache = make(map[string]config.GameConfig)
+	}
+	d.cfgCache[cfg.AppID] = cfg
 	if d.actions.SaveConfig != nil {
 		if err := d.actions.SaveConfig(cfg); err != nil {
 			d.toast("Failed to save config: " + err.Error())
@@ -504,6 +598,10 @@ func (d *Detail) handleModsRestored(appID string) {
 	}
 	if d.hasCurrent && d.current.Game.AppID == appID {
 		clearMods(&d.currentCfg)
+		if d.cfgCache == nil {
+			d.cfgCache = make(map[string]config.GameConfig)
+		}
+		d.cfgCache[appID] = d.currentCfg
 		d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 		configured := !d.currentCfg.IsDefault()
 		if d.current.Configured != configured {
@@ -517,10 +615,15 @@ func (d *Detail) handleModsRestored(appID string) {
 		d.refreshPreview()
 		return
 	}
+	delete(d.cfgCache, appID)
 	if d.actions.LoadConfig != nil && d.actions.SaveConfig != nil {
 		if cfg, exists, err := d.actions.LoadConfig(appID); err == nil && exists {
 			clearMods(&cfg)
 			_ = d.actions.SaveConfig(cfg)
+			if d.cfgCache == nil {
+				d.cfgCache = make(map[string]config.GameConfig)
+			}
+			d.cfgCache[appID] = cfg
 			if d.onConfiguredUpdated != nil {
 				d.onConfiguredUpdated(appID, !cfg.IsDefault())
 			}
@@ -529,7 +632,10 @@ func (d *Detail) handleModsRestored(appID string) {
 }
 
 func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
-	if d.hasCurrent && d.controls != nil {
+	if !d.hasCurrent || d.cfgLoading {
+		return GameEntry{}, config.GameConfig{}, false
+	}
+	if d.controls != nil {
 		d.controls.commitPendingEntries()
 	}
 	d.FlushPendingSave()

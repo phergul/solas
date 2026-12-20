@@ -22,14 +22,16 @@ const (
 )
 
 type tweakWidget struct {
-	def         *tweaks.TweakDef
-	sw          *adw.SwitchRow
-	combo       *adw.ComboRow
-	expander    *adw.ExpanderRow
-	impliedPill *gtk.Label
-	spin        *adw.SpinRow
-	entry       *adw.EntryRow
-	applied     string
+	def          *tweaks.TweakDef
+	sw           *adw.SwitchRow
+	combo        *adw.ComboRow
+	expander     *adw.ExpanderRow
+	impliedPill  *gtk.Label
+	spin         *adw.SpinRow
+	entry        *adw.EntryRow
+	applied      string
+	lastSubtitle string
+	subtitleInit bool
 }
 
 type tweakRowEntry struct {
@@ -59,6 +61,7 @@ type tweakBindings struct {
 	searchEntry  *gtk.SearchEntry
 	filterTabs   *adw.ToggleGroup
 	activeToggle *adw.Toggle
+	activeLabel  string
 	stack        *gtk.Stack
 	groupsBox    *gtk.Box
 	emptyPage    *adw.StatusPage
@@ -234,6 +237,8 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		row.SetTitle(def.Title)
 		row.SetSubtitle(def.Subtitle)
 		tw.sw = row
+		tw.lastSubtitle = def.Subtitle
+		tw.subtitleInit = true
 		tb.owner.connectProp(&row.Object, "active", func() {
 			if !tb.lastStates[id].Implied {
 				tb.setUserValue(id, row.GetActive())
@@ -256,6 +261,8 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		setComboStringList(row, labels)
 		configureDescendantPopovers(&row.Widget, gtk.AlignEndValue)
 		tw.combo = row
+		tw.lastSubtitle = def.Subtitle
+		tw.subtitleInit = true
 		tb.owner.connectProp(&row.Object, "selected", func() {
 			idx := int(row.GetSelected())
 			if idx >= 0 && idx < len(def.Options) && !tb.lastStates[id].Implied {
@@ -281,6 +288,8 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		row.AddSuffix(&pill.Widget)
 		tw.expander = row
 		tw.impliedPill = pill
+		tw.lastSubtitle = def.Subtitle
+		tw.subtitleInit = true
 		for j := range def.Children {
 			child := &def.Children[j]
 			if _, childWidget := tb.createWidget(child); childWidget != nil {
@@ -312,6 +321,8 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		row.SetSubtitle(def.Subtitle)
 		row.SetNumeric(true)
 		tw.spin = row
+		tw.lastSubtitle = def.Subtitle
+		tw.subtitleInit = true
 		tb.owner.connectProp(&row.Object, "value", func() {
 			if !tb.lastStates[id].Implied {
 				tb.setUserValue(id, int(math.Round(row.GetValue())))
@@ -369,7 +380,10 @@ func (tb *tweakBindings) populate(cfg config.GameConfig, analysis inspect.Analys
 		}
 		st := tb.lastStates[def.ID]
 		eff, _ := st.EffectiveValue.(bool)
-		tw.expander.SetExpanded(st.Available && eff)
+		wantExpanded := st.Available && eff
+		if tw.expander.GetExpanded() != wantExpanded {
+			tw.expander.SetExpanded(wantExpanded)
+		}
 	}
 }
 
@@ -389,17 +403,33 @@ func (tb *tweakBindings) sync(analysis inspect.Analysis) {
 		case tweaks.KindBool:
 			if tw.sw != nil {
 				eff, _ := st.EffectiveValue.(bool)
-				tw.sw.SetActive(eff)
-				tw.sw.SetSensitive(st.Available && !st.Implied)
-				tw.sw.SetSubtitle(st.Subtitle)
+				if tw.sw.GetActive() != eff {
+					tw.sw.SetActive(eff)
+				}
+				if sens := st.Available && !st.Implied; tw.sw.GetSensitive() != sens {
+					tw.sw.SetSensitive(sens)
+				}
+				if !tw.subtitleInit || tw.lastSubtitle != st.Subtitle {
+					tw.sw.SetSubtitle(st.Subtitle)
+					tw.lastSubtitle = st.Subtitle
+					tw.subtitleInit = true
+				}
 			}
 
 		case tweaks.KindEnum:
 			if tw.combo != nil {
 				val, _ := st.EffectiveValue.(string)
-				tw.combo.SetSelected(def.OptionIndex(val))
-				tw.combo.SetSensitive(!st.Implied)
-				tw.combo.SetSubtitle(st.Subtitle)
+				if idx := def.OptionIndex(val); tw.combo.GetSelected() != idx {
+					tw.combo.SetSelected(idx)
+				}
+				if sens := !st.Implied; tw.combo.GetSensitive() != sens {
+					tw.combo.SetSensitive(sens)
+				}
+				if !tw.subtitleInit || tw.lastSubtitle != st.Subtitle {
+					tw.combo.SetSubtitle(st.Subtitle)
+					tw.lastSubtitle = st.Subtitle
+					tw.subtitleInit = true
+				}
 			}
 
 		case tweaks.KindExpander:
@@ -408,31 +438,56 @@ func (tb *tweakBindings) sync(analysis inspect.Analysis) {
 				userOn, _ := st.UserValue.(bool)
 				wasImp := tb.wasImplied[def.ID]
 
+				var wantSens, wantShowSwitch, wantEnableExp bool
+				setExp := false
+				wantExp := false
 				switch {
 				case !st.Available:
-					tw.expander.SetSensitive(false)
-					tw.expander.SetShowEnableSwitch(!st.Implied)
-					tw.expander.SetEnableExpansion(eff)
-					tw.expander.SetExpanded(false)
+					wantSens = false
+					wantShowSwitch = !st.Implied
+					wantEnableExp = eff
+					setExp = true
+					wantExp = false
 				case st.Implied:
 					// Hide only the enable switch so child settings remain editable.
-					tw.expander.SetSensitive(true)
-					tw.expander.SetShowEnableSwitch(false)
-					tw.expander.SetEnableExpansion(true)
+					wantSens = true
+					wantShowSwitch = false
+					wantEnableExp = true
 					if !wasImp {
-						tw.expander.SetExpanded(true)
+						setExp = true
+						wantExp = true
 					}
 				default:
-					tw.expander.SetSensitive(true)
-					tw.expander.SetShowEnableSwitch(true)
-					tw.expander.SetEnableExpansion(userOn)
+					wantSens = true
+					wantShowSwitch = true
+					wantEnableExp = userOn
 					if wasImp {
-						tw.expander.SetExpanded(userOn)
+						setExp = true
+						wantExp = userOn
 					}
 				}
-				tw.expander.SetSubtitle(st.Subtitle)
+				if tw.expander.GetSensitive() != wantSens {
+					tw.expander.SetSensitive(wantSens)
+				}
+				if tw.expander.GetShowEnableSwitch() != wantShowSwitch {
+					tw.expander.SetShowEnableSwitch(wantShowSwitch)
+				}
+				if tw.expander.GetEnableExpansion() != wantEnableExp {
+					tw.expander.SetEnableExpansion(wantEnableExp)
+				}
+				if setExp && tw.expander.GetExpanded() != wantExp {
+					tw.expander.SetExpanded(wantExp)
+				}
+				if !tw.subtitleInit || tw.lastSubtitle != st.Subtitle {
+					tw.expander.SetSubtitle(st.Subtitle)
+					tw.lastSubtitle = st.Subtitle
+					tw.subtitleInit = true
+				}
 				if tw.impliedPill != nil {
-					tw.impliedPill.SetVisible(st.Available && st.Implied)
+					wantPill := st.Available && st.Implied
+					if tw.impliedPill.GetVisible() != wantPill {
+						tw.impliedPill.SetVisible(wantPill)
+					}
 				}
 				tb.wasImplied[def.ID] = st.Implied
 			}
@@ -440,9 +495,17 @@ func (tb *tweakBindings) sync(analysis inspect.Analysis) {
 		case tweaks.KindInt:
 			if tw.spin != nil {
 				n, _ := st.EffectiveValue.(int)
-				tw.spin.SetValue(float64(n))
-				tw.spin.SetSensitive(st.Available && !st.Implied)
-				tw.spin.SetSubtitle(st.Subtitle)
+				if val := float64(n); tw.spin.GetValue() != val {
+					tw.spin.SetValue(val)
+				}
+				if sens := st.Available && !st.Implied; tw.spin.GetSensitive() != sens {
+					tw.spin.SetSensitive(sens)
+				}
+				if !tw.subtitleInit || tw.lastSubtitle != st.Subtitle {
+					tw.spin.SetSubtitle(st.Subtitle)
+					tw.lastSubtitle = st.Subtitle
+					tw.subtitleInit = true
+				}
 			}
 
 		case tweaks.KindString:
@@ -452,7 +515,9 @@ func (tb *tweakBindings) sync(analysis inspect.Analysis) {
 				if tw.entry.GetText() != s {
 					tw.entry.SetText(s)
 				}
-				tw.entry.SetSensitive(st.Available && !st.Implied)
+				if sens := st.Available && !st.Implied; tw.entry.GetSensitive() != sens {
+					tw.entry.SetSensitive(sens)
+				}
 			}
 		}
 	}
@@ -478,10 +543,13 @@ func (tb *tweakBindings) applyFilter() {
 		}
 	}
 	if tb.activeToggle != nil {
+		label := "Active"
 		if activeCount > 0 {
-			tb.activeToggle.SetLabel(fmt.Sprintf("Active (%d)", activeCount))
-		} else {
-			tb.activeToggle.SetLabel("Active")
+			label = fmt.Sprintf("Active (%d)", activeCount)
+		}
+		if tb.activeLabel != label {
+			tb.activeToggle.SetLabel(label)
+			tb.activeLabel = label
 		}
 	}
 
@@ -502,12 +570,17 @@ func (tb *tweakBindings) applyFilter() {
 			matchesTab := !activeOnly || tb.isTweakActive(row.def)
 			matchesQuery := query == "" || strings.Contains(row.search, query)
 			matches := matchesTab && matchesQuery
-			row.widget.SetVisible(matches)
+			if row.widget.GetVisible() != matches {
+				row.widget.SetVisible(matches)
+			}
 			if matches {
 				sectionVisible++
 			}
 		}
-		section.container.SetVisible(sectionVisible > 0)
+		showSection := sectionVisible > 0
+		if section.container.GetVisible() != showSection {
+			section.container.SetVisible(showSection)
+		}
 		visible += sectionVisible
 	}
 

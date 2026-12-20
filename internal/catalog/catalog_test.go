@@ -3,12 +3,15 @@ package catalog
 import (
 	"bytes"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRefreshAndResolveReShadeVersion(t *testing.T) {
@@ -220,9 +223,9 @@ func TestCompareVersionsDescAndOptiScalerAssetScoring(t *testing.T) {
 }
 
 func TestCatalogETag304RateLimitAndNoRefreshAmplification(t *testing.T) {
-	var hits int
+	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		if r.Header.Get("If-None-Match") == `"etag-1"` {
 			w.WriteHeader(http.StatusNotModified)
 			return
@@ -269,12 +272,12 @@ func TestCatalogETag304RateLimitAndNoRefreshAmplification(t *testing.T) {
 	if _, err := client.Refresh(t.Context()); err != nil {
 		t.Fatalf("second Refresh (304) failed: %v", err)
 	}
-	hitsBefore := hits
+	hitsBefore := hits.Load()
 	if _, err := client.ResolveOptiScalerRelease(t.Context(), "v0.1.0-missing", nil); err == nil {
 		t.Fatalf("expected error for missing pinned OptiScaler version")
 	}
-	if hits != hitsBefore {
-		t.Fatalf("expected fresh index not to trigger refresh for missing pinned OptiScaler version (hits %d -> %d)", hitsBefore, hits)
+	if hits.Load() != hitsBefore {
+		t.Fatalf("expected fresh index not to trigger refresh for missing pinned OptiScaler version (hits %d -> %d)", hitsBefore, hits.Load())
 	}
 
 	// Verify rate-limit detection.
@@ -402,5 +405,177 @@ func TestNoDowngradeHTTPClientWrapsCallerCheckRedirectAndStripsAuth(t *testing.T
 	}
 	if got, _ := forwardedAuth.Load().(string); got != "" {
 		t.Fatalf("Authorization header leaked across hosts: %q", got)
+	}
+}
+
+func TestTargetedSingleSourceRefreshIsolationAndMetadataPreservation(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		hits = make(map[string]int)
+	)
+	resetHits := func() {
+		mu.Lock()
+		clear(hits)
+		mu.Unlock()
+	}
+	getHits := func() map[string]int {
+		mu.Lock()
+		defer mu.Unlock()
+		cp := make(map[string]int, len(hits))
+		maps.Copy(cp, hits)
+		return cp
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+
+		etag := `"etag-` + strings.TrimPrefix(r.URL.Path, "/") + `"`
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+
+		switch r.URL.Path {
+		case "/reshade":
+			_, _ = w.Write([]byte(`[{"name": "v6.6.0"}]`))
+		case "/optiscaler":
+			_, _ = w.Write([]byte(`[{"tag_name": "v0.7.7", "assets": [{"name": "OptiScaler_v0.7.7.7z", "browser_download_url": "https://example.invalid/opti77.7z"}]}]`))
+		case "/specialk":
+			_, _ = w.Write([]byte(`[{"tag_name": "SK_26_5_15", "assets": [{"name": "SpecialK.7z", "browser_download_url": "https://example.invalid/SpecialK.7z"}]}]`))
+		case "/luma":
+			_, _ = w.Write([]byte(`[{"tag_name": "v1.0", "assets": [{"name": "Luma-Prey.zip", "browser_download_url": "https://example.invalid/Luma-Prey.zip"}]}]`))
+		case "/renodx-mods":
+			_, _ = w.Write([]byte("| Name | Snapshot |\n| --- | --- |\n| Cyberpunk 2077 | [dl](https://example.invalid/renodx-cp2077.addon64) |\n"))
+		case "/renodx-snapshot":
+			_, _ = w.Write([]byte(`{"tag_name":"snapshot","assets":[{"name":"renodx-cp2077.addon64","browser_download_url":"https://example.invalid/renodx-cp2077.addon64"}]}`))
+		case "/shaders":
+			_, _ = w.Write([]byte(sampleEffectPackagesINI))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(filepath.Join(t.TempDir(), "catalog.json"))
+	client.HTTPClient = srv.Client()
+	client.ReShadeTagsURL = srv.URL + "/reshade"
+	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.SpecialKReleasesURL = srv.URL + "/specialk"
+	client.RenoDXModsURL = srv.URL + "/renodx-mods"
+	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.LumaReleasesURL = srv.URL + "/luma"
+	client.ShaderPacksURL = srv.URL + "/shaders"
+
+	// 1. LoadOrRefreshLuma should ONLY hit /luma.
+	if idx, err := client.LoadOrRefreshLuma(t.Context()); err != nil || len(idx.Luma) != 1 {
+		t.Fatalf("LoadOrRefreshLuma = (%+v, %v)", idx.Luma, err)
+	}
+	if got := getHits(); len(got) != 1 || got["/luma"] != 1 {
+		t.Fatalf("LoadOrRefreshLuma hit unexpected endpoints: %v", got)
+	}
+
+	// 2. LoadOrRefreshRenoDX should ONLY hit /renodx-mods and /renodx-snapshot and preserve Luma data/ETag.
+	resetHits()
+	idx, err := client.LoadOrRefreshRenoDX(t.Context())
+	if err != nil || len(idx.RenoDX) != 1 || len(idx.RenoDXAssets) != 1 {
+		t.Fatalf("LoadOrRefreshRenoDX = (mods=%d assets=%d, %v)", len(idx.RenoDX), len(idx.RenoDXAssets), err)
+	}
+	if got := getHits(); len(got) != 2 || got["/renodx-mods"] != 1 || got["/renodx-snapshot"] != 1 {
+		t.Fatalf("LoadOrRefreshRenoDX hit unexpected endpoints: %v", got)
+	}
+	if len(idx.Luma) != 1 || idx.Sources[sourceLuma].ETag != `"etag-luma"` {
+		t.Fatalf("LoadOrRefreshRenoDX clobbered Luma data or ETag: luma=%+v src=%+v", idx.Luma, idx.Sources[sourceLuma])
+	}
+
+	// 3. Stale renodx_assets alone should ONLY hit /renodx-snapshot (not /renodx-mods).
+	resetHits()
+	idx.Sources[sourceRenoDXAssets] = SourceState{
+		UpdatedAt: time.Now().UTC().Add(-48 * time.Hour),
+		ETag:      idx.Sources[sourceRenoDXAssets].ETag,
+	}
+	if err := client.Save(idx); err != nil {
+		t.Fatalf("Save stale renodx_assets: %v", err)
+	}
+	if _, err := client.LoadOrRefreshRenoDX(t.Context()); err != nil {
+		t.Fatalf("partial RenoDX refresh failed: %v", err)
+	}
+	if got := getHits(); len(got) != 1 || got["/renodx-snapshot"] != 1 {
+		t.Fatalf("partial RenoDX refresh hit unexpected endpoints: %v", got)
+	}
+
+	// 4. LoadOrRefreshShaderPacks should ONLY hit /shaders.
+	resetHits()
+	if idx, err := client.LoadOrRefreshShaderPacks(t.Context()); err != nil || len(idx.ShaderPacks) != 4 {
+		t.Fatalf("LoadOrRefreshShaderPacks = (%d, %v)", len(idx.ShaderPacks), err)
+	}
+	if got := getHits(); len(got) != 1 || got["/shaders"] != 1 {
+		t.Fatalf("LoadOrRefreshShaderPacks hit unexpected endpoints: %v", got)
+	}
+
+	// 5. ResolveReShadeVersion, ResolveOptiScalerRelease, ResolveSpecialKRelease each hit only their own endpoint.
+	resetHits()
+	if v, err := client.ResolveReShadeVersion(t.Context(), "", nil); err != nil || v != "6.6.0" {
+		t.Fatalf("ResolveReShadeVersion = (%q, %v)", v, err)
+	}
+	if got := getHits(); len(got) != 1 || got["/reshade"] != 1 {
+		t.Fatalf("ResolveReShadeVersion hit unexpected endpoints: %v", got)
+	}
+
+	resetHits()
+	if rel, err := client.ResolveOptiScalerRelease(t.Context(), "", nil); err != nil || rel.Version != "v0.7.7" {
+		t.Fatalf("ResolveOptiScalerRelease = (%+v, %v)", rel, err)
+	}
+	if got := getHits(); len(got) != 1 || got["/optiscaler"] != 1 {
+		t.Fatalf("ResolveOptiScalerRelease hit unexpected endpoints: %v", got)
+	}
+
+	resetHits()
+	if rel, err := client.ResolveSpecialKRelease(t.Context(), "", nil); err != nil || rel.Version != "SK_26_5_15" {
+		t.Fatalf("ResolveSpecialKRelease = (%+v, %v)", rel, err)
+	}
+	if got := getHits(); len(got) != 1 || got["/specialk"] != 1 {
+		t.Fatalf("ResolveSpecialKRelease hit unexpected endpoints: %v", got)
+	}
+
+	// 6. Verify all previously fetched sources are preserved together in catalog.json.
+	finalIdx, err := client.Load()
+	if err != nil {
+		t.Fatalf("Load final index: %v", err)
+	}
+	if len(finalIdx.ReShade) != 1 || len(finalIdx.OptiScaler) != 1 || len(finalIdx.SpecialK) != 1 ||
+		len(finalIdx.RenoDX) != 1 || len(finalIdx.RenoDXAssets) != 1 || len(finalIdx.Luma) != 1 || len(finalIdx.ShaderPacks) != 4 {
+		t.Fatalf("final index missing preserved sources: %+v", finalIdx)
+	}
+
+	// 7. RefreshSources with 0 mask does not hit network.
+	resetHits()
+	if _, err := client.RefreshSources(t.Context(), 0); err != nil {
+		t.Fatalf("RefreshSources(0) failed: %v", err)
+	}
+	if got := getHits(); len(got) != 0 {
+		t.Fatalf("RefreshSources(0) unexpectedly hit network: %v", got)
+	}
+}
+
+func TestParseRenoDXModsMarkdownCRLFAndBareURLs(t *testing.T) {
+	md := "# Games\r\n\r\n" +
+		"| Name | Snapshot | Notes |\r\n" +
+		"| --- | --- | --- |\r\n" +
+		"| [Cyberpunk 2077](https://store.steampowered.com/app/1091500/) | [64-bit](https://example.invalid/renodx-cp2077.addon64) | Bare 32-bit: https://example.invalid/renodx-cp2077.addon32 |\r\n" +
+		"| Encoded Game | [Download](https://example.invalid/renodx-my%20game.addon64) | |\r\n"
+
+	mods := ParseRenoDXModsMarkdown(md)
+	if len(mods) != 2 {
+		t.Fatalf("expected 2 mods from CRLF markdown, got %d: %+v", len(mods), mods)
+	}
+	if mods[0].GameName != "Cyberpunk 2077" || mods[0].SteamAppID != "1091500" ||
+		mods[0].Addon64 != "renodx-cp2077.addon64" || mods[0].Addon32 != "renodx-cp2077.addon32" {
+		t.Fatalf("unexpected first mod: %+v", mods[0])
+	}
+	if mods[1].Addon64 != "renodx-my game.addon64" {
+		t.Fatalf("unexpected second mod: %+v", mods[1])
 	}
 }

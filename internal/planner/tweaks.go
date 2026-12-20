@@ -170,8 +170,9 @@ func BuildWithRegistry(reg *tweaks.Registry, cfg config.GameConfig, analysis ins
 	}
 	cfg.Normalize()
 
+	targetFound := true
 	if cfg.TargetExe != "" {
-		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+		analysis, targetFound = analysis.ResolveTarget(cfg.TargetExe)
 	}
 
 	plan := Plan{
@@ -181,9 +182,9 @@ func BuildWithRegistry(reg *tweaks.Registry, cfg config.GameConfig, analysis ins
 	}
 
 	buildModChain(&plan, cfg, analysis)
-	applyTweaksToPlan(&plan, reg, cfg, analysis)
+	applyTweaksToPlan(&plan, reg, cfg, analysis, true)
 	buildExtraEnvAndArgs(&plan, cfg)
-	buildWarnings(&plan, cfg, analysis)
+	buildWarnings(&plan, cfg, analysis, targetFound)
 
 	if len(plan.Env) == 0 {
 		plan.Env = nil
@@ -192,8 +193,98 @@ func BuildWithRegistry(reg *tweaks.Registry, cfg config.GameConfig, analysis ins
 	return plan
 }
 
-func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, analysis inspect.Analysis) {
-	states := EvaluateTweaks(reg, cfg, host.Info{}, analysis)
+// BuildForRun computes only the launch-time fields of Plan (Env, WineDLLOverrides, DLLOverrides,
+// Wrappers, ExtraArgs) for `solas run`, skipping UI subtitles, INI edits, chained file lists,
+// and warnings. cfg must already be normalized (as returned by config.Store.Load); it is not
+// normalized again. When cfg.Tweaks is empty, tweaks.Default() is not loaded.
+func BuildForRun(cfg config.GameConfig) Plan {
+	return BuildForRunWithRegistry(nil, cfg)
+}
+
+// BuildForRunWithRegistry is BuildForRun using a specific tweak registry. A nil reg selects
+// tweaks.Default() only when cfg.Tweaks is non-empty.
+func BuildForRunWithRegistry(reg *tweaks.Registry, cfg config.GameConfig) Plan {
+	plan := Plan{
+		AppID: cfg.AppID,
+		Env:   make(map[string]string),
+	}
+
+	buildModLaunchOverrides(&plan, cfg)
+	if reg == nil && len(cfg.Tweaks) > 0 {
+		reg = tweaks.Default()
+	}
+	if reg != nil {
+		applyTweaksToPlan(&plan, reg, cfg, inspect.Analysis{}, false)
+	}
+	buildExtraEnvAndArgs(&plan, cfg)
+
+	if len(plan.Env) == 0 {
+		plan.Env = nil
+	}
+
+	return plan
+}
+
+// evaluateEffectiveValues resolves each tweak's effective value (user value or default, then
+// implications). It mirrors the value logic of EvaluateTweaks without presentation metadata.
+func evaluateEffectiveValues(reg *tweaks.Registry, tweakInput map[string]any) map[string]any {
+	all := reg.All()
+	values := make(map[string]any, len(all))
+	for _, def := range all {
+		val := def.Default
+		if raw, ok := tweakInput[def.ID]; ok {
+			if norm, valid := reg.NormalizeValue(def.ID, raw); valid {
+				val = norm
+			}
+		}
+		values[def.ID] = val
+	}
+
+	// Fixed-point implication pass (bounded by registry size; registry is validated acyclic).
+	maxPasses := len(all) + 1
+	for range maxPasses {
+		changed := false
+		for _, def := range all {
+			if !parentExpanderActiveValues(reg, def.ID, values) {
+				continue
+			}
+			val := values[def.ID]
+
+			var implies map[string]any
+			switch def.Kind {
+			case tweaks.KindBool, tweaks.KindExpander:
+				if b, _ := val.(bool); b && len(def.Implies) > 0 {
+					implies = def.Implies
+				}
+			case tweaks.KindEnum:
+				if s, _ := val.(string); s != "" {
+					if opt, ok := def.OptionByValue(s); ok && len(opt.Implies) > 0 {
+						implies = opt.Implies
+					}
+				}
+			}
+
+			for targetID, impliedVal := range implies {
+				cur, ok := values[targetID]
+				if !ok {
+					continue
+				}
+				if cur != impliedVal {
+					values[targetID] = impliedVal
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	return values
+}
+
+func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, analysis inspect.Analysis, includeWarnings bool) {
+	values := evaluateEffectiveValues(reg, cfg.Tweaks)
 
 	type wrapperCandidate struct {
 		def   *tweaks.TweakDef
@@ -203,17 +294,17 @@ func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, 
 
 	for i := range reg.Tweaks {
 		def := &reg.Tweaks[i]
-		st := states[def.ID]
-		emitTweakEnvAndArgs(plan, def, st)
+		val := values[def.ID]
+		emitTweakEnvAndArgs(plan, def, val)
 
-		if def.Kind == tweaks.KindExpander && isEffectivelyActive(def, st) {
+		if def.Kind == tweaks.KindExpander && isEffectivelyActiveValue(def, val) {
 			for j := range def.Children {
 				child := &def.Children[j]
-				emitTweakEnvAndArgs(plan, child, states[child.ID])
+				emitTweakEnvAndArgs(plan, child, values[child.ID])
 			}
 		}
 
-		if def.Wrapper != nil && isEffectivelyActive(def, st) {
+		if def.Wrapper != nil && isEffectivelyActiveValue(def, val) {
 			wrappers = append(wrappers, wrapperCandidate{def: def, order: i})
 		}
 	}
@@ -236,7 +327,7 @@ func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, 
 				if len(child.Arg) == 0 {
 					continue
 				}
-				plan.Wrappers = append(plan.Wrappers, expandChildArgs(child, states[child.ID])...)
+				plan.Wrappers = append(plan.Wrappers, expandChildArgs(child, values[child.ID])...)
 			}
 		}
 
@@ -245,10 +336,14 @@ func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, 
 		}
 	}
 
+	if !includeWarnings {
+		return
+	}
+
 	// Declarative conflict and API hint warnings evaluated against effective tweak states.
 	emittedWarn := make(map[string]bool)
 	for _, def := range reg.All() {
-		if !parentExpanderActive(reg, def.ID, states) || !isEffectivelyActive(def, states[def.ID]) {
+		if !parentExpanderActiveValues(reg, def.ID, values) || !isEffectivelyActiveValue(def, values[def.ID]) {
 			continue
 		}
 
@@ -260,7 +355,7 @@ func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, 
 			if !ok {
 				continue
 			}
-			if parentExpanderActive(reg, otherDef.ID, states) && isEffectivelyActive(otherDef, states[otherDef.ID]) {
+			if parentExpanderActiveValues(reg, otherDef.ID, values) && isEffectivelyActiveValue(otherDef, values[otherDef.ID]) {
 				plan.Warnings = append(plan.Warnings, Warning{
 					Code:     rule.Code,
 					Severity: WarningSeverity(rule.Severity),
@@ -292,28 +387,28 @@ func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, 
 	}
 }
 
-func emitTweakEnvAndArgs(plan *Plan, def *tweaks.TweakDef, st TweakState) {
+func emitTweakEnvAndArgs(plan *Plan, def *tweaks.TweakDef, effectiveVal any) {
 	switch def.Kind {
 	case tweaks.KindBool, tweaks.KindExpander:
-		if b, _ := st.EffectiveValue.(bool); b {
+		if b, _ := effectiveVal.(bool); b {
 			mergeEnvMap(plan.Env, def.Env, def.EnvMerge, "")
 			plan.ExtraArgs = append(plan.ExtraArgs, def.GameArgs...)
 		}
 	case tweaks.KindEnum:
-		val, _ := st.EffectiveValue.(string)
+		val, _ := effectiveVal.(string)
 		if opt, ok := def.OptionByValue(val); ok {
 			mergeEnvMap(plan.Env, opt.Env, opt.EnvMerge, val)
 			plan.ExtraArgs = append(plan.ExtraArgs, opt.GameArgs...)
 		}
 	case tweaks.KindInt:
-		n, _ := st.EffectiveValue.(int)
+		n, _ := effectiveVal.(int)
 		if !(def.OmitIfZero && n == 0) {
 			str := strconv.Itoa(n)
 			mergeEnvMap(plan.Env, def.Env, def.EnvMerge, str)
 			plan.ExtraArgs = append(plan.ExtraArgs, expandArgTemplate(def.GameArgs, str)...)
 		}
 	case tweaks.KindString:
-		s, _ := st.EffectiveValue.(string)
+		s, _ := effectiveVal.(string)
 		if s != "" {
 			mergeEnvMap(plan.Env, def.Env, def.EnvMerge, s)
 			plan.ExtraArgs = append(plan.ExtraArgs, expandArgTemplate(def.GameArgs, s)...)
@@ -321,23 +416,23 @@ func emitTweakEnvAndArgs(plan *Plan, def *tweaks.TweakDef, st TweakState) {
 	}
 }
 
-func expandChildArgs(child *tweaks.TweakDef, st TweakState) []string {
+func expandChildArgs(child *tweaks.TweakDef, effectiveVal any) []string {
 	switch child.Kind {
 	case tweaks.KindBool:
-		if b, _ := st.EffectiveValue.(bool); b {
+		if b, _ := effectiveVal.(bool); b {
 			return child.Arg
 		}
 	case tweaks.KindInt:
-		n, _ := st.EffectiveValue.(int)
+		n, _ := effectiveVal.(int)
 		if !(child.OmitIfZero && n == 0) {
 			return expandArgTemplate(child.Arg, strconv.Itoa(n))
 		}
 	case tweaks.KindString:
-		if s, _ := st.EffectiveValue.(string); s != "" {
+		if s, _ := effectiveVal.(string); s != "" {
 			return expandArgTemplate(child.Arg, s)
 		}
 	case tweaks.KindEnum:
-		if s, _ := st.EffectiveValue.(string); s != "" && s != child.Default {
+		if s, _ := effectiveVal.(string); s != "" && s != child.Default {
 			return expandArgTemplate(child.Arg, s)
 		}
 	}
@@ -400,19 +495,28 @@ func parentExpanderActive(reg *tweaks.Registry, id string, states map[string]Twe
 	return b
 }
 
-func isEffectivelyActive(def *tweaks.TweakDef, st TweakState) bool {
+func parentExpanderActiveValues(reg *tweaks.Registry, id string, values map[string]any) bool {
+	parentID := reg.ParentID(id)
+	if parentID == "" {
+		return true
+	}
+	b, _ := values[parentID].(bool)
+	return b
+}
+
+func isEffectivelyActiveValue(def *tweaks.TweakDef, effectiveVal any) bool {
 	switch def.Kind {
 	case tweaks.KindBool, tweaks.KindExpander:
-		b, _ := st.EffectiveValue.(bool)
+		b, _ := effectiveVal.(bool)
 		return b
 	case tweaks.KindEnum:
-		s, _ := st.EffectiveValue.(string)
+		s, _ := effectiveVal.(string)
 		return s != "" && s != def.Default
 	case tweaks.KindInt:
-		n, _ := st.EffectiveValue.(int)
+		n, _ := effectiveVal.(int)
 		return !(def.OmitIfZero && n == 0)
 	case tweaks.KindString:
-		s, _ := st.EffectiveValue.(string)
+		s, _ := effectiveVal.(string)
 		return s != ""
 	default:
 		return false

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/phergul/solas/internal/apply"
@@ -62,31 +63,50 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 		dirs[i] = g.InstallDir
 		appIDs[i] = g.AppID
 	}
-	analyses := inspect.AnalyzeAll(ctx, dirs)
-	catIdx := LoadRenoDXCatalog(ctx)
-	if !catIdx.HasLumaData() {
-		if lumaIdx := LoadLumaCatalog(ctx); lumaIdx.HasLumaData() {
-			catIdx = lumaIdx
+	var (
+		analyses       []inspect.Analysis
+		catIdx         catalog.Index
+		modStates      []apply.State
+		configuredCfgs map[string]config.GameConfig
+		wg             sync.WaitGroup
+	)
+
+	wg.Go(func() {
+		analyses = inspect.AnalyzeAll(ctx, dirs)
+	})
+
+	wg.Go(func() {
+		idx := LoadRenoDXCatalog(ctx)
+		if !idx.HasLumaData() {
+			if lumaIdx := LoadLumaCatalog(ctx); lumaIdx.HasLumaData() {
+				idx = lumaIdx
+			}
 		}
-	}
+		catIdx = idx
+	})
+
+	wg.Go(func() {
+		if mgr, mgrErr := OpenBackupManager(backupDir); mgrErr == nil {
+			modStates = mgr.CheckAllStatus(ctx, appIDs)
+		} else {
+			slog.Warn("failed to open backup manager during scan", "err", mgrErr)
+		}
+	})
+
+	wg.Go(func() {
+		if store, storeErr := config.DefaultStore(); storeErr == nil {
+			if cfgs, cfgErr := store.LoadConfigured(); cfgErr == nil {
+				configuredCfgs = cfgs
+			} else {
+				slog.Warn("failed to scan configured games", "err", cfgErr)
+			}
+		}
+	})
+
+	wg.Wait()
+
 	matcher := catIdx.NewRenoDXMatcher()
 	lumaMatcher := catIdx.NewLumaMatcher()
-
-	var modStates []apply.State
-	if mgr, mgrErr := OpenBackupManager(backupDir); mgrErr == nil {
-		modStates = mgr.CheckAllStatus(ctx, appIDs)
-	} else {
-		slog.Warn("failed to open backup manager during scan", "err", mgrErr)
-	}
-
-	var configuredCfgs map[string]config.GameConfig
-	if store, storeErr := config.DefaultStore(); storeErr == nil {
-		if cfgs, cfgErr := store.LoadConfigured(); cfgErr == nil {
-			configuredCfgs = cfgs
-		} else {
-			slog.Warn("failed to scan configured games", "err", cfgErr)
-		}
-	}
 
 	entries := make([]ScannedGame, len(games))
 	for i := range games {
