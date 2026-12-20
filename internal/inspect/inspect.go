@@ -502,6 +502,12 @@ func AnalyzeAll(ctx context.Context, dirs []string) []Analysis {
 	for i, dir := range dirs {
 		g.Go(func() error {
 			if gctx.Err() != nil {
+				results[i] = Analysis{
+					InstallDir: dir,
+					TargetDir:  dir,
+					Arch:       ArchUnknown,
+					Engine:     EngineUnknown,
+				}
 				return nil
 			}
 			analysis, err := analyzeContext(gctx, dir)

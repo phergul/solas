@@ -14,11 +14,12 @@ import (
 // asyncSlot coordinates latest-wins background work with main-thread GLib dispatch.
 // Keep asyncSlot as a field on a long-lived struct so onIdle stays rooted for puregotk.
 type asyncSlot[T any] struct {
-	mu         sync.Mutex
-	gen        uint64
-	pendingGen uint64
-	pending    *T
-	onIdle     glib.SourceFunc
+	mu            sync.Mutex
+	gen           uint64
+	pendingGen    uint64
+	pending       *T
+	idleScheduled bool
+	onIdle        glib.SourceFunc
 }
 
 func (s *asyncSlot[T]) init(handler func(T)) {
@@ -33,6 +34,7 @@ func (s *asyncSlot[T]) init(handler func(T)) {
 func (s *asyncSlot[T]) nextGen() uint64 {
 	s.mu.Lock()
 	s.gen++
+	s.pending = nil
 	g := s.gen
 	s.mu.Unlock()
 	return g
@@ -53,8 +55,12 @@ func (s *asyncSlot[T]) deliver(gen uint64, val T) {
 	}
 	s.pending = &val
 	s.pendingGen = gen
+	schedule := !s.idleScheduled
+	s.idleScheduled = true
 	s.mu.Unlock()
-	glib.IdleAdd(&s.onIdle, 0)
+	if schedule {
+		glib.IdleAdd(&s.onIdle, 0)
+	}
 }
 
 func (s *asyncSlot[T]) take() (T, bool) {
@@ -63,6 +69,7 @@ func (s *asyncSlot[T]) take() (T, bool) {
 	pGen := s.pendingGen
 	curGen := s.gen
 	s.pending = nil
+	s.idleScheduled = false
 	s.mu.Unlock()
 	if res == nil || pGen != curGen {
 		var zero T
@@ -112,14 +119,29 @@ func configureDescendantPopovers(root *gtk.Widget, align gtk.Align) {
 	if root == nil {
 		return
 	}
-	for child := root.GetFirstChild(); child != nil; child = child.GetNextSibling() {
+	for child := root.GetFirstChild(); child != nil; {
 		if child.GetCssName() == "popover" {
 			popover := gtk.PopoverNewFromInternalPtr(child.GoPointer())
 			popover.SetHalign(align)
 			popover.SetHasArrow(false)
 		}
 		configureDescendantPopovers(child, align)
+		next := child.GetNextSibling()
+		child.Unref()
+		child = next
 	}
+}
+
+func setComboStringList(row *adw.ComboRow, labels []string) {
+	if row == nil {
+		return
+	}
+	model := gtk.NewStringList(labels)
+	if model == nil {
+		return
+	}
+	row.SetModel(model)
+	model.Unref()
 }
 
 func getExpanderRow(builder *gtk.Builder, id string) *adw.ExpanderRow {
@@ -137,7 +159,17 @@ func getEntryRow(builder *gtk.Builder, id string) *adw.EntryRow {
 }
 
 func isDialogPresented(w *gtk.Widget) bool {
-	return w != nil && (w.GetMapped() || w.GetParent() != nil)
+	if w == nil {
+		return false
+	}
+	if w.GetMapped() {
+		return true
+	}
+	if parent := w.GetParent(); parent != nil {
+		parent.Unref()
+		return true
+	}
+	return false
 }
 
 func setAccessibleLabel(w *gtk.Widget, label string) {
@@ -183,6 +215,7 @@ func clearBoxChildren(box *gtk.Box) {
 			break
 		}
 		box.Remove(child)
+		child.Unref()
 	}
 }
 

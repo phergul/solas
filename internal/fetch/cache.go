@@ -173,6 +173,8 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 	lockPath := filepath.Join(c.CacheDir, ".locks", filepath.Base(cachedPath)+".lock")
 	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
+	} else {
+		slog.Warn("failed to acquire cache lock; continuing unlocked", "path", lockPath, "err", lockErr)
 	}
 
 	if fi, statErr := os.Stat(cachedPath); statErr == nil && !fi.IsDir() && fi.Size() > 0 {
@@ -436,9 +438,7 @@ func validateDownloadURL(rawURL string) error {
 }
 
 func noDowngradeHTTPClient(hc *http.Client) *http.Client {
-	if hc.CheckRedirect != nil {
-		return hc
-	}
+	origCheckRedirect := hc.CheckRedirect
 	clone := *hc
 	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -447,18 +447,21 @@ func noDowngradeHTTPClient(hc *http.Client) *http.Client {
 		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
 			return fmt.Errorf("refusing HTTPS downgrade redirect to %s", req.URL)
 		}
-		return validateDownloadURL(req.URL.String())
+		if err := validateDownloadURL(req.URL.String()); err != nil {
+			return err
+		}
+		if origCheckRedirect != nil {
+			return origCheckRedirect(req, via)
+		}
+		return nil
 	}
 	return &clone
 }
 
 func validateCacheFilename(name string) (string, error) {
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || trimmed == "." || trimmed == ".." {
+	if !config.IsValidFilename(trimmed) {
 		return "", fmt.Errorf("invalid artifact cache name %q", name)
-	}
-	if strings.ContainsAny(trimmed, `/\`) {
-		return "", fmt.Errorf("artifact cache name %q must not contain path separators", name)
 	}
 	return trimmed, nil
 }

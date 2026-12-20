@@ -60,7 +60,7 @@ func DiscoverRoots() []Root {
 func DiscoverRootsFromHome(home, xdgDataHome string) []Root {
 	var candidates []Root
 
-	if xdgDataHome = strings.TrimSpace(xdgDataHome); xdgDataHome != "" {
+	if xdgDataHome = strings.TrimSpace(xdgDataHome); xdgDataHome != "" && filepath.IsAbs(xdgDataHome) {
 		candidates = append(candidates, Root{
 			Path: filepath.Join(xdgDataHome, "Steam"),
 			Type: InstallNative,
@@ -136,11 +136,20 @@ func ScanRoots(roots []Root) ([]Game, error) {
 		libs := resolveLibraries(root.Path)
 		for _, lib := range libs {
 			steamappsDir := filepath.Join(lib, "steamapps")
-			matches, err := filepath.Glob(filepath.Join(steamappsDir, "appmanifest_*.acf"))
+			entries, err := os.ReadDir(steamappsDir)
 			if err != nil {
 				continue
 			}
-			slices.Sort(matches)
+			var matches []string
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				if strings.HasPrefix(name, "appmanifest_") && strings.HasSuffix(name, ".acf") {
+					matches = append(matches, filepath.Join(steamappsDir, name))
+				}
+			}
 
 			for _, acfPath := range matches {
 				manifest, err := ParseAppManifest(acfPath)

@@ -41,7 +41,10 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeAppID,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			appID := strings.TrimSpace(args[0])
+			appID, err := parseAppIDArg(args[0])
+			if err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
 			errStyle := opts.style(errOut)
@@ -71,7 +74,6 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 
 			savedCfg := cfg
 			prepared := app.PrepareGamePlan(ctx, cfg, game, analysis, nil, nil, false)
-			cfg = prepared.Config
 			plan := prepared.Plan
 			if !asJSON {
 				for _, w := range plan.Warnings {
@@ -117,6 +119,9 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 				savedCfg.Mods.ProxyDLLAuto = persistedAuto
 				if saveErr := store.Save(savedCfg); saveErr != nil {
 					slog.Warn("failed to persist detected proxy DLL", "app_id", appID, "proxy_dll", persistedProxy, "err", saveErr)
+					if !asJSON {
+						printWarning(errOut, cmd.CommandPath(), errStyle, "failed to persist detected proxy DLL %q: %v", persistedProxy, saveErr)
+					}
 				}
 			}
 

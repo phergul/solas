@@ -31,7 +31,10 @@ func newRestoreCmd(opts *cliOptions) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeAppID,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			appID := strings.TrimSpace(args[0])
+			appID, err := parseAppIDArg(args[0])
+			if err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 
 			defer initCLILogging()()

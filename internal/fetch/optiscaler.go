@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,6 +148,10 @@ func (c *Client) EnsureOptiScalerBundle(ctx context.Context, spec ArtifactSpec, 
 	// Allow callers to pass an already-extracted OptiScaler DLL directly via LocalPath.
 	if strings.HasSuffix(strings.ToLower(archiveRes.Path), ".dll") {
 		if err := verifyPEArchFile(archiveRes.Path, arch); err != nil {
+			if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
+				_ = os.Remove(archiveRes.Path)
+				_ = os.Remove(sidecarPath(archiveRes.Path))
+			}
 			return OptiScalerBundle{}, err
 		}
 		return OptiScalerBundle{MainDLL: archiveRes}, nil
@@ -161,6 +166,8 @@ func (c *Client) EnsureOptiScalerBundle(ctx context.Context, spec ArtifactSpec, 
 	lockPath := filepath.Join(c.CacheDir, ".locks", fmt.Sprintf("bundle-%s-%s.lock", prefix, arch))
 	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
+	} else {
+		slog.Warn("failed to acquire OptiScaler bundle lock; continuing unlocked", "path", lockPath, "err", lockErr)
 	}
 
 	if cached, ok := loadCachedOptiScalerBundle(bundleDir, arch, archiveRes.FromCache); ok {

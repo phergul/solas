@@ -79,6 +79,7 @@ type Detail struct {
 	saveTimer      uint32
 	hasPendingSave bool
 	pendingSaveCfg config.GameConfig
+	flushingSave   bool
 
 	playWarnDialog    *adw.AlertDialog
 	resetDialog       *adw.AlertDialog
@@ -130,7 +131,7 @@ func newDetail(
 	d.artSlot.init(d.applyPendingHeroArt)
 	d.onSaveTimer = func(_ uintptr) bool {
 		d.saveTimer = 0
-		d.FlushPendingSave()
+		d.writePendingSave()
 		return glib.SOURCE_REMOVE
 	}
 	d.hookSlot.init(d.handlePendingAutoHook)
@@ -202,6 +203,8 @@ func (d *Detail) toast(msg string) {
 }
 
 func (d *Detail) ShowEmpty(title, description string) {
+	d.FlushPendingSave()
+	d.cancelHeroArt()
 	d.hasCurrent = false
 	if d.titleLabel != nil {
 		d.titleLabel.SetText("")
@@ -232,9 +235,6 @@ func (d *Detail) ShowEmpty(title, description string) {
 }
 
 func (d *Detail) ShowGame(entry GameEntry) {
-	if d.hasCurrent && d.controls != nil {
-		d.controls.commitPendingEntries()
-	}
 	d.FlushPendingSave()
 
 	d.hasCurrent = true
@@ -328,6 +328,14 @@ func (d *Detail) handleControlsChanged() {
 		}
 	}
 
+	if d.flushingSave {
+		if d.actions.SaveConfig != nil {
+			d.pendingSaveCfg = cfg
+			d.hasPendingSave = true
+		}
+		return
+	}
+
 	d.scheduleSave(cfg)
 	d.refreshPreview()
 }
@@ -353,11 +361,19 @@ func (d *Detail) cancelPendingSave() {
 	d.hasPendingSave = false
 }
 
-// FlushPendingSave commits any debounced config write immediately.
+// FlushPendingSave commits any pending entry edits and debounced config writes immediately.
 func (d *Detail) FlushPendingSave() {
 	if d.hasCurrent && d.controls != nil {
-		d.controls.commitPendingEntries()
+		func() {
+			d.flushingSave = true
+			defer func() { d.flushingSave = false }()
+			d.controls.commitPendingEntries()
+		}()
 	}
+	d.writePendingSave()
+}
+
+func (d *Detail) writePendingSave() {
 	if d.saveTimer != 0 {
 		glib.SourceRemove(d.saveTimer)
 		d.saveTimer = 0

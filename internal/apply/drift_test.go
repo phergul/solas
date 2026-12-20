@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
@@ -275,5 +277,251 @@ func TestDriftTargetDirMissingAndCheckAllStatus(t *testing.T) {
 	}
 	if got := states[2].Drift.Summary(); got != "Target directory missing" {
 		t.Errorf("Summary() = %q, want %q", got, "Target directory missing")
+	}
+}
+
+func TestDriftReApplyFailurePreservesOriginalBackupBeforeCommit(t *testing.T) {
+	_, gameDir, backupsDir, mgr, plan, analysis, _, _ := setupDriftTestManager(t)
+
+	origV1 := []byte("GAME-ORIGINAL-DXGI-V1")
+	if err := os.WriteFile(filepath.Join(gameDir, "dxgi.dll"), origV1, 0o644); err != nil {
+		t.Fatalf("write orig dxgi.dll: %v", err)
+	}
+
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:     "1091500",
+		GameName:  "Cyberpunk 2077",
+		TargetDir: gameDir,
+		Arch:      inspect.ArchX64,
+		Analysis:  analysis,
+		Plan:      plan,
+	}); err != nil {
+		t.Fatalf("initial Apply failed: %v", err)
+	}
+
+	prevManifest, err := LoadManifest(backupsDir, "1091500")
+	if err != nil {
+		t.Fatalf("LoadManifest failed: %v", err)
+	}
+	var prevDXGI ManifestFile
+	for _, f := range prevManifest.Files {
+		if f.RelPath == "dxgi.dll" {
+			prevDXGI = f
+			break
+		}
+	}
+	if prevDXGI.BackupFile == "" || prevDXGI.OriginalSHA256 != shaHex(origV1) {
+		t.Fatalf("unexpected initial dxgi.dll manifest entry: %+v", prevDXGI)
+	}
+	origBackupPath := filepath.Join(backupsDir, "1091500", "files", prevDXGI.BackupFile)
+
+	// Drift dxgi.dll to Steam v2, and replace d3dcompiler_47.dll (staged after dxgi.dll)
+	// with a directory so staging fails AFTER refreshDriftedBackup and BEFORE manifest commit.
+	steamV2 := []byte("STEAM-UPDATED-DXGI-V2")
+	if err := os.WriteFile(filepath.Join(gameDir, "dxgi.dll"), steamV2, 0o644); err != nil {
+		t.Fatalf("write steam v2 dxgi.dll: %v", err)
+	}
+	compPath := filepath.Join(gameDir, "d3dcompiler_47.dll")
+	if err := os.Remove(compPath); err != nil {
+		t.Fatalf("remove d3dcompiler_47.dll: %v", err)
+	}
+	if err := os.Mkdir(compPath, 0o755); err != nil {
+		t.Fatalf("mkdir d3dcompiler_47.dll blocker: %v", err)
+	}
+
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:     "1091500",
+		GameName:  "Cyberpunk 2077",
+		TargetDir: gameDir,
+		Arch:      inspect.ArchX64,
+		Analysis:  analysis,
+		Plan:      plan,
+	}); err == nil {
+		t.Fatalf("expected re-Apply to fail when d3dcompiler_47.dll is a directory")
+	}
+
+	// Original backup file must still be intact on disk and match prev.OriginalSHA256.
+	gotBackup, err := os.ReadFile(origBackupPath)
+	if err != nil {
+		t.Fatalf("read original backup after failed re-Apply: %v", err)
+	}
+	if !bytes.Equal(gotBackup, origV1) || shaHex(gotBackup) != prevDXGI.OriginalSHA256 {
+		t.Fatalf("original backup was clobbered before commit: got sha %s want %s", shaHex(gotBackup), prevDXGI.OriginalSHA256)
+	}
+
+	// Temporary refreshed backup file must have been cleaned up on failure.
+	entries, err := os.ReadDir(filepath.Join(backupsDir, "1091500", "files"))
+	if err != nil {
+		t.Fatalf("readdir backup files: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != prevDXGI.BackupFile {
+		t.Fatalf("unexpected backup files remaining after aborted re-Apply: %v", entries)
+	}
+
+	// Clear the obstacle and re-apply; superseded old backup must be removed after final commit.
+	if err := os.Remove(compPath); err != nil {
+		t.Fatalf("remove blocker dir: %v", err)
+	}
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:     "1091500",
+		GameName:  "Cyberpunk 2077",
+		TargetDir: gameDir,
+		Arch:      inspect.ArchX64,
+		Analysis:  analysis,
+		Plan:      plan,
+	}); err != nil {
+		t.Fatalf("re-Apply after clearing blocker failed: %v", err)
+	}
+
+	updatedManifest, err := LoadManifest(backupsDir, "1091500")
+	if err != nil {
+		t.Fatalf("LoadManifest after re-Apply failed: %v", err)
+	}
+	var newDXGI ManifestFile
+	for _, f := range updatedManifest.Files {
+		if f.RelPath == "dxgi.dll" {
+			newDXGI = f
+			break
+		}
+	}
+	if newDXGI.BackupFile == "" || newDXGI.BackupFile == prevDXGI.BackupFile {
+		t.Fatalf("expected new unique backup filename after drift refresh, got %q (prev %q)", newDXGI.BackupFile, prevDXGI.BackupFile)
+	}
+	if _, err := os.Stat(origBackupPath); !os.IsNotExist(err) {
+		t.Fatalf("expected superseded backup %s to be deleted after final commit, stat err=%v", origBackupPath, err)
+	}
+
+	if _, err := mgr.Restore("1091500"); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+	restoredDXGI, err := os.ReadFile(filepath.Join(gameDir, "dxgi.dll"))
+	if err != nil || !bytes.Equal(restoredDXGI, steamV2) {
+		t.Fatalf("Restore recovered %q (err=%v), want %q", string(restoredDXGI), err, string(steamV2))
+	}
+}
+
+func TestPrefixMovePreservesPreviousUserRegBackupBeforeCommit(t *testing.T) {
+	root, gameDir, backupsDir, mgr, plan, analysis, _, _ := setupDriftTestManager(t)
+
+	prefix1 := filepath.Join(root, "pfx1")
+	prefix2 := filepath.Join(root, "pfx2")
+	if err := os.MkdirAll(prefix1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(prefix2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origReg1 := "WINE REGISTRY Version 2\n\n#arch=win64\n\n[Software\\\\Wine\\\\DllOverrides] 1700000000\n\"dxgi\"=\"builtin\"\n"
+	origReg2 := "WINE REGISTRY Version 2\n\n#arch=win64\n\n[Software\\\\Wine\\\\Drivers] 1700000001\n\"Audio\"=\"pulse\"\n"
+	reg1Path := filepath.Join(prefix1, "user.reg")
+	reg2Path := filepath.Join(prefix2, "user.reg")
+	if err := os.WriteFile(reg1Path, []byte(origReg1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reg2Path, []byte(origReg2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial apply against prefix1.
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefix1,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       plan,
+	}); err != nil {
+		t.Fatalf("initial Apply failed: %v", err)
+	}
+
+	prevManifest, err := LoadManifest(backupsDir, "1091500")
+	if err != nil {
+		t.Fatalf("LoadManifest failed: %v", err)
+	}
+	if prevManifest.UserReg == nil || prevManifest.UserReg.BackupFile != "user.reg.bak" {
+		t.Fatalf("unexpected initial UserReg manifest: %+v", prevManifest.UserReg)
+	}
+	backupDir := filepath.Join(backupsDir, "1091500")
+	origBakPath := filepath.Join(backupDir, prevManifest.UserReg.BackupFile)
+
+	// 1. Simulate failure after prepareUserReg (prefix moved to prefix2) and before transition manifest commit.
+	stagedPlan, err := prepareUserReg(prefix2, plan.DLLOverrides, prevManifest, backupDir, time.Unix(1750000000, 0))
+	if err != nil {
+		t.Fatalf("prepareUserReg failed: %v", err)
+	}
+	if stagedPlan.createdBackupPath == "" || stagedPlan.createdBackupPath == origBakPath {
+		t.Fatalf("expected prefix move to stage a new distinct user.reg backup, got %q (orig %q)", stagedPlan.createdBackupPath, origBakPath)
+	}
+	if stagedPlan.supersededBackupPath != origBakPath {
+		t.Fatalf("supersededBackupPath = %q, want %q", stagedPlan.supersededBackupPath, origBakPath)
+	}
+
+	stager := newFileStager(nil, filepath.Join(backupDir, "files"), nil, 0)
+	stager.trackBackup(stagedPlan.createdBackupPath)
+	stager.trackSupersededBackup(stagedPlan.supersededBackupPath)
+	stager.cleanup(backupDir, prevManifest)
+
+	// Previous prefix's user.reg.bak must remain intact and new staged backup must be removed.
+	gotOrigBak, err := os.ReadFile(origBakPath)
+	if err != nil {
+		t.Fatalf("read original user.reg.bak after aborted prefix move: %v", err)
+	}
+	if string(gotOrigBak) != origReg1 {
+		t.Fatalf("original user.reg.bak was overwritten before commit:\ngot:\n%s\nwant:\n%s", string(gotOrigBak), origReg1)
+	}
+	if _, err := os.Stat(stagedPlan.createdBackupPath); !os.IsNotExist(err) {
+		t.Fatalf("expected aborted staged user.reg backup %s to be cleaned up, err=%v", stagedPlan.createdBackupPath, err)
+	}
+
+	// 2. Full Manager.Apply after prefix move commits the new backup, reverts prefix1, patches prefix2,
+	// removes superseded user.reg.bak, and Restore cleanly restores prefix2.
+	if _, err := mgr.Apply(t.Context(), Request{
+		AppID:      "1091500",
+		GameName:   "Cyberpunk 2077",
+		TargetDir:  gameDir,
+		PrefixPath: prefix2,
+		Arch:       inspect.ArchX64,
+		Analysis:   analysis,
+		Plan:       plan,
+	}); err != nil {
+		t.Fatalf("Apply after prefix move failed: %v", err)
+	}
+
+	movedManifest, err := LoadManifest(backupsDir, "1091500")
+	if err != nil {
+		t.Fatalf("LoadManifest after prefix move failed: %v", err)
+	}
+	if movedManifest.UserReg == nil || movedManifest.UserReg.Path != reg2Path {
+		t.Fatalf("unexpected moved UserReg manifest: %+v", movedManifest.UserReg)
+	}
+	if movedManifest.UserReg.BackupFile == "" || movedManifest.UserReg.BackupFile == "user.reg.bak" {
+		t.Fatalf("expected new unique user.reg backup filename after prefix move, got %q", movedManifest.UserReg.BackupFile)
+	}
+	if _, err := os.Stat(origBakPath); !os.IsNotExist(err) {
+		t.Fatalf("expected superseded user.reg.bak to be deleted after final commit, err=%v", err)
+	}
+	newBakBytes, err := os.ReadFile(filepath.Join(backupDir, movedManifest.UserReg.BackupFile))
+	if err != nil || string(newBakBytes) != origReg2 {
+		t.Fatalf("new user.reg backup mismatch (err=%v): got %q", err, string(newBakBytes))
+	}
+
+	// Old prefix user.reg should be reverted to original builtin override.
+	reg1After, err := os.ReadFile(reg1Path)
+	if err != nil || !strings.Contains(string(reg1After), `"dxgi"="builtin"`) {
+		t.Fatalf("prefix1 user.reg was not reverted after prefix move (err=%v):\n%s", err, string(reg1After))
+	}
+
+	// Restore should revert prefix2 user.reg and remove backupDir cleanly.
+	if _, err := mgr.Restore("1091500"); err != nil {
+		t.Fatalf("Restore after prefix move failed: %v", err)
+	}
+	reg2After, err := os.ReadFile(reg2Path)
+	if err != nil {
+		t.Fatalf("read prefix2 user.reg after restore: %v", err)
+	}
+	if strings.Contains(string(reg2After), `"dxgi"`) {
+		t.Fatalf("prefix2 user.reg still contains dxgi override after restore:\n%s", string(reg2After))
 	}
 }

@@ -137,6 +137,8 @@ func (c *Client) EnsureLumaBundle(ctx context.Context, spec ArtifactSpec, arch i
 	lockPath := filepath.Join(c.CacheDir, ".locks", fmt.Sprintf("luma-%s-%s.lock", prefix, arch))
 	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
+	} else {
+		slog.Warn("failed to acquire Luma bundle lock; continuing unlocked", "path", lockPath, "err", lockErr)
 	}
 
 	if cached, ok := loadCachedLumaBundle(bundleDir, arch, archiveRes.FromCache); ok {

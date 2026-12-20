@@ -287,3 +287,22 @@ func TestPatchUserRegStarPrefixAndCRLF(t *testing.T) {
 		t.Fatalf("RevertUserRegContent mismatch (changed=%v):\ngot:\n%q\nwant:\n%q", revChanged, reverted, original)
 	}
 }
+
+func TestPatchINIContentIgnoresWhitespaceOnlySectionHeader(t *testing.T) {
+	if sec, ok := parseINISectionHeader("[   ]"); ok || sec != "" {
+		t.Fatalf("parseINISectionHeader(\"[   ]\") = (%q, %v), want (\"\", false)", sec, ok)
+	}
+	if sec, ok := parseINISectionHeader("[\t ] ; comment"); ok || sec != "" {
+		t.Fatalf("parseINISectionHeader(\"[\\t ] ; comment\") = (%q, %v), want (\"\", false)", sec, ok)
+	}
+
+	original := "[Plugins]\n[   ]\nLoadReshade = false\n"
+	patched, changed := PatchINIContent(original, OptiScalerINISettings(true))
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	want := "[Plugins]\n[   ]\nLoadReshade = true\n"
+	if patched != want {
+		t.Fatalf("patched = %q, want %q", patched, want)
+	}
+}

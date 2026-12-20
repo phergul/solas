@@ -7,27 +7,29 @@ endif
 PREFIX     ?= $(HOME)/.local
 LIBEXECDIR ?= $(PREFIX)/libexec
 DESTDIR    ?=
-GOARCH     ?= $(shell go env GOARCH)
 
-LDFLAGS := -s -w -X github.com/phergul/solas/internal/app.Version=$(VERSION)
-GOBUILD := CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)"
+BASE_LDFLAGS := -s -w -X github.com/phergul/solas/internal/app.Version=$(VERSION)
+LDFLAGS      := $(BASE_LDFLAGS) -X main.defaultLibexecDir=$(LIBEXECDIR)
+GOBUILD      := CGO_ENABLED=0 go build -trimpath -buildvcs=false
 
 DIST_ARCHES := amd64 arm64
 
 .DEFAULT_GOAL := help
-.PHONY: help ui build completions run scan test lint validate install uninstall dist clean
+.PHONY: help ui build-cli build completions run scan test lint validate install uninstall dist clean
 
 help: ## Show available commands
-	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-11s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 ui: ## Compile Blueprint UI files
 	blueprint-compiler batch-compile internal/ui/blueprint internal/ui/blueprint internal/ui/blueprint/*.blp
 
-build: ui ## Compile Blueprint UI and build bin/solas and bin/solas-gui
-	$(GOBUILD) -o bin/solas ./cmd/solas
-	$(GOBUILD) -o bin/solas-gui ./cmd/solas-gui
+build-cli: ## Build bin/solas CLI binary
+	$(GOBUILD) -ldflags "$(LDFLAGS)" -o bin/solas ./cmd/solas
 
-completions: build ## Generate bash, zsh, and fish shell completions in bin/completions/
+build: build-cli ui ## Compile Blueprint UI and build bin/solas and bin/solas-gui
+	$(GOBUILD) -ldflags "$(BASE_LDFLAGS)" -o bin/solas-gui ./cmd/solas-gui
+
+completions: build-cli ## Generate bash, zsh, and fish shell completions in bin/completions/
 	mkdir -p bin/completions
 	./bin/solas completion bash > bin/completions/solas.bash
 	./bin/solas completion zsh > bin/completions/_solas
@@ -36,7 +38,7 @@ completions: build ## Generate bash, zsh, and fish shell completions in bin/comp
 run: build ## Build and launch the GUI
 	./bin/solas
 
-scan: build ## Build and scan installed Steam games
+scan: build-cli ## Build and scan installed Steam games
 	./bin/solas scan
 
 test: ui ## Run Go tests
@@ -70,14 +72,14 @@ uninstall: ## Remove installed files
 	rm -f $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_solas
 	rm -f $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/solas.fish
 
-dist: completions ## Build release tarballs and SHA256SUMS in dist/
+dist: ui completions ## Build release tarballs and SHA256SUMS in dist/
 	rm -rf dist
 	@set -e; for arch in $(DIST_ARCHES); do \
 		name=solas-$(VERSION)-linux-$$arch; \
 		root=dist/$$name; \
 		echo "==> $$name"; \
-		GOOS=linux GOARCH=$$arch $(GOBUILD) -o $$root/bin/solas ./cmd/solas; \
-		GOOS=linux GOARCH=$$arch $(GOBUILD) -o $$root/libexec/solas-gui ./cmd/solas-gui; \
+		GOOS=linux GOARCH=$$arch $(GOBUILD) -ldflags "$(BASE_LDFLAGS)" -o $$root/bin/solas ./cmd/solas; \
+		GOOS=linux GOARCH=$$arch $(GOBUILD) -ldflags "$(BASE_LDFLAGS)" -o $$root/libexec/solas-gui ./cmd/solas-gui; \
 		install -Dm644 data/$(APP_ID).desktop $$root/share/applications/$(APP_ID).desktop; \
 		install -Dm644 data/$(APP_ID).metainfo.xml $$root/share/metainfo/$(APP_ID).metainfo.xml; \
 		install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $$root/share/icons/hicolor/scalable/apps/$(APP_ID).svg; \

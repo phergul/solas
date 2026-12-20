@@ -27,6 +27,8 @@ func newScanCmd(opts *cliOptions) *cobra.Command {
 		Long:    scanLong,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			defer initCLILogging()()
+
 			ctx, stop := cliContext()
 			defer stop()
 
@@ -37,6 +39,9 @@ func newScanCmd(opts *cliOptions) *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			if asJSON {
+				if entries == nil {
+					entries = []app.ScannedGame{}
+				}
 				return emitJSON(out, entries)
 			}
 

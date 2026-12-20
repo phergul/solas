@@ -273,7 +273,7 @@ func (c *detailControls) populateTargetExe(selectedRel string, analysis inspect.
 	}
 	c.targetExeChildRows = nil
 	c.targetExeRadios = nil
-	c.targetExeToggleCbs = nil
+	clear(c.targetExeByPtr)
 
 	selectedRel = config.NormalizeRelPath(selectedRel)
 	c.userTargetExeOverride = selectedRel
@@ -338,6 +338,10 @@ func (c *detailControls) populateTargetExe(selectedRel string, analysis inspect.
 		selectedIdx = len(opts) - 1
 	}
 
+	if c.targetExeByPtr == nil {
+		c.targetExeByPtr = make(map[uintptr]string, len(opts))
+	}
+
 	var groupRadio *gtk.CheckButton
 	for i, opt := range opts {
 		row := adw.NewActionRow()
@@ -356,17 +360,8 @@ func (c *detailControls) populateTargetExe(selectedRel string, analysis inspect.
 			radio.SetActive(true)
 		}
 
-		val := opt.value
-		cb := func(btn gtk.CheckButton) {
-			if c.populating || !btn.GetActive() {
-				return
-			}
-			c.userTargetExeOverride = val
-			c.syncTargetExeSubtitle(val)
-			c.emitChanged()
-		}
-		c.targetExeToggleCbs = append(c.targetExeToggleCbs, &cb)
-		radio.ConnectToggled(&cb)
+		c.targetExeByPtr[radio.GoPointer()] = opt.value
+		radio.ConnectToggled(&c.cbTargetExeToggled)
 
 		row.AddPrefix(&radio.Widget)
 		row.SetActivatableWidget(&radio.Widget)

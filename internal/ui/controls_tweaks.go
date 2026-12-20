@@ -251,7 +251,7 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		for i, opt := range def.Options {
 			labels[i] = opt.Label
 		}
-		row.SetModel(gtk.NewStringList(labels))
+		setComboStringList(row, labels)
 		configureDescendantPopovers(&row.Widget, gtk.AlignEndValue)
 		tw.combo = row
 		tb.owner.connectProp(&row.Object, "selected", func() {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/fetch"
 )
 
@@ -43,11 +44,8 @@ func newShadersInstallCmd(opts *cliOptions) *cobra.Command {
 				return runtimeErr("load shader catalog: %v", err)
 			}
 
-			var (
-				allResults []fetch.ShaderInstallResult
-				seenPacks  = make(map[string]bool)
-				resIdxByID = make(map[string]int)
-			)
+			packs := make([]catalog.ShaderPack, 0, len(args))
+			seenPacks := make(map[string]bool, len(args))
 			for _, query := range args {
 				pack, ok := idx.FindShaderPack(query)
 				if !ok {
@@ -58,7 +56,12 @@ func newShadersInstallCmd(opts *cliOptions) *cobra.Command {
 					continue
 				}
 				seenPacks[packKey] = true
+				packs = append(packs, pack)
+			}
 
+			allResults := make([]fetch.ShaderInstallResult, 0, len(packs))
+			resIdxByID := make(map[string]int, len(packs))
+			for _, pack := range packs {
 				results, err := store.InstallWithRequired(ctx, pack, idx.ShaderPacks)
 				if err != nil {
 					return runtimeErr("%s: %v", pack.Name, err)
@@ -126,37 +129,49 @@ func newShadersRemoveCmd(opts *cliOptions) *cobra.Command {
 				return runtimeErr("%v", err)
 			}
 
+			type removeTarget struct {
+				id   string
+				name string
+			}
+			targets := make([]removeTarget, 0, len(args))
+			seenIDs := make(map[string]bool, len(args))
+			for _, query := range args {
+				trimmed := strings.TrimSpace(query)
+				if trimmed == "" {
+					return runtimeErr("%v: empty pack ID", fetch.ErrShaderPackNotInstalled)
+				}
+				var matched *fetch.InstalledShaderPack
+				for i := range installed {
+					if strings.EqualFold(installed[i].ID, trimmed) || strings.EqualFold(installed[i].Name, trimmed) {
+						matched = &installed[i]
+						break
+					}
+				}
+				if matched == nil {
+					return runtimeErr("%v: %s", fetch.ErrShaderPackNotInstalled, trimmed)
+				}
+				key := strings.ToLower(matched.ID)
+				if seenIDs[key] {
+					continue
+				}
+				seenIDs[key] = true
+				targets = append(targets, removeTarget{id: matched.ID, name: matched.Name})
+			}
+
 			type removeResult struct {
 				ID           string `json:"id"`
 				Name         string `json:"name"`
 				RemovedFiles int    `json:"removed_files"`
 			}
-			var results []removeResult
-			seenIDs := make(map[string]bool)
-
-			for _, query := range args {
-				targetID := strings.TrimSpace(query)
-				targetName := targetID
-				for _, inst := range installed {
-					if strings.EqualFold(inst.ID, targetID) || strings.EqualFold(inst.Name, targetID) {
-						targetID = inst.ID
-						targetName = inst.Name
-						break
-					}
-				}
-				key := strings.ToLower(targetID)
-				if seenIDs[key] {
-					continue
-				}
-				seenIDs[key] = true
-
-				removed, err := store.Remove(targetID)
+			results := make([]removeResult, 0, len(targets))
+			for _, target := range targets {
+				removed, err := store.Remove(target.id)
 				if err != nil {
 					return runtimeErr("%v", err)
 				}
 				results = append(results, removeResult{
-					ID:           targetID,
-					Name:         targetName,
+					ID:           target.id,
+					Name:         target.name,
 					RemovedFiles: removed,
 				})
 			}

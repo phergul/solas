@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -187,9 +188,12 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	unlock, lockErr := config.AcquireFileLock(c.CachePath + ".lock")
+	lockPath := c.CachePath + ".lock"
+	unlock, lockErr := config.AcquireFileLock(lockPath)
 	if lockErr == nil {
 		defer unlock()
+	} else {
+		slog.Warn("failed to acquire catalog lock; continuing unlocked", "path", lockPath, "err", lockErr)
 	}
 
 	prev, _ := c.Load()
@@ -217,126 +221,115 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		return prev.Sources[source].ETag
 	}
 
-	var (
-		rs          []Release
-		rsETag      string
-		rsNotMod    bool
-		rsErr       error
-		opti        []Release
-		optiETag    string
-		optiNotMod  bool
-		optiErr     error
-		sk          []Release
-		skETag      string
-		skNotMod    bool
-		skErr       error
-		mods        []RenoDXMod
-		modsETag    string
-		modsNotMod  bool
-		modsErr     error
-		assets      []RenoDXAsset
-		assetsETag  string
-		assetsNoMod bool
-		assetsErr   error
-		luma        []LumaAsset
-		lumaETag    string
-		lumaNotMod  bool
-		lumaErr     error
-		shaders     []ShaderPack
-		shadersETag string
-		shadersNoM  bool
-		shadersErr  error
-		wg          sync.WaitGroup
-	)
+	type sourceTask struct {
+		key   string
+		label string
+		run   func() (etag string, notMod bool, hasNewData bool, apply func(), err error)
+	}
 
-	wg.Go(func() {
-		rs, rsETag, rsNotMod, rsErr = c.fetchReShadeReleasesConditional(ctx, etagFor(sourceReShade, len(prev.ReShade) > 0))
-	})
-	wg.Go(func() {
-		opti, optiETag, optiNotMod, optiErr = c.fetchOptiScalerReleasesConditional(ctx, etagFor(sourceOptiScaler, len(prev.OptiScaler) > 0))
-	})
-	wg.Go(func() {
-		sk, skETag, skNotMod, skErr = c.fetchSpecialKReleasesConditional(ctx, etagFor(sourceSpecialK, len(prev.SpecialK) > 0))
-	})
-	wg.Go(func() {
-		mods, modsETag, modsNotMod, modsErr = c.fetchRenoDXModsConditional(ctx, etagFor(sourceRenoDXMods, len(prev.RenoDX) > 0))
-	})
-	wg.Go(func() {
-		assets, assetsETag, assetsNoMod, assetsErr = c.fetchRenoDXSnapshotAssetsConditional(ctx, etagFor(sourceRenoDXAssets, len(prev.RenoDXAssets) > 0))
-	})
-	wg.Go(func() {
-		luma, lumaETag, lumaNotMod, lumaErr = c.fetchLumaAssetsConditional(ctx, etagFor(sourceLuma, len(prev.Luma) > 0))
-	})
-	wg.Go(func() {
-		shaders, shadersETag, shadersNoM, shadersErr = c.fetchShaderPacksConditional(ctx, etagFor(sourceShaderPacks, len(prev.ShaderPacks) > 0))
-	})
+	tasks := []sourceTask{
+		{
+			key:   sourceReShade,
+			label: "reshade releases",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchReShadeReleasesConditional(ctx, etagFor(sourceReShade, len(prev.ReShade) > 0))
+				return etag, notMod, len(items) > 0, func() { next.ReShade = items }, err
+			},
+		},
+		{
+			key:   sourceOptiScaler,
+			label: "optiscaler releases",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchOptiScalerReleasesConditional(ctx, etagFor(sourceOptiScaler, len(prev.OptiScaler) > 0))
+				return etag, notMod, len(items) > 0, func() { next.OptiScaler = items }, err
+			},
+		},
+		{
+			key:   sourceSpecialK,
+			label: "specialk releases",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchSpecialKReleasesConditional(ctx, etagFor(sourceSpecialK, len(prev.SpecialK) > 0))
+				return etag, notMod, len(items) > 0, func() { next.SpecialK = items }, err
+			},
+		},
+		{
+			key:   sourceRenoDXMods,
+			label: "renodx mods index",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchRenoDXModsConditional(ctx, etagFor(sourceRenoDXMods, len(prev.RenoDX) > 0))
+				return etag, notMod, len(items) > 0, func() { next.RenoDX = items }, err
+			},
+		},
+		{
+			key:   sourceRenoDXAssets,
+			label: "renodx snapshot assets",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchRenoDXSnapshotAssetsConditional(ctx, etagFor(sourceRenoDXAssets, len(prev.RenoDXAssets) > 0))
+				return etag, notMod, len(items) > 0, func() { next.RenoDXAssets = items }, err
+			},
+		},
+		{
+			key:   sourceLuma,
+			label: "luma releases",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchLumaAssetsConditional(ctx, etagFor(sourceLuma, len(prev.Luma) > 0))
+				return etag, notMod, len(items) > 0, func() { next.Luma = items }, err
+			},
+		},
+		{
+			key:   sourceShaderPacks,
+			label: "reshade shader packs",
+			run: func() (string, bool, bool, func(), error) {
+				items, etag, notMod, err := c.fetchShaderPacksConditional(ctx, etagFor(sourceShaderPacks, len(prev.ShaderPacks) > 0))
+				return etag, notMod, len(items) > 0, func() { next.ShaderPacks = items }, err
+			},
+		},
+	}
+
+	type sourceResult struct {
+		key        string
+		label      string
+		etag       string
+		notMod     bool
+		hasNewData bool
+		apply      func()
+		err        error
+	}
+	results := make([]sourceResult, len(tasks))
+	var wg sync.WaitGroup
+	for i, task := range tasks {
+		wg.Go(func() {
+			etag, notMod, hasNewData, applyFn, err := task.run()
+			results[i] = sourceResult{
+				key:        task.key,
+				label:      task.label,
+				etag:       etag,
+				notMod:     notMod,
+				hasNewData: hasNewData,
+				apply:      applyFn,
+				err:        err,
+			}
+		})
+	}
 	wg.Wait()
 
 	var errs []error
-	if rsErr != nil {
-		errs = append(errs, fmt.Errorf("reshade releases: %w", rsErr))
-	} else {
-		if !rsNotMod && len(rs) > 0 {
-			next.ReShade = rs
+	for _, r := range results {
+		if r.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", r.label, r.err))
+			continue
 		}
-		next.Sources[sourceReShade] = SourceState{UpdatedAt: now, ETag: rsETag}
+		if r.notMod {
+			next.Sources[r.key] = SourceState{UpdatedAt: now, ETag: r.etag}
+			continue
+		}
+		if r.hasNewData {
+			r.apply()
+			next.Sources[r.key] = SourceState{UpdatedAt: now, ETag: r.etag}
+		}
 	}
 
-	if optiErr != nil {
-		errs = append(errs, fmt.Errorf("optiscaler releases: %w", optiErr))
-	} else {
-		if !optiNotMod && len(opti) > 0 {
-			next.OptiScaler = opti
-		}
-		next.Sources[sourceOptiScaler] = SourceState{UpdatedAt: now, ETag: optiETag}
-	}
-
-	if skErr != nil {
-		errs = append(errs, fmt.Errorf("specialk releases: %w", skErr))
-	} else {
-		if !skNotMod && len(sk) > 0 {
-			next.SpecialK = sk
-		}
-		next.Sources[sourceSpecialK] = SourceState{UpdatedAt: now, ETag: skETag}
-	}
-
-	if modsErr != nil {
-		errs = append(errs, fmt.Errorf("renodx mods index: %w", modsErr))
-	} else {
-		if !modsNotMod && len(mods) > 0 {
-			next.RenoDX = mods
-		}
-		next.Sources[sourceRenoDXMods] = SourceState{UpdatedAt: now, ETag: modsETag}
-	}
-
-	if assetsErr != nil {
-		errs = append(errs, fmt.Errorf("renodx snapshot assets: %w", assetsErr))
-	} else {
-		if !assetsNoMod && len(assets) > 0 {
-			next.RenoDXAssets = assets
-		}
-		next.Sources[sourceRenoDXAssets] = SourceState{UpdatedAt: now, ETag: assetsETag}
-	}
-
-	if lumaErr != nil {
-		errs = append(errs, fmt.Errorf("luma releases: %w", lumaErr))
-	} else {
-		if !lumaNotMod && len(luma) > 0 {
-			next.Luma = luma
-		}
-		next.Sources[sourceLuma] = SourceState{UpdatedAt: now, ETag: lumaETag}
-	}
-
-	if shadersErr != nil {
-		errs = append(errs, fmt.Errorf("reshade shader packs: %w", shadersErr))
-	} else {
-		if !shadersNoM && len(shaders) > 0 {
-			next.ShaderPacks = shaders
-		}
-		next.Sources[sourceShaderPacks] = SourceState{UpdatedAt: now, ETag: shadersETag}
-	}
-
-	if len(errs) == 7 {
+	if len(errs) == len(tasks) {
 		return prev, errors.Join(errs...)
 	}
 
@@ -482,9 +475,7 @@ func validateCatalogURL(rawURL string) error {
 }
 
 func noDowngradeHTTPClient(hc *http.Client) *http.Client {
-	if hc.CheckRedirect != nil {
-		return hc
-	}
+	origCheckRedirect := hc.CheckRedirect
 	clone := *hc
 	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -496,7 +487,13 @@ func noDowngradeHTTPClient(hc *http.Client) *http.Client {
 		if len(via) > 0 && !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
 			req.Header.Del("Authorization")
 		}
-		return validateCatalogURL(req.URL.String())
+		if err := validateCatalogURL(req.URL.String()); err != nil {
+			return err
+		}
+		if origCheckRedirect != nil {
+			return origCheckRedirect(req, via)
+		}
+		return nil
 	}
 	return &clone
 }

@@ -380,14 +380,22 @@ func vulkanLayerDirs(home string) []string {
 	}
 
 	dataHome := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
-	if dataHome == "" && home != "" {
-		dataHome = filepath.Join(home, ".local", "share")
+	if !filepath.IsAbs(dataHome) {
+		if home != "" {
+			dataHome = filepath.Join(home, ".local", "share")
+		} else {
+			dataHome = ""
+		}
 	}
 	addVulkanRoot(dataHome)
 
 	configHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
-	if configHome == "" && home != "" {
-		configHome = filepath.Join(home, ".config")
+	if !filepath.IsAbs(configHome) {
+		if home != "" {
+			configHome = filepath.Join(home, ".config")
+		} else {
+			configHome = ""
+		}
 	}
 	addVulkanRoot(configHome)
 

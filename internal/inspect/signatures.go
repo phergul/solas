@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -173,7 +174,7 @@ func isGodotPCKFile(path string) bool {
 	}
 	defer f.Close()
 	var magic [4]byte
-	if _, err := f.Read(magic[:]); err != nil {
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		return false
 	}
 	return magic[0] == 'G' && magic[1] == 'D' && magic[2] == 'P' && magic[3] == 'C'

@@ -26,10 +26,6 @@ const (
 const rootLong = `Linux-native graphics mod and Steam Proton launch manager.
 Run without arguments to launch the GTK4 / Libadwaita GUI.`
 
-func init() {
-	cobra.EnableCommandSorting = false
-}
-
 type cliOptions struct {
 	colorMode string
 }
@@ -55,6 +51,7 @@ func runtimeErr(format string, args ...any) error {
 }
 
 func newRootCmd(opts *cliOptions, stdout, stderr io.Writer) *cobra.Command {
+	cobra.EnableCommandSorting = false
 	var showVersion bool
 
 	root := &cobra.Command{
@@ -114,7 +111,7 @@ func newRootCmd(opts *cliOptions, stdout, stderr io.Writer) *cobra.Command {
 		newPreviewCmd(opts),
 		newApplyCmd(opts),
 		newRestoreCmd(opts),
-		newRunCmd(),
+		newRunCmd(opts),
 		newHookCmd(opts),
 		newUnhookCmd(opts),
 		newShadersCmd(opts),
@@ -134,6 +131,14 @@ func newRootCmd(opts *cliOptions, stdout, stderr io.Writer) *cobra.Command {
 	}
 
 	return root
+}
+
+func parseAppIDArg(raw string) (string, error) {
+	appID, err := config.ValidateAppID(raw)
+	if err != nil {
+		return "", usageErr("%v", err)
+	}
+	return appID, nil
 }
 
 func openConfigStore(configDir string) (*config.Store, error) {

@@ -109,6 +109,21 @@ func (e *errorDialog) presentOn(parent *gtk.Widget, heading, summary, details st
 }
 
 func (e *errorDialog) showNow(item queuedError) {
+	parent := item.parent
+	if parent == nil || !parent.GetMapped() {
+		if e.defaultParent != nil {
+			parent = &e.defaultParent.Widget
+		} else {
+			parent = nil
+		}
+	}
+	if parent == nil {
+		if e.notifyToast != nil {
+			e.notifyToast(item.heading + ": " + item.details)
+		}
+		return
+	}
+
 	dlg := adw.NewAlertDialog(item.heading, item.summary)
 	dlg.SetPreferWideLayout(true)
 
@@ -152,5 +167,5 @@ func (e *errorDialog) showNow(item queuedError) {
 	e.activeDetails = details
 	e.activeCanOpenLog = canOpenLog
 	dlg.ConnectResponse(&e.cbResponse)
-	dlg.Present(item.parent)
+	dlg.Present(parent)
 }

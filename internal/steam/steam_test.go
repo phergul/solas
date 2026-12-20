@@ -315,6 +315,84 @@ func TestStateFlagsAndProtonToolFilter(t *testing.T) {
 	}
 }
 
+func TestScanAndFindLocalConfigWithGlobMetacharactersInPath(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "Steam [2]")
+	extraLib := filepath.Join(base, "Games [2]")
+
+	mustMkdirAll(t, filepath.Join(root, "steamapps", "common", "Bracket Game"))
+	mustMkdirAll(t, filepath.Join(extraLib, "steamapps", "common", "Drive Game"))
+
+	vdfContent := `"libraryfolders"
+{
+	"0"
+	{
+		"path"		"` + root + `"
+	}
+	"1"
+	{
+		"path"		"` + extraLib + `"
+	}
+}`
+	writeTestFile(t, filepath.Join(root, "steamapps", "libraryfolders.vdf"), vdfContent)
+	writeTestFile(t, filepath.Join(root, "steamapps", "appmanifest_1001.acf"), `"AppState"
+{
+	"appid" "1001"
+	"name" "Bracket Game"
+	"installdir" "Bracket Game"
+	"StateFlags" "4"
+}`)
+	writeTestFile(t, filepath.Join(extraLib, "steamapps", "appmanifest_2002.acf"), `"AppState"
+{
+	"appid" "2002"
+	"name" "Drive Game"
+	"installdir" "Drive Game"
+	"StateFlags" "4"
+}`)
+	localCfg := `"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"1001"
+					{
+						"LaunchOptions"		"solas run -- %command%"
+					}
+				}
+			}
+		}
+	}
+}`
+	writeTestFile(t, filepath.Join(root, "userdata", "987654", "config", "localconfig.vdf"), localCfg)
+
+	paths, err := FindLocalConfigPaths(root)
+	if err != nil {
+		t.Fatalf("FindLocalConfigPaths(%q) failed: %v", root, err)
+	}
+	if len(paths) != 1 || !strings.Contains(paths[0], "Steam [2]") {
+		t.Fatalf("FindLocalConfigPaths(%q) = %v, want 1 match under Steam [2]", root, paths)
+	}
+
+	games, err := ScanRoot(root)
+	if err != nil {
+		t.Fatalf("ScanRoot(%q) failed: %v", root, err)
+	}
+	if len(games) != 2 {
+		t.Fatalf("ScanRoot(%q) found %d games (%+v), want 2", root, len(games), games)
+	}
+	if games[0].AppID != "1001" || games[0].LaunchOptions != "solas run -- %command%" {
+		t.Errorf("unexpected game[0]: %+v", games[0])
+	}
+	if games[1].AppID != "2002" || games[1].Name != "Drive Game" {
+		t.Errorf("unexpected game[1]: %+v", games[1])
+	}
+}
+
 func mustMkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {

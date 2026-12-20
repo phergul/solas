@@ -257,7 +257,11 @@ func parseINISectionHeader(trimmed string) (string, bool) {
 	if rest != "" && !strings.HasPrefix(rest, ";") && !strings.HasPrefix(rest, "#") {
 		return "", false
 	}
-	return strings.TrimSpace(trimmed[1:closeIdx]), true
+	sec := strings.TrimSpace(trimmed[1:closeIdx])
+	if sec == "" {
+		return "", false
+	}
+	return sec, true
 }
 
 // parseINIKeyValue splits "Key = Value ; comment" preserving exact key text,

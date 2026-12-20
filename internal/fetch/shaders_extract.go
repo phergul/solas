@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/phergul/solas/internal/catalog"
+	"github.com/phergul/solas/internal/config"
 )
 
 func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.ShaderPack) (files []string, rollback func(), cleanup func(), err error) {
@@ -415,7 +416,11 @@ func writeFileStreamAtomic(r io.Reader, destPath string, limit int64) (int64, er
 		_ = tmp.Close()
 		return 0, fmt.Errorf("file exceeds size limit of %d bytes", limit)
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
+		_ = tmp.Close()
+		return 0, err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return 0, err
 	}

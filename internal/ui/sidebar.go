@@ -212,6 +212,7 @@ func (s *Sidebar) setupListView() {
 		if obj == nil {
 			return
 		}
+		defer obj.Unref()
 		appID := gtk.StringObjectNewFromInternalPtr(obj.GoPointer()).GetString()
 		s.bindRowWidgets(rw, appID)
 	}

@@ -1,10 +1,13 @@
 package catalog
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -279,5 +282,125 @@ func TestCatalogETag304RateLimitAndNoRefreshAmplification(t *testing.T) {
 	_, _, _, err := client.doGetConditional(t.Context(), srv.URL+"/ratelimit", "application/json", "")
 	if err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
 		t.Fatalf("expected rate-limit error mentioning GITHUB_TOKEN, got %v", err)
+	}
+}
+
+func TestRefreshEmpty200PreservesPreviousDataAndETag(t *testing.T) {
+	var returnEmpty atomic.Bool
+	var lastIfNoneMatch atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/reshade" {
+			lastIfNoneMatch.Store(r.Header.Get("If-None-Match"))
+			if returnEmpty.Load() {
+				w.Header().Set("ETag", `"etag-empty"`)
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			w.Header().Set("ETag", `"etag-good"`)
+			_, _ = w.Write([]byte(`[{"name": "v6.4.1"}]`))
+			return
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	client := NewClient(filepath.Join(t.TempDir(), "catalog.json"))
+	client.HTTPClient = srv.Client()
+	client.ReShadeTagsURL = srv.URL + "/reshade"
+	client.OptiScalerReleasesURL = srv.URL + "/err"
+	client.SpecialKReleasesURL = srv.URL + "/err"
+	client.RenoDXModsURL = srv.URL + "/err"
+	client.RenoDXSnapshotURL = srv.URL + "/err"
+	client.LumaReleasesURL = srv.URL + "/err"
+	client.ShaderPacksURL = srv.URL + "/err"
+
+	idx1, _ := client.Refresh(t.Context())
+	if len(idx1.ReShade) != 1 || idx1.Sources[sourceReShade].ETag != `"etag-good"` {
+		t.Fatalf("initial refresh unexpected: reshade=%+v source=%+v", idx1.ReShade, idx1.Sources[sourceReShade])
+	}
+	origUpdatedAt := idx1.Sources[sourceReShade].UpdatedAt
+
+	// Second refresh returns HTTP 200 with empty list and a new ETag: previous data and ETag/UpdatedAt must be preserved.
+	returnEmpty.Store(true)
+	idx2, _ := client.Refresh(t.Context())
+	if len(idx2.ReShade) != 1 || idx2.ReShade[0].Version != "6.4.1" {
+		t.Fatalf("empty 200 clobbered previous ReShade data: %+v", idx2.ReShade)
+	}
+	if idx2.Sources[sourceReShade].ETag != `"etag-good"` {
+		t.Fatalf("empty 200 overwrote ETag: got %q, want %q", idx2.Sources[sourceReShade].ETag, `"etag-good"`)
+	}
+	if !idx2.Sources[sourceReShade].UpdatedAt.Equal(origUpdatedAt) {
+		t.Fatalf("empty 200 overwrote UpdatedAt: got %v, want %v", idx2.Sources[sourceReShade].UpdatedAt, origUpdatedAt)
+	}
+
+	// Third refresh should send the preserved good ETag, not the empty-200 ETag.
+	returnEmpty.Store(false)
+	_, _ = client.Refresh(t.Context())
+	if got, _ := lastIfNoneMatch.Load().(string); got != `"etag-good"` {
+		t.Fatalf("If-None-Match = %q, want %q", got, `"etag-good"`)
+	}
+}
+
+type catalogRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f catalogRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestNoDowngradeHTTPClientWrapsCallerCheckRedirectAndStripsAuth(t *testing.T) {
+	var customCalled atomic.Bool
+	var forwardedAuth atomic.Value
+
+	baseClient := &http.Client{
+		Transport: catalogRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := func(status int, body string, loc string) *http.Response {
+				h := make(http.Header)
+				if loc != "" {
+					h.Set("Location", loc)
+				}
+				return &http.Response{
+					StatusCode: status,
+					Header:     h,
+					Body:       io.NopCloser(bytes.NewBufferString(body)),
+				}
+			}
+			switch r.URL.String() {
+			case "https://api.github.com/downgrade":
+				return resp(http.StatusFound, "", "http://api.github.com/insecure"), nil
+			case "https://api.github.com/crosshost":
+				return resp(http.StatusFound, "", "https://objects.githubusercontent.com/final"), nil
+			case "https://objects.githubusercontent.com/final":
+				forwardedAuth.Store(r.Header.Get("Authorization"))
+				return resp(http.StatusOK, "ok", ""), nil
+			default:
+				return resp(http.StatusNotFound, "", ""), nil
+			}
+		}),
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			customCalled.Store(true)
+			return nil
+		},
+	}
+
+	wrapped := noDowngradeHTTPClient(baseClient)
+
+	reqDown, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.github.com/downgrade", nil)
+	if resp, err := wrapped.Do(reqDown); err == nil {
+		resp.Body.Close()
+		t.Fatalf("expected HTTPS downgrade redirect to be rejected even with custom CheckRedirect")
+	}
+
+	reqCross, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.github.com/crosshost", nil)
+	reqCross.Header.Set("Authorization", "Bearer secret-token")
+	respCross, err := wrapped.Do(reqCross)
+	if err != nil {
+		t.Fatalf("cross-host HTTPS redirect failed: %v", err)
+	}
+	respCross.Body.Close()
+	if !customCalled.Load() {
+		t.Fatalf("expected caller CheckRedirect to be invoked on valid redirect")
+	}
+	if got, _ := forwardedAuth.Load().(string); got != "" {
+		t.Fatalf("Authorization header leaked across hosts: %q", got)
 	}
 }

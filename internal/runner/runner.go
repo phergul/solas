@@ -228,8 +228,8 @@ func checkExecutable(path string) error {
 	if fi.IsDir() {
 		return syscall.EISDIR
 	}
-	if fi.Mode().Perm()&0o111 == 0 {
-		return os.ErrPermission
+	if err := syscall.Access(path, 0x1); err != nil {
+		return err
 	}
 	return nil
 }

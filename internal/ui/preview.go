@@ -344,20 +344,6 @@ func (p *detailPreview) renderInspection(entry GameEntry, targetExeOverride stri
 	p.targetDir = strings.TrimSpace(analysis.TargetDir)
 	p.installDir = strings.TrimSpace(game.InstallDir)
 	p.prefixPath = strings.TrimSpace(game.PrefixPath)
-	if p.btnCopyExistingOpts != nil {
-		p.cbCopyExistingOpts = func(_ gtk.Button) {
-			if p.existingLaunchOpts == "" {
-				return
-			}
-			if p.btnExistingOpts != nil {
-				p.btnExistingOpts.Popdown()
-			}
-			if copyToClipboard(p.existingLaunchOpts) && p.notifyToast != nil {
-				p.notifyToast("Copied existing Steam launch options")
-			}
-		}
-		p.btnCopyExistingOpts.ConnectClicked(&p.cbCopyExistingOpts)
-	}
 	if p.btnOpenTargetDir != nil {
 		p.btnOpenTargetDir.SetSensitive(p.openPath != nil && p.targetDir != "")
 	}

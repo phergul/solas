@@ -129,15 +129,19 @@ func (s *ShaderStore) ListInstalled() ([]InstalledShaderPack, error) {
 func (s *ShaderStore) Install(ctx context.Context, pack catalog.ShaderPack) (ShaderInstallResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unlock, lockErr := s.lockStore()
-	if lockErr == nil {
-		defer unlock()
-	}
+	unlock := s.lockStore()
+	defer unlock()
 	return s.installLocked(ctx, pack)
 }
 
-func (s *ShaderStore) lockStore() (func(), error) {
-	return config.AcquireFileLock(filepath.Join(s.Dir, ".solas-shaders.lock"))
+func (s *ShaderStore) lockStore() func() {
+	lockPath := filepath.Join(s.Dir, ".solas-shaders.lock")
+	unlock, lockErr := config.AcquireFileLock(lockPath)
+	if lockErr != nil {
+		slog.Warn("failed to acquire shader store lock; continuing unlocked", "path", lockPath, "err", lockErr)
+		return func() {}
+	}
+	return unlock
 }
 
 func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack) (ShaderInstallResult, error) {
@@ -269,10 +273,8 @@ func (s *ShaderStore) installLocked(ctx context.Context, pack catalog.ShaderPack
 func (s *ShaderStore) InstallWithRequired(ctx context.Context, pack catalog.ShaderPack, catalogPacks []catalog.ShaderPack) ([]ShaderInstallResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unlock, lockErr := s.lockStore()
-	if lockErr == nil {
-		defer unlock()
-	}
+	unlock := s.lockStore()
+	defer unlock()
 
 	manifest, err := s.loadManifestLocked()
 	if err != nil {
@@ -318,10 +320,8 @@ func (s *ShaderStore) Remove(packID string) (int, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unlock, lockErr := s.lockStore()
-	if lockErr == nil {
-		defer unlock()
-	}
+	unlock := s.lockStore()
+	defer unlock()
 
 	manifest, err := s.loadManifestLocked()
 	if err != nil {

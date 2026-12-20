@@ -262,7 +262,11 @@ func (p *OptiScalerProvider) Resolve(ctx context.Context, rctx ResolveContext, f
 			})
 		}
 		for _, pf := range spoofFiles {
-			if path, ok, err := lookupOverrideStrict(rctx.Overrides, pf, p.ID(), p.DisplayName()); err == nil && ok {
+			path, ok, err := lookupOverrideStrict(rctx.Overrides, pf, p.ID(), p.DisplayName())
+			if err != nil {
+				return nil, err
+			}
+			if ok {
 				resolved = append(resolved, ResolvedFile{
 					RelPath:  pf.Filename,
 					SrcPath:  path,
@@ -286,6 +290,7 @@ func (p *OptiScalerProvider) Resolve(ctx context.Context, rctx ResolveContext, f
 				Role:     pf.Role,
 			})
 		}
+		hasSpoofNVAPI := false
 		for _, pf := range spoofFiles {
 			if bundle.FakeNVAPIDLL != "" {
 				resolved = append(resolved, ResolvedFile{
@@ -294,6 +299,9 @@ func (p *OptiScalerProvider) Resolve(ctx context.Context, rctx ResolveContext, f
 					Provider: p.ID(),
 					Role:     pf.Role,
 				})
+				if strings.EqualFold(pf.Filename, "nvapi64.dll") {
+					hasSpoofNVAPI = true
+				}
 			}
 		}
 		for _, compName := range slices.Sorted(maps.Keys(bundle.CompanionDLLs)) {
@@ -304,7 +312,7 @@ func (p *OptiScalerProvider) Resolve(ctx context.Context, rctx ResolveContext, f
 				Role:     "companion",
 			})
 		}
-		if rctx.Plan.OptiScalerDLSSSpoof && bundle.FakeNVAPIDLL != "" {
+		if rctx.Plan.OptiScalerDLSSSpoof && bundle.FakeNVAPIDLL != "" && !hasSpoofNVAPI {
 			resolved = append(resolved, ResolvedFile{
 				RelPath:  "nvapi64.dll",
 				SrcPath:  bundle.FakeNVAPIDLL,

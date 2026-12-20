@@ -766,3 +766,129 @@ func TestInspectCacheIncludesExtractedBytes(t *testing.T) {
 		t.Fatalf("TotalBytes = %d, want 350 (100 top-level + 250 extracted)", summary.TotalBytes)
 	}
 }
+
+func TestEnsureExtractedDLLRequiresValidSidecar(t *testing.T) {
+	dllBytes := buildMinimalPE(true, "reshade-64-sidecar-test")
+	client := NewClient(t.TempDir())
+	archiveRes := Result{
+		Path:      filepath.Join(client.CacheDir, "dummy.exe"),
+		SHA256:    sha256Hex([]byte("archive-content")),
+		FromCache: true,
+	}
+
+	var extractCalls atomic.Int32
+	extractFn := func(destPath string) (string, error) {
+		extractCalls.Add(1)
+		return extractReaderAtomic(bytes.NewReader(dllBytes), "ReShade64.dll", destPath, maxExtractedDLLCap, nil)
+	}
+
+	// 1. Initial extraction writes DLL and sidecar.
+	res1, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn)
+	if err != nil {
+		t.Fatalf("initial ensureExtractedDLL failed: %v", err)
+	}
+	if extractCalls.Load() != 1 {
+		t.Fatalf("extractCalls = %d, want 1", extractCalls.Load())
+	}
+
+	// 2. Valid sidecar hits cache without re-extracting.
+	if _, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn); err != nil {
+		t.Fatalf("cached ensureExtractedDLL failed: %v", err)
+	}
+	if extractCalls.Load() != 1 {
+		t.Fatalf("extractCalls after cache hit = %d, want 1", extractCalls.Load())
+	}
+
+	// 3. Missing sidecar MUST trigger re-extraction.
+	if err := os.Remove(sidecarPath(res1.Path)); err != nil {
+		t.Fatalf("remove sidecar: %v", err)
+	}
+	if _, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn); err != nil {
+		t.Fatalf("ensureExtractedDLL after missing sidecar failed: %v", err)
+	}
+	if extractCalls.Load() != 2 {
+		t.Fatalf("extractCalls after missing sidecar = %d, want 2", extractCalls.Load())
+	}
+
+	// 4. Tampered sidecar MUST trigger re-extraction.
+	if err := os.WriteFile(sidecarPath(res1.Path), []byte(sha256Hex([]byte("wrong"))+"\n"), 0o644); err != nil {
+		t.Fatalf("tamper sidecar: %v", err)
+	}
+	if _, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn); err != nil {
+		t.Fatalf("ensureExtractedDLL after tampered sidecar failed: %v", err)
+	}
+	if extractCalls.Load() != 3 {
+		t.Fatalf("extractCalls after tampered sidecar = %d, want 3", extractCalls.Load())
+	}
+}
+
+func TestNoDowngradeHTTPClientWrapsCallerCheckRedirectAndCacheValidation(t *testing.T) {
+	// 1. Control characters must be rejected in validateCacheFilename.
+	for _, bad := range []string{"bad\x00name.dll", "bad\x1fname.dll", "bad\x7fname.dll"} {
+		if _, err := validateCacheFilename(bad); err == nil {
+			t.Errorf("validateCacheFilename(%q) succeeded, want error", bad)
+		}
+	}
+
+	// 2. Caller's custom CheckRedirect must not bypass HTTPS downgrade rejection.
+	var customCalled atomic.Bool
+	baseClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case "https://example.invalid/downgrade":
+				resp := responseBytes(http.StatusFound, nil)
+				resp.Header.Set("Location", "http://example.invalid/insecure")
+				return resp, nil
+			case "https://example.invalid/ok":
+				resp := responseBytes(http.StatusFound, nil)
+				resp.Header.Set("Location", "https://cdn.example.invalid/final")
+				return resp, nil
+			case "https://cdn.example.invalid/final":
+				return responseBytes(http.StatusOK, []byte("ok-payload")), nil
+			default:
+				return responseBytes(http.StatusNotFound, nil), nil
+			}
+		}),
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			customCalled.Store(true)
+			return nil
+		},
+	}
+
+	wrapped := noDowngradeHTTPClient(baseClient)
+	reqDown, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/downgrade", nil)
+	if resp, err := wrapped.Do(reqDown); err == nil {
+		resp.Body.Close()
+		t.Fatalf("expected HTTPS downgrade redirect to be rejected even with custom CheckRedirect")
+	}
+
+	reqOK, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/ok", nil)
+	respOK, err := wrapped.Do(reqOK)
+	if err != nil {
+		t.Fatalf("valid HTTPS redirect failed: %v", err)
+	}
+	respOK.Body.Close()
+	if !customCalled.Load() {
+		t.Fatalf("expected caller CheckRedirect to be invoked on valid HTTPS redirect")
+	}
+
+	// 3. EnsureOptiScalerBundle must evict freshly downloaded invalid direct .dll.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("not-a-valid-pe-binary"))
+	}))
+	defer srv.Close()
+
+	client := NewClient(t.TempDir())
+	client.HTTPClient = srv.Client()
+	spec := ArtifactSpec{
+		Name: "OptiScaler.dll",
+		URL:  srv.URL + "/OptiScaler.dll",
+	}
+	if _, err := client.EnsureOptiScalerBundle(t.Context(), spec, inspect.ArchX64); !errors.Is(err, ErrInvalidPE) {
+		t.Fatalf("expected ErrInvalidPE for corrupt direct OptiScaler.dll, got %v", err)
+	}
+	dllPath, _ := client.ArtifactPath(spec.Name)
+	if _, err := os.Stat(dllPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected invalid direct OptiScaler.dll %s to be evicted from cache", dllPath)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -171,6 +172,9 @@ func (p *PreferencesDialog) handleShaderOpResult(res shaderOpResult) {
 	if p.shaderProgress != nil {
 		p.shaderProgress.Hide()
 	}
+	if res.listErr != nil {
+		slog.Warn("failed to refresh installed shader packs", "pack_id", res.packID, "err", res.listErr)
+	}
 	if res.hasInstalled {
 		p.installedShaders = res.installed
 		if p.onShadersChanged != nil {
@@ -202,6 +206,11 @@ func (p *PreferencesDialog) handleShaderOpResult(res shaderOpResult) {
 		} else {
 			p.toast(heading + ": " + res.err.Error())
 		}
+		return
+	}
+
+	if res.listErr != nil {
+		p.toast("Shader operation completed, but failed to refresh installed list: " + res.listErr.Error())
 		return
 	}
 

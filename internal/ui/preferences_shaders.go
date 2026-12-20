@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
@@ -167,7 +168,9 @@ func (p *PreferencesDialog) reloadShaders() {
 		p.shadersDir = strings.TrimSpace(p.actions.ShadersDir())
 	}
 	if p.actions.ListInstalledShaders != nil {
-		if installed, err := p.actions.ListInstalledShaders(); err == nil {
+		if installed, err := p.actions.ListInstalledShaders(); err != nil {
+			slog.Warn("failed to list installed shader packs", "err", err)
+		} else {
 			p.installedShaders = installed
 		}
 	}

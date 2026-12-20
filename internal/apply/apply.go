@@ -341,15 +341,13 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// Prepare surgical user.reg edit (without writing user.reg yet).
-	hadPrevUserRegBackup := prevManifest != nil && prevManifest.UserReg != nil && prevManifest.UserReg.BackupFile != ""
 	userRegPlan, err := prepareUserReg(req.PrefixPath, req.Plan.DLLOverrides, prevManifest, backupDir, now)
 	if err != nil {
 		stager.cleanup(backupDir, prevManifest)
 		return ApplyResult{}, err
 	}
-	if !hadPrevUserRegBackup && userRegPlan.transitionManifest != nil && userRegPlan.transitionManifest.BackupFile != "" {
-		stager.trackBackup(filepath.Join(backupDir, userRegPlan.transitionManifest.BackupFile))
-	}
+	stager.trackBackup(userRegPlan.createdBackupPath)
+	stager.trackSupersededBackup(userRegPlan.supersededBackupPath)
 
 	applySig := req.Plan.ApplySignatureWithVersions(providerVersions)
 
@@ -438,8 +436,11 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return m.rollbackIfFresh(appID, prevManifest, fmt.Errorf("finalize backup manifest: %w", err))
 	}
 
-	// Delete obsolete backups only after finalManifest no longer references them.
+	// Delete obsolete and superseded backups only after finalManifest no longer references them.
 	for _, backupPath := range obsoleteBackupsToRemove {
+		_ = os.Remove(backupPath)
+	}
+	for _, backupPath := range stager.supersededBackupFiles {
 		_ = os.Remove(backupPath)
 	}
 

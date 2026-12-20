@@ -64,6 +64,11 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 	}
 	analyses := inspect.AnalyzeAll(ctx, dirs)
 	catIdx := LoadRenoDXCatalog(ctx)
+	if !catIdx.HasLumaData() {
+		if lumaIdx := LoadLumaCatalog(ctx); lumaIdx.HasLumaData() {
+			catIdx = lumaIdx
+		}
+	}
 	matcher := catIdx.NewRenoDXMatcher()
 	lumaMatcher := catIdx.NewLumaMatcher()
 

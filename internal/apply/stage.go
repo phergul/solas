@@ -2,8 +2,10 @@ package apply
 
 import (
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,11 +19,12 @@ import (
 )
 
 type fileStager struct {
-	targetRoot         *os.Root
-	backupFilesDir     string
-	prevByRel          map[string]ManifestFile
-	activeSet          map[string]bool
-	createdBackupFiles []string
+	targetRoot            *os.Root
+	backupFilesDir        string
+	prevByRel             map[string]ManifestFile
+	activeSet             map[string]bool
+	createdBackupFiles    []string
+	supersededBackupFiles []string
 }
 
 func newFileStager(targetRoot *os.Root, backupFilesDir string, prevByRel map[string]ManifestFile, capacity int) *fileStager {
@@ -36,6 +39,12 @@ func newFileStager(targetRoot *os.Root, backupFilesDir string, prevByRel map[str
 func (s *fileStager) trackBackup(path string) {
 	if path != "" {
 		s.createdBackupFiles = append(s.createdBackupFiles, path)
+	}
+}
+
+func (s *fileStager) trackSupersededBackup(path string) {
+	if path != "" {
+		s.supersededBackupFiles = append(s.supersededBackupFiles, path)
 	}
 }
 
@@ -135,24 +144,63 @@ func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, erro
 		return prev, nil
 	}
 
-	backupName := prev.BackupFile
-	isNewBackup := backupName == ""
-	if isNewBackup {
-		backupName = backupFilenameForRelPath(prev.RelPath)
+	oldBackupName := prev.BackupFile
+	backupName := ""
+	if oldBackupName == "" {
+		candidate := backupFilenameForRelPath(prev.RelPath)
+		if _, err := os.Stat(filepath.Join(s.backupFilesDir, candidate)); errors.Is(err, os.ErrNotExist) {
+			backupName = candidate
+		}
+	}
+	if backupName == "" {
+		var err error
+		backupName, err = uniqueBackupFilename(s.backupFilesDir, backupFilenameForRelPath(prev.RelPath))
+		if err != nil {
+			return ManifestFile{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, err)
+		}
 	}
 	backupDst := filepath.Join(s.backupFilesDir, backupName)
 	newOrigSHA, copyErr := rootCopyToHostAtomic(s.targetRoot, prev.RelPath, backupDst, fi.Mode().Perm())
 	if copyErr != nil {
 		return ManifestFile{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, copyErr)
 	}
-	if isNewBackup {
-		s.createdBackupFiles = append(s.createdBackupFiles, backupDst)
+	s.trackBackup(backupDst)
+	if oldBackupName != "" && oldBackupName != backupName {
+		s.trackSupersededBackup(filepath.Join(s.backupFilesDir, oldBackupName))
 	}
 	prev.Action = ActionReplaced
 	prev.BackupFile = backupName
 	prev.OriginalSHA256 = newOrigSHA
 	prev.OriginalMode = fi.Mode().Perm()
 	return prev, nil
+}
+
+func uniqueBackupFilename(dir, baseName string) (string, error) {
+	var rnd [8]byte
+	for range 32 {
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return "", fmt.Errorf("generate backup filename: %w", err)
+		}
+		candidate := "rev_" + hex.EncodeToString(rnd[:]) + "_" + baseName
+		if _, err := os.Stat(filepath.Join(dir, candidate)); errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("generate unique backup filename for %s: exhausted attempts", baseName)
+}
+
+func uniqueUserRegBackupFilename(dir string) (string, error) {
+	var rnd [8]byte
+	for range 32 {
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return "", fmt.Errorf("generate user.reg backup filename: %w", err)
+		}
+		candidate := "user.reg." + hex.EncodeToString(rnd[:]) + ".bak"
+		if _, err := os.Stat(filepath.Join(dir, candidate)); errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("generate unique user.reg backup filename: exhausted attempts")
 }
 
 func (m *Manager) rollbackIfFresh(appID string, prevManifest *Manifest, applyErr error) (ApplyResult, error) {
@@ -321,14 +369,16 @@ func collectStagedManifestFiles(staged []stagedFile) []ManifestFile {
 }
 
 type preparedUserReg struct {
-	path               string
-	perm               os.FileMode
-	patchedContent     string
-	writeNeeded        bool
-	transitionManifest *UserRegManifest
-	finalManifest      *UserRegManifest
-	oldRegPath         string
-	oldRegEntries      []UserRegEntryBackup
+	path                 string
+	perm                 os.FileMode
+	patchedContent       string
+	writeNeeded          bool
+	transitionManifest   *UserRegManifest
+	finalManifest        *UserRegManifest
+	oldRegPath           string
+	oldRegEntries        []UserRegEntryBackup
+	createdBackupPath    string
+	supersededBackupPath string
 }
 
 func prepareUserReg(
@@ -367,22 +417,30 @@ func prepareUserReg(
 	// Detect when the game's Proton prefix moved to a different path: treat the new
 	// user.reg as a fresh baseline and schedule the old user.reg for revert.
 	var (
-		oldRegPath    string
-		oldRegEntries []UserRegEntryBackup
-		samePrefix    = prevUserReg != nil && filepath.Clean(prevUserReg.Path) == filepath.Clean(regPath)
+		oldRegPath     string
+		oldRegEntries  []UserRegEntryBackup
+		prevBackupFile string
+		samePrefix     = prevUserReg != nil && filepath.Clean(prevUserReg.Path) == filepath.Clean(regPath)
 	)
 	if prevUserReg != nil && !samePrefix {
 		oldRegPath = prevUserReg.Path
 		oldRegEntries = prevUserReg.Entries
+		prevBackupFile = prevUserReg.BackupFile
 		prevUserReg = nil
+	}
+
+	var supersededBackupPath string
+	if prevBackupFile != "" {
+		supersededBackupPath = filepath.Join(backupDir, prevBackupFile)
 	}
 
 	hasPrevEntries := prevUserReg != nil && len(prevUserReg.Entries) > 0
 	if len(overrides) == 0 && !hasPrevEntries {
 		return preparedUserReg{
-			path:          regPath,
-			oldRegPath:    oldRegPath,
-			oldRegEntries: oldRegEntries,
+			path:                 regPath,
+			oldRegPath:           oldRegPath,
+			oldRegEntries:        oldRegEntries,
+			supersededBackupPath: supersededBackupPath,
 		}, nil
 	}
 
@@ -391,13 +449,30 @@ func prepareUserReg(
 		return preparedUserReg{}, fmt.Errorf("read %s: %w", regPath, err)
 	}
 
-	backupFile := "user.reg.bak"
+	var (
+		backupFile        string
+		createdBackupPath string
+	)
 	if prevUserReg != nil && prevUserReg.BackupFile != "" {
 		backupFile = prevUserReg.BackupFile
 	} else {
-		if _, err := copyFileAtomic(regPath, filepath.Join(backupDir, backupFile), regInfo.Mode().Perm()); err != nil {
+		if prevBackupFile == "" {
+			if _, statErr := os.Stat(filepath.Join(backupDir, "user.reg.bak")); errors.Is(statErr, os.ErrNotExist) {
+				backupFile = "user.reg.bak"
+			}
+		}
+		if backupFile == "" {
+			var nameErr error
+			backupFile, nameErr = uniqueUserRegBackupFilename(backupDir)
+			if nameErr != nil {
+				return preparedUserReg{}, fmt.Errorf("backup user.reg: %w", nameErr)
+			}
+		}
+		dst := filepath.Join(backupDir, backupFile)
+		if _, err := copyFileAtomic(regPath, dst, regInfo.Mode().Perm()); err != nil {
 			return preparedUserReg{}, fmt.Errorf("backup user.reg: %w", err)
 		}
+		createdBackupPath = dst
 	}
 
 	// Preserve original pre-Solas key states from any prior apply on the same prefix.
@@ -447,8 +522,7 @@ func prepareUserReg(
 	}
 
 	// Transition manifest includes both active and reverting entries so rollback can always restore everything.
-	transitionEntries := append([]UserRegEntryBackup(nil), finalEntries...)
-	transitionEntries = append(transitionEntries, toRevert...)
+	transitionEntries := slices.Concat(finalEntries, toRevert)
 
 	var transitionM, finalM *UserRegManifest
 	if len(transitionEntries) > 0 {
@@ -467,13 +541,15 @@ func prepareUserReg(
 	}
 
 	return preparedUserReg{
-		path:               regPath,
-		perm:               regInfo.Mode().Perm(),
-		patchedContent:     patched,
-		writeNeeded:        revertedChanged || patchChanged,
-		transitionManifest: transitionM,
-		finalManifest:      finalM,
-		oldRegPath:         oldRegPath,
-		oldRegEntries:      oldRegEntries,
+		path:                 regPath,
+		perm:                 regInfo.Mode().Perm(),
+		patchedContent:       patched,
+		writeNeeded:          revertedChanged || patchChanged,
+		transitionManifest:   transitionM,
+		finalManifest:        finalM,
+		oldRegPath:           oldRegPath,
+		oldRegEntries:        oldRegEntries,
+		createdBackupPath:    createdBackupPath,
+		supersededBackupPath: supersededBackupPath,
 	}, nil
 }

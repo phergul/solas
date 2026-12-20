@@ -123,6 +123,7 @@ func (p *renoDXPickerDialog) setupListView() {
 		if obj == nil {
 			return
 		}
+		defer obj.Unref()
 		idx, err := strconv.Atoi(gtk.StringObjectNewFromInternalPtr(obj.GoPointer()).GetString())
 		if err != nil || idx < 0 || idx >= len(p.allItems) {
 			return

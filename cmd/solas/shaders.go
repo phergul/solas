@@ -56,6 +56,8 @@ func newShadersListCmd(opts *cliOptions) *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
+			defer initCLILogging()()
+
 			ctx, stop := cliContext()
 			defer stop()
 
@@ -93,7 +95,7 @@ func newShadersListCmd(opts *cliOptions) *cobra.Command {
 				catalogPacks = idx.ShaderPacks
 			}
 
-			var items []shaderPackListItem
+			items := make([]shaderPackListItem, 0, len(catalogPacks))
 			seen := make(map[string]bool)
 			for _, cp := range catalogPacks {
 				key := strings.ToLower(cp.ID)

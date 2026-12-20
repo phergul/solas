@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"log/slog"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
 	"codeberg.org/puregotk/puregotk/v4/gobject"
@@ -197,12 +198,16 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 	}
 
 	if p.actions.LoadPreferences != nil {
-		if cfg, err := p.actions.LoadPreferences(); err == nil {
+		if cfg, err := p.actions.LoadPreferences(); err != nil {
+			slog.Warn("failed to load preferences", "err", err)
+		} else {
 			p.current = cfg
 		}
 	}
 	if p.actions.LoadCatalog != nil {
-		if idx, err := p.actions.LoadCatalog(); err == nil {
+		if idx, err := p.actions.LoadCatalog(); err != nil {
+			slog.Warn("failed to load catalog", "err", err)
+		} else {
 			p.currentCatalog = idx
 		}
 	}
@@ -235,21 +240,21 @@ func (p *PreferencesDialog) renderControls() {
 	rsLabels, rsVals := buildVersionOptions(p.currentCatalog.ReShade, p.currentCache.ReShadeVersions, p.current.ReShadeVersion)
 	p.reshadeValues = rsVals
 	if p.rowReShadeVersion != nil {
-		p.rowReShadeVersion.SetModel(gtk.NewStringList(rsLabels))
+		setComboStringList(p.rowReShadeVersion, rsLabels)
 		p.rowReShadeVersion.SetSelected(findVersionIndex(rsVals, p.current.ReShadeVersion))
 	}
 
 	optiLabels, optiVals := buildVersionOptions(p.currentCatalog.OptiScaler, p.currentCache.OptiScalerVersions, p.current.OptiScalerVersion)
 	p.optiValues = optiVals
 	if p.rowOptiScalerVersion != nil {
-		p.rowOptiScalerVersion.SetModel(gtk.NewStringList(optiLabels))
+		setComboStringList(p.rowOptiScalerVersion, optiLabels)
 		p.rowOptiScalerVersion.SetSelected(findVersionIndex(optiVals, p.current.OptiScalerVersion))
 	}
 
 	skLabels, skVals := buildVersionOptions(p.currentCatalog.SpecialK, p.currentCache.SpecialKVersions, p.current.SpecialKVersion)
 	p.specialKValues = skVals
 	if p.rowSpecialKVersion != nil {
-		p.rowSpecialKVersion.SetModel(gtk.NewStringList(skLabels))
+		setComboStringList(p.rowSpecialKVersion, skLabels)
 		p.rowSpecialKVersion.SetSelected(findVersionIndex(skVals, p.current.SpecialKVersion))
 	}
 }

@@ -249,8 +249,6 @@ func shouldShowDefault(f *pflag.Flag) bool {
 	switch f.Value.Type() {
 	case "bool":
 		return f.DefValue == "true"
-	case "string":
-		return f.DefValue != ""
 	case "int", "int64", "uint", "uint64", "count":
 		return f.DefValue != "0"
 	default:

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/bodgit/sevenzip"
+	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
 )
 
@@ -122,7 +124,7 @@ func extractReaderAtomic(r io.Reader, entryName, destPath string, limit int64, v
 		}
 	}
 
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
 		_ = tmp.Close()
 		return "", err
 	}
@@ -205,9 +207,16 @@ func (c *Client) ensureExtractedDLL(archiveRes Result, cacheName string, arch in
 	}
 	extractedPath := filepath.Join(c.CacheDir, "extracted", prefix+"-"+cacheName)
 
+	lockPath := extractedPath + ".lock"
+	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+		defer unlock()
+	} else {
+		slog.Warn("failed to acquire extracted DLL lock; continuing unlocked", "path", lockPath, "err", lockErr)
+	}
+
 	if fi, statErr := os.Stat(extractedPath); statErr == nil && !fi.IsDir() && fi.Size() > 0 {
 		if actual, hashErr := SHA256File(extractedPath); hashErr == nil {
-			if sidecar, ok := readSidecarSHA256(extractedPath); !ok || sidecar == actual {
+			if sidecar, ok := readSidecarSHA256(extractedPath); ok && sidecar == actual {
 				if verifyPEArchFile(extractedPath, arch) == nil {
 					return Result{
 						Path:      extractedPath,
@@ -223,7 +232,9 @@ func (c *Client) ensureExtractedDLL(archiveRes Result, cacheName string, arch in
 	if err != nil {
 		return Result{}, err
 	}
-	_ = writeSidecarSHA256(extractedPath, dllSHA)
+	if sidecarErr := writeSidecarSHA256(extractedPath, dllSHA); sidecarErr != nil {
+		slog.Warn("failed to write extracted DLL sha256 sidecar", "path", extractedPath, "err", sidecarErr)
+	}
 
 	return Result{
 		Path:      extractedPath,

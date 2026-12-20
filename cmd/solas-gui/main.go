@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/config"
@@ -17,14 +18,18 @@ func main() {
 
 func run(args []string) int {
 	if len(args) > 0 {
-		switch args[0] {
-		case "-v", "--version", "version":
-			fmt.Printf("solas-gui %s\n", app.ResolvedVersion())
-			return 0
-		case "-h", "--help", "help":
-			fmt.Println("Usage: solas-gui\n\nLaunch the Solas GTK4 / Libadwaita GUI (normally invoked via `solas`).")
-			return 0
+		if len(args) == 1 {
+			switch args[0] {
+			case "-v", "--version", "version":
+				fmt.Printf("solas-gui %s\n", app.ResolvedVersion())
+				return 0
+			case "-h", "--help", "help":
+				fmt.Println("Usage: solas-gui\n\nLaunch the Solas GTK4 / Libadwaita GUI (normally invoked via `solas`).")
+				return 0
+			}
 		}
+		fmt.Fprintf(os.Stderr, "solas-gui: unexpected argument(s): %s\nRun 'solas-gui --help' for usage.\n", strings.Join(args, " "))
+		return 2
 	}
 
 	ver := app.ResolvedVersion()

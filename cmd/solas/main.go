@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/runner"
 )
 
@@ -20,20 +21,40 @@ func run(args []string) int {
 
 	// Fast-path `solas run` before Cobra initialization to preserve <2ms Steam launch overhead
 	// and avoid pflag parsing game arguments after `--`.
-	if args[0] == "run" && !wantsRunHelp(args[1:]) {
-		if err := runner.Run(args[1:]); err != nil {
-			errStyle := newStyle("auto", os.Stderr)
-			if errors.Is(err, runner.ErrUsage) {
-				printCLIError(os.Stderr, "solas run", err.Error(), true, errStyle)
-				return 2
-			}
-			printCLIError(os.Stderr, "solas run", err.Error(), false, errStyle)
-			return 1
-		}
-		return 0
+	if handled, code := tryRunFastPath(args, os.Stderr, runner.Run); handled {
+		return code
 	}
 
 	return executeCLI(args, os.Stdout, os.Stderr)
+}
+
+func tryRunFastPath(args []string, stderr io.Writer, runFn func([]string) error) (bool, int) {
+	inv := parseRunInvocation(args)
+	if !inv.isRun {
+		return false, 0
+	}
+	if inv.err != nil {
+		errStyle := newStyle(inv.colorMode, stderr)
+		printCLIError(stderr, "solas run", inv.err.Error(), true, errStyle)
+		return true, 2
+	}
+	if inv.wantsHelp {
+		return false, 0
+	}
+	if err := runFn(inv.runArgs); err != nil {
+		errStyle := newStyle(inv.colorMode, stderr)
+		if errors.Is(err, runner.ErrUsage) {
+			printCLIError(stderr, "solas run", formatRunUsageError(err), true, errStyle)
+			return true, 2
+		}
+		if errors.Is(err, config.ErrInvalidAppID) {
+			printCLIError(stderr, "solas run", err.Error(), true, errStyle)
+			return true, 2
+		}
+		printCLIError(stderr, "solas run", err.Error(), false, errStyle)
+		return true, 1
+	}
+	return true, 0
 }
 
 func executeCLI(args []string, stdout, stderr io.Writer) int {

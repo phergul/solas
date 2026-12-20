@@ -114,9 +114,28 @@ if [ "$UNINSTALL" -eq 1 ]; then
 		"${PREFIX}/share/fish/vendor_completions.d/solas.fish"
 	refresh_desktop_caches
 	info "Uninstalled Solas from ${PREFIX}."
-	info "User data in ~/.config/solas and ~/.local/share/solas was preserved."
+	info "User data in ~/.config/solas, ~/.local/share/solas, ~/.cache/solas, and ~/.local/state/solas was preserved."
 	exit 0
 fi
+
+WORK_DIR=""
+ACTIVE_TMP_FILE=""
+
+cleanup() {
+	if [ -n "$ACTIVE_TMP_FILE" ]; then
+		rm -f "$ACTIVE_TMP_FILE"
+		ACTIVE_TMP_FILE=""
+	fi
+	if [ -n "$WORK_DIR" ]; then
+		rm -rf "$WORK_DIR"
+		WORK_DIR=""
+	fi
+}
+
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 detect_arch() {
 	os=$(uname -s)
@@ -191,9 +210,11 @@ install_file() {
 	dst_dir=$(dirname -- "$dst")
 	mkdir -p "$dst_dir"
 	tmp="${dst}.tmp.$$"
+	ACTIVE_TMP_FILE="$tmp"
 	cp "$src" "$tmp"
 	chmod "$mode" "$tmp"
 	mv -f "$tmp" "$dst"
+	ACTIVE_TMP_FILE=""
 }
 
 install_from_dir() {
@@ -281,23 +302,19 @@ if [ "$FORCE" -eq 0 ] && [ -x "${PREFIX}/bin/solas" ]; then
 	fi
 fi
 
-TMPDIR=$(mktemp -d)
-cleanup() {
-	rm -rf "$TMPDIR"
-}
-trap cleanup EXIT HUP INT TERM
+WORK_DIR=$(mktemp -d)
 
 ARCHIVE_NAME="solas-${VERSION}-linux-${ARCH}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/v${VERSION}"
 
 info "Downloading Solas ${VERSION} (${ARCH})..."
-download_file "${BASE_URL}/${ARCHIVE_NAME}" "${TMPDIR}/${ARCHIVE_NAME}"
-download_file "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
+download_file "${BASE_URL}/${ARCHIVE_NAME}" "${WORK_DIR}/${ARCHIVE_NAME}"
+download_file "${BASE_URL}/SHA256SUMS" "${WORK_DIR}/SHA256SUMS"
 
-verify_sha256 "${TMPDIR}/SHA256SUMS" "${TMPDIR}/${ARCHIVE_NAME}"
+verify_sha256 "${WORK_DIR}/SHA256SUMS" "${WORK_DIR}/${ARCHIVE_NAME}"
 
-tar -xzf "${TMPDIR}/${ARCHIVE_NAME}" -C "$TMPDIR"
-EXTRACTED="${TMPDIR}/solas-${VERSION}-linux-${ARCH}"
+tar -xzf "${WORK_DIR}/${ARCHIVE_NAME}" -C "$WORK_DIR"
+EXTRACTED="${WORK_DIR}/solas-${VERSION}-linux-${ARCH}"
 [ -d "$EXTRACTED" ] || die "unexpected archive layout in ${ARCHIVE_NAME}"
 
 install_from_dir "$EXTRACTED"

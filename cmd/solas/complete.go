@@ -50,12 +50,13 @@ func filterCompletions(items []completionItem, exclude []string, toComplete stri
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-func completeColorMode(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-	return []string{
-		"auto\tenable color when writing to a terminal",
-		"always\talways emit ANSI color codes",
-		"never\tdisable ANSI color codes",
-	}, cobra.ShellCompDirectiveNoFileComp
+func completeColorMode(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	items := []completionItem{
+		{value: "auto", desc: "enable color when writing to a terminal"},
+		{value: "always", desc: "always emit ANSI color codes"},
+		{value: "never", desc: "disable ANSI color codes"},
+	}
+	return filterCompletions(items, nil, toComplete, true)
 }
 
 func completeAppID(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

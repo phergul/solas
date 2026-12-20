@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -56,10 +57,15 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeAppID,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			appID := strings.TrimSpace(args[0])
+			appID, err := parseAppIDArg(args[0])
+			if err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
 			errStyle := opts.style(errOut)
+
+			defer initCLILogging()()
 
 			store, err := openConfigStore(configDir)
 			if err != nil {
@@ -106,10 +112,16 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 			}
 
 			var modState apply.State
-			if mgr, mgrErr := app.OpenBackupManager(backupDir); mgrErr == nil {
-				if st, stErr := mgr.Status(appID); stErr == nil {
-					modState = st
-				} else if !asJSON {
+			if mgr, mgrErr := app.OpenBackupManager(backupDir); mgrErr != nil {
+				slog.Warn("failed to open backup manager during preview", "app_id", appID, "err", mgrErr)
+				if !asJSON {
+					printWarning(errOut, cmd.CommandPath(), errStyle, "failed to open backup manager: %v", mgrErr)
+				}
+			} else if st, stErr := mgr.Status(appID); stErr == nil {
+				modState = st
+			} else {
+				slog.Warn("failed to check mod status during preview", "app_id", appID, "err", stErr)
+				if !asJSON {
 					printWarning(errOut, cmd.CommandPath(), errStyle, "failed to check mod status for %s: %v", appID, stErr)
 				}
 			}

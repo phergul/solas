@@ -65,13 +65,14 @@ type detailControls struct {
 	userTargetExeOverride string
 	targetExeChildRows    []*adw.ActionRow
 	targetExeRadios       []*gtk.CheckButton
+	targetExeByPtr        map[uintptr]string
 
 	// Retained GTK/GObject callback closures so Go GC cannot collect active handlers.
 	notifyCallbacks     []*func(gobject.Object, uintptr)
 	entryCallbacks      []*func(adw.EntryRow)
 	focusControllers    []*gtk.EventControllerFocus
 	focusLeaveCallbacks []*func(gtk.EventControllerFocus)
-	targetExeToggleCbs  []*func(gtk.CheckButton)
+	cbTargetExeToggled  func(gtk.CheckButton)
 	cbOpenShaders       func(adw.ActionRow)
 	cbRenoDXPick        func(adw.ActionRow)
 	cbRenoDXBrowse      func(gtk.Button)
@@ -81,10 +82,11 @@ type detailControls struct {
 
 func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow, hostInfo host.Info, onChanged func(), onOpenShaders func()) *detailControls {
 	c := &detailControls{
-		hostInfo:      hostInfo,
-		onChanged:     onChanged,
-		onOpenShaders: onOpenShaders,
-		picker:        newRenoDXPickerDialog(builder, parentWindow),
+		hostInfo:       hostInfo,
+		onChanged:      onChanged,
+		onOpenShaders:  onOpenShaders,
+		picker:         newRenoDXPickerDialog(builder, parentWindow),
+		targetExeByPtr: make(map[uintptr]string),
 	}
 
 	c.tweaks = newTweakBindings(c, builder, tweaks.Default())
@@ -151,6 +153,19 @@ func (c *detailControls) wireSignals() {
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
+	}
+
+	c.cbTargetExeToggled = func(btn gtk.CheckButton) {
+		if c.populating || !btn.GetActive() {
+			return
+		}
+		val, ok := c.targetExeByPtr[btn.GoPointer()]
+		if !ok {
+			return
+		}
+		c.userTargetExeOverride = val
+		c.syncTargetExeSubtitle(val)
+		c.emitChanged()
 	}
 
 	if c.btnTargetExeReset != nil {

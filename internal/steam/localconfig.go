@@ -38,30 +38,31 @@ func FindLocalConfigPaths(steamRoot string) ([]string, error) {
 	if strings.TrimSpace(steamRoot) == "" {
 		return nil, nil
 	}
-	pattern := filepath.Join(steamRoot, "userdata", "*", "config", "localconfig.vdf")
-	matches, err := filepath.Glob(pattern)
+	userdataDir := filepath.Join(steamRoot, "userdata")
+	entries, err := os.ReadDir(userdataDir)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
 		return nil, err
-	}
-	if len(matches) == 0 {
-		return nil, nil
 	}
 
 	type timedPath struct {
 		path    string
 		modTime time.Time
 	}
-	items := make([]timedPath, 0, len(matches))
-	for _, p := range matches {
-		accountDir := filepath.Base(filepath.Dir(filepath.Dir(p)))
+	items := make([]timedPath, 0, len(entries))
+	for _, entry := range entries {
+		accountDir := entry.Name()
 		if accountDir == "0" || strings.EqualFold(accountDir, "anonymous") {
 			continue
 		}
-		var mt time.Time
-		if fi, statErr := os.Stat(p); statErr == nil {
-			mt = fi.ModTime()
+		p := filepath.Join(userdataDir, accountDir, "config", "localconfig.vdf")
+		fi, statErr := os.Stat(p)
+		if statErr != nil || fi.IsDir() {
+			continue
 		}
-		items = append(items, timedPath{path: p, modTime: mt})
+		items = append(items, timedPath{path: p, modTime: fi.ModTime()})
 	}
 	if len(items) == 0 {
 		return nil, nil

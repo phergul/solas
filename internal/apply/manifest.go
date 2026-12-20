@@ -65,7 +65,7 @@ type Manifest struct {
 
 // DefaultBackupsDir returns ~/.local/share/solas/backups (respecting XDG_DATA_HOME).
 func DefaultBackupsDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "solas", "backups"), nil
 	}
 	home, err := os.UserHomeDir()
