@@ -92,7 +92,47 @@ func (c *detailControls) updateRenoDXRowSubtitle(enabled bool) {
 	}
 }
 
+func (c *detailControls) updateLuma(enabled bool, configuredMod string, match *catalog.LumaMatch) {
+	prevPop := c.populating
+	c.populating = true
+	defer func() { c.populating = prevPop }()
+
+	c.currentLuma = match
+	if strings.TrimSpace(configuredMod) != "" || c.userLumaOverride == "" {
+		c.userLumaOverride = catalog.DeriveLumaOverride(configuredMod, match)
+	}
+	c.updateLumaRowSubtitle(enabled)
+}
+
+func (c *detailControls) updateLumaRowSubtitle(enabled bool) {
+	if c.rowModLuma == nil {
+		return
+	}
+	catalogLoaded := c.catalogIdx.HasLumaData()
+	switch {
+	case c.userLumaOverride != "":
+		c.rowModLuma.SetSubtitle(fmt.Sprintf("%s (Override)", c.userLumaOverride))
+		c.rowModLuma.SetSensitive(true)
+	case c.currentLuma != nil && c.currentLuma.Generic:
+		c.rowModLuma.SetSubtitle(fmt.Sprintf("%s (Generic %s)", c.currentLuma.AssetName, c.currentLuma.EngineLabel()))
+		c.rowModLuma.SetSensitive(true)
+	case c.currentLuma != nil:
+		c.rowModLuma.SetSubtitle(c.currentLuma.AssetName)
+		c.rowModLuma.SetSensitive(true)
+	case !catalogLoaded:
+		c.rowModLuma.SetSubtitle("Catalog not loaded (check Preferences -> Check for Updates)")
+		c.rowModLuma.SetSensitive(enabled)
+	case enabled:
+		c.rowModLuma.SetSubtitle("No matching release in catalog")
+		c.rowModLuma.SetSensitive(true)
+	default:
+		c.rowModLuma.SetSubtitle("No matching release in catalog")
+		c.rowModLuma.SetSensitive(false)
+	}
+}
+
 func (c *detailControls) syncModSensitivity() {
+	specialKActive := c.isSpecialKActive()
 	if c.rowModOptiScaler != nil {
 		optiActive := c.isOptiScalerActive()
 		altProxy := c.rowModAltProxy != nil && c.rowModAltProxy.GetActive()
@@ -101,7 +141,9 @@ func (c *detailControls) syncModSensitivity() {
 
 		if optiActive {
 			var subParts []string
-			if altProxy {
+			if specialKActive {
+				subParts = append(subParts, "Chained via winmm.dll (under Special K)")
+			} else if altProxy {
 				subParts = append(subParts, "Alt proxy (winmm.dll)")
 			}
 			if dlssSpoof {
@@ -116,7 +158,7 @@ func (c *detailControls) syncModSensitivity() {
 			c.rowModOptiScaler.SetSubtitle("Upscaler bridge (DLSS / FSR / XeSS)")
 		}
 		if c.rowModAltProxy != nil {
-			c.rowModAltProxy.SetSensitive(optiActive)
+			c.rowModAltProxy.SetSensitive(optiActive && !specialKActive)
 		}
 		if c.rowModOptiScalerNVAPI != nil {
 			if isNVIDIA {
@@ -134,13 +176,23 @@ func (c *detailControls) syncModSensitivity() {
 		}
 	}
 
-	if c.rowModReShade != nil && c.rowModRenoDX != nil {
-		renodxActive := c.isRenoDXActive()
-		c.updateRenoDXRowSubtitle(renodxActive)
-		if renodxActive {
+	renodxActive := c.isRenoDXActive()
+	lumaActive := c.isLumaActive()
+	c.updateRenoDXRowSubtitle(renodxActive)
+	c.updateLumaRowSubtitle(lumaActive)
+
+	if c.rowModReShade != nil {
+		if renodxActive || lumaActive {
 			c.rowModReShade.SetSelected(reshadeIndexAddon)
 			c.rowModReShade.SetSensitive(false)
-			c.rowModReShade.SetSubtitle("Addon Support required by RenoDX")
+			switch {
+			case renodxActive && lumaActive:
+				c.rowModReShade.SetSubtitle("Addon Support required by RenoDX and Luma")
+			case lumaActive:
+				c.rowModReShade.SetSubtitle("Addon Support required by Luma")
+			default:
+				c.rowModReShade.SetSubtitle("Addon Support required by RenoDX")
+			}
 		} else {
 			c.rowModReShade.SetSelected(reshadeModeToIndex(c.userReShadeMode))
 			c.rowModReShade.SetSensitive(true)
@@ -183,8 +235,16 @@ func (c *detailControls) isRenoDXActive() bool {
 	return c.rowModRenoDX != nil && c.rowModRenoDX.GetEnableExpansion()
 }
 
+func (c *detailControls) isLumaActive() bool {
+	return c.rowModLuma != nil && c.rowModLuma.GetActive()
+}
+
 func (c *detailControls) isOptiScalerActive() bool {
 	return c.rowModOptiScaler != nil && c.rowModOptiScaler.GetEnableExpansion()
+}
+
+func (c *detailControls) isSpecialKActive() bool {
+	return c.rowModSpecialK != nil && c.rowModSpecialK.GetActive()
 }
 
 func reshadeModeToIndex(mode config.ReShadeMode) uint32 {

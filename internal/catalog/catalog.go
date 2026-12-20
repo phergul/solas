@@ -23,16 +23,20 @@ const (
 	defaultUserAgent             = "Solas/0.1"
 	defaultReShadeTagsURL        = "https://api.github.com/repos/crosire/reshade/tags?per_page=30"
 	defaultOptiScalerReleasesURL = "https://api.github.com/repos/optiscaler/OptiScaler/releases?per_page=30"
+	defaultSpecialKReleasesURL   = "https://api.github.com/repos/SpecialKO/SpecialK/releases?per_page=30"
 	defaultRenoDXModsURL         = "https://raw.githubusercontent.com/wiki/clshortfuse/renodx/Mods.md"
 	defaultRenoDXSnapshotURL     = "https://api.github.com/repos/clshortfuse/renodx/releases/tags/snapshot"
+	defaultLumaReleasesURL       = "https://api.github.com/repos/Filoppi/Luma-Framework/releases?per_page=30"
 	defaultShaderPacksURL        = "https://raw.githubusercontent.com/crosire/reshade-shaders/list/EffectPackages.ini"
 	defaultFreshnessTTL          = 24 * time.Hour
 	maxCatalogResponseBytes      = 8 << 20 // 8 MiB
 
 	sourceReShade      = "reshade"
 	sourceOptiScaler   = "optiscaler"
+	sourceSpecialK     = "specialk"
 	sourceRenoDXMods   = "renodx_mods"
 	sourceRenoDXAssets = "renodx_assets"
+	sourceLuma         = "luma"
 	sourceShaderPacks  = "shader_packs"
 )
 
@@ -57,14 +61,16 @@ type Release struct {
 	SHA256      string    `json:"sha256,omitempty"`
 }
 
-// Index holds cached upstream release, RenoDX mod, and ReShade shader pack metadata in ~/.cache/solas/catalog.json.
+// Index holds cached upstream release, RenoDX/Luma mod, and ReShade shader pack metadata in ~/.cache/solas/catalog.json.
 type Index struct {
 	UpdatedAt    time.Time              `json:"updated_at,omitzero"`
 	Sources      map[string]SourceState `json:"sources,omitempty"`
 	ReShade      []Release              `json:"reshade,omitempty"`
 	OptiScaler   []Release              `json:"optiscaler,omitempty"`
+	SpecialK     []Release              `json:"specialk,omitempty"`
 	RenoDX       []RenoDXMod            `json:"renodx,omitempty"`
 	RenoDXAssets []RenoDXAsset          `json:"renodx_assets,omitempty"`
+	Luma         []LumaAsset            `json:"luma,omitempty"`
 	ShaderPacks  []ShaderPack           `json:"shader_packs,omitempty"`
 }
 
@@ -89,7 +95,7 @@ func (idx Index) IsSourceFresh(source string, now time.Time, ttl time.Duration) 
 	return idx.IsFresh(now, ttl)
 }
 
-// Client fetches and caches upstream release lists, RenoDX mod metadata, and ReShade shader packs.
+// Client fetches and caches upstream release lists, RenoDX/Luma mod metadata, and ReShade shader packs.
 type Client struct {
 	CachePath             string
 	HTTPClient            *http.Client
@@ -97,8 +103,10 @@ type Client struct {
 	GitHubToken           string
 	ReShadeTagsURL        string
 	OptiScalerReleasesURL string
+	SpecialKReleasesURL   string
 	RenoDXModsURL         string
 	RenoDXSnapshotURL     string
+	LumaReleasesURL       string
 	ShaderPacksURL        string
 	FreshnessTTL          time.Duration
 
@@ -125,8 +133,10 @@ func NewClient(cachePath string) *Client {
 		UserAgent:             defaultUserAgent,
 		ReShadeTagsURL:        defaultReShadeTagsURL,
 		OptiScalerReleasesURL: defaultOptiScalerReleasesURL,
+		SpecialKReleasesURL:   defaultSpecialKReleasesURL,
 		RenoDXModsURL:         defaultRenoDXModsURL,
 		RenoDXSnapshotURL:     defaultRenoDXSnapshotURL,
+		LumaReleasesURL:       defaultLumaReleasesURL,
 		ShaderPacksURL:        defaultShaderPacksURL,
 		FreshnessTTL:          defaultFreshnessTTL,
 	}
@@ -186,15 +196,17 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 	now := time.Now().UTC()
 	nextSources := maps.Clone(prev.Sources)
 	if nextSources == nil {
-		nextSources = make(map[string]SourceState, 5)
+		nextSources = make(map[string]SourceState, 7)
 	}
 	next := Index{
 		UpdatedAt:    prev.UpdatedAt,
 		Sources:      nextSources,
 		ReShade:      prev.ReShade,
 		OptiScaler:   prev.OptiScaler,
+		SpecialK:     prev.SpecialK,
 		RenoDX:       prev.RenoDX,
 		RenoDXAssets: prev.RenoDXAssets,
+		Luma:         prev.Luma,
 		ShaderPacks:  prev.ShaderPacks,
 	}
 
@@ -214,6 +226,10 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		optiETag    string
 		optiNotMod  bool
 		optiErr     error
+		sk          []Release
+		skETag      string
+		skNotMod    bool
+		skErr       error
 		mods        []RenoDXMod
 		modsETag    string
 		modsNotMod  bool
@@ -222,6 +238,10 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		assetsETag  string
 		assetsNoMod bool
 		assetsErr   error
+		luma        []LumaAsset
+		lumaETag    string
+		lumaNotMod  bool
+		lumaErr     error
 		shaders     []ShaderPack
 		shadersETag string
 		shadersNoM  bool
@@ -236,10 +256,16 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		opti, optiETag, optiNotMod, optiErr = c.fetchOptiScalerReleasesConditional(ctx, etagFor(sourceOptiScaler, len(prev.OptiScaler) > 0))
 	})
 	wg.Go(func() {
+		sk, skETag, skNotMod, skErr = c.fetchSpecialKReleasesConditional(ctx, etagFor(sourceSpecialK, len(prev.SpecialK) > 0))
+	})
+	wg.Go(func() {
 		mods, modsETag, modsNotMod, modsErr = c.fetchRenoDXModsConditional(ctx, etagFor(sourceRenoDXMods, len(prev.RenoDX) > 0))
 	})
 	wg.Go(func() {
 		assets, assetsETag, assetsNoMod, assetsErr = c.fetchRenoDXSnapshotAssetsConditional(ctx, etagFor(sourceRenoDXAssets, len(prev.RenoDXAssets) > 0))
+	})
+	wg.Go(func() {
+		luma, lumaETag, lumaNotMod, lumaErr = c.fetchLumaAssetsConditional(ctx, etagFor(sourceLuma, len(prev.Luma) > 0))
 	})
 	wg.Go(func() {
 		shaders, shadersETag, shadersNoM, shadersErr = c.fetchShaderPacksConditional(ctx, etagFor(sourceShaderPacks, len(prev.ShaderPacks) > 0))
@@ -265,6 +291,15 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		next.Sources[sourceOptiScaler] = SourceState{UpdatedAt: now, ETag: optiETag}
 	}
 
+	if skErr != nil {
+		errs = append(errs, fmt.Errorf("specialk releases: %w", skErr))
+	} else {
+		if !skNotMod && len(sk) > 0 {
+			next.SpecialK = sk
+		}
+		next.Sources[sourceSpecialK] = SourceState{UpdatedAt: now, ETag: skETag}
+	}
+
 	if modsErr != nil {
 		errs = append(errs, fmt.Errorf("renodx mods index: %w", modsErr))
 	} else {
@@ -283,6 +318,15 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		next.Sources[sourceRenoDXAssets] = SourceState{UpdatedAt: now, ETag: assetsETag}
 	}
 
+	if lumaErr != nil {
+		errs = append(errs, fmt.Errorf("luma releases: %w", lumaErr))
+	} else {
+		if !lumaNotMod && len(luma) > 0 {
+			next.Luma = luma
+		}
+		next.Sources[sourceLuma] = SourceState{UpdatedAt: now, ETag: lumaETag}
+	}
+
 	if shadersErr != nil {
 		errs = append(errs, fmt.Errorf("reshade shader packs: %w", shadersErr))
 	} else {
@@ -292,7 +336,7 @@ func (c *Client) Refresh(ctx context.Context) (Index, error) {
 		next.Sources[sourceShaderPacks] = SourceState{UpdatedAt: now, ETag: shadersETag}
 	}
 
-	if len(errs) == 5 {
+	if len(errs) == 7 {
 		return prev, errors.Join(errs...)
 	}
 

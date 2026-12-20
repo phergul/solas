@@ -24,6 +24,18 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 				{"tag_name": "v0.7.6", "prerelease": false, "assets": [{"name": "OptiScaler_v0.7.6.7z", "browser_download_url": "https://example.invalid/opti76.7z"}]},
 				{"tag_name": "v0.7.8-draft", "draft": true}
 			]`))
+		case "/specialk":
+			_, _ = w.Write([]byte(`[
+				{"tag_name": "SK_26_5_15", "prerelease": false, "assets": [{"name": "SKIF.zip", "browser_download_url": "https://example.invalid/skif.zip"}, {"name": "SpecialK.7z", "browser_download_url": "https://example.invalid/SpecialK_26.7z"}]},
+				{"tag_name": "SK_25_11_1", "prerelease": false, "assets": [{"name": "SpecialK.7z", "browser_download_url": "https://example.invalid/SpecialK_25.7z"}]}
+			]`))
+		case "/luma":
+			_, _ = w.Write([]byte(`[
+				{"tag_name": "v1.0", "assets": [
+					{"name": "Luma-Prey.zip", "browser_download_url": "https://example.invalid/Luma-Prey.zip", "size": 4096},
+					{"name": "Luma-BioShock_Series-x32.zip", "browser_download_url": "https://example.invalid/Luma-BioShock_Series-x32.zip", "size": 2048}
+				]}
+			]`))
 		case "/renodx-mods":
 			_, _ = w.Write([]byte(`| Name | Maintainer | Snapshot |
 | --- | --- | --- |
@@ -49,8 +61,10 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	client.HTTPClient = srv.Client()
 	client.ReShadeTagsURL = srv.URL + "/reshade"
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.SpecialKReleasesURL = srv.URL + "/specialk"
 	client.RenoDXModsURL = srv.URL + "/renodx-mods"
 	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.LumaReleasesURL = srv.URL + "/luma"
 	client.ShaderPacksURL = srv.URL + "/shaders"
 
 	idx, err := client.Refresh(t.Context())
@@ -111,6 +125,14 @@ func TestRefreshAndResolveReShadeVersion(t *testing.T) {
 	if err != nil || optiPinned.Version != "v0.7.6" || optiPinned.AssetURL != "https://example.invalid/opti76.7z" {
 		t.Fatalf("ResolveOptiScalerRelease(pinned) = (%+v, %v), want v0.7.6", optiPinned, err)
 	}
+
+	skLatest, err := client.ResolveSpecialKRelease(t.Context(), "", nil)
+	if err != nil || skLatest.Version != "SK_26_5_15" || skLatest.AssetURL != "https://example.invalid/SpecialK_26.7z" {
+		t.Fatalf("ResolveSpecialKRelease(latest) = (%+v, %v), want SK_26_5_15", skLatest, err)
+	}
+	if len(loaded.Luma) != 2 {
+		t.Fatalf("expected 2 cached luma assets, got %d", len(loaded.Luma))
+	}
 }
 
 func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
@@ -123,8 +145,10 @@ func TestResolveReShadeVersionOfflineCacheFallback(t *testing.T) {
 	client.HTTPClient = srv.Client()
 	client.ReShadeTagsURL = srv.URL + "/reshade"
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.SpecialKReleasesURL = srv.URL + "/specialk"
 	client.RenoDXModsURL = srv.URL + "/renodx-mods"
 	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.LumaReleasesURL = srv.URL + "/luma"
 	client.ShaderPacksURL = srv.URL + "/shaders"
 
 	v, err := client.ResolveReShadeVersion(t.Context(), "", []string{"6.4.1", "6.6.0"})
@@ -206,6 +230,10 @@ func TestCatalogETag304RateLimitAndNoRefreshAmplification(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"name": "v6.4.1"}]`))
 		case "/optiscaler":
 			_, _ = w.Write([]byte(`[{"tag_name": "v0.7.6", "assets": [{"name": "OptiScaler_v0.7.6.7z", "browser_download_url": "https://example.invalid/opti76.7z"}]}]`))
+		case "/specialk":
+			_, _ = w.Write([]byte(`[{"tag_name": "SK_26_5_15", "assets": [{"name": "SpecialK.7z", "browser_download_url": "https://example.invalid/SpecialK.7z"}]}]`))
+		case "/luma":
+			_, _ = w.Write([]byte(`[{"tag_name": "v1.0", "assets": [{"name": "Luma-Prey.zip", "browser_download_url": "https://example.invalid/Luma-Prey.zip"}]}]`))
 		case "/renodx-mods":
 			_, _ = w.Write([]byte(`| Name | Snapshot |` + "\n" + `| --- | --- |` + "\n" + `| Test | [dl](https://example.invalid/renodx-test.addon64) |`))
 		case "/renodx-snapshot":
@@ -226,8 +254,10 @@ func TestCatalogETag304RateLimitAndNoRefreshAmplification(t *testing.T) {
 	client.HTTPClient = srv.Client()
 	client.ReShadeTagsURL = srv.URL + "/reshade"
 	client.OptiScalerReleasesURL = srv.URL + "/optiscaler"
+	client.SpecialKReleasesURL = srv.URL + "/specialk"
 	client.RenoDXModsURL = srv.URL + "/renodx-mods"
 	client.RenoDXSnapshotURL = srv.URL + "/renodx-snapshot"
+	client.LumaReleasesURL = srv.URL + "/luma"
 	client.ShaderPacksURL = srv.URL + "/shaders"
 
 	if _, err := client.Refresh(t.Context()); err != nil {

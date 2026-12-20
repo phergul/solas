@@ -185,7 +185,7 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 
 	acNames := joinStringTypes(entry.Analysis.AntiCheat, "None detected")
 	body := fmt.Sprintf(
-		"%s uses %s. Deploying DLL injection mods may be blocked or risk an account ban. Proceed anyway?",
+		"%s uses %s. Applying DLL injection mods may be blocked or risk an account ban. Proceed anyway?",
 		entry.Game.Name,
 		acNames,
 	)
@@ -289,13 +289,13 @@ func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
 		case busyOther:
 			m.btnApply.SetTooltipText(busyTip)
 		case reapplyDrift && !pending:
-			tip := "Re-deploy missing or modified mod files"
+			tip := "Re-apply missing or modified mod files"
 			if m.currentStatus.DriftSummary != "" {
-				tip = fmt.Sprintf("Re-deploy drifted mod files (%s)", m.currentStatus.DriftSummary)
+				tip = fmt.Sprintf("Re-apply drifted mod files (%s)", m.currentStatus.DriftSummary)
 			}
 			m.btnApply.SetTooltipText(tip)
 		default:
-			m.btnApply.SetTooltipText("Download, verify, and deploy planned mod files with automatic backups")
+			m.btnApply.SetTooltipText("Download, verify, and apply planned mod files with automatic backups")
 		}
 	}
 	if m.btnRestore != nil {
@@ -305,7 +305,7 @@ func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {
 		if busyOther {
 			m.btnRestore.SetTooltipText(busyTip)
 		} else {
-			m.btnRestore.SetTooltipText("Remove deployed mods and restore original game files from backup")
+			m.btnRestore.SetTooltipText("Remove applied mods and restore original game files from backup")
 		}
 	}
 	if m.onBusyChanged != nil {
@@ -329,7 +329,7 @@ func (m *detailModOps) renderDriftDetails() {
 
 	details := strings.ReplaceAll(m.currentStatus.DriftSummary, "; ", "\n")
 	if details == "" {
-		details = "Deployed mod files no longer match the backup manifest."
+		details = "Applied mod files no longer match the backup manifest."
 	}
 	if m.lblDriftDetails != nil {
 		m.lblDriftDetails.SetText(details)
@@ -384,9 +384,9 @@ func (m *detailModOps) renderStatus() {
 		m.lblModStatus.SetText("Drifted")
 		m.lblModStatus.AddCssClass("status-pill-drifted")
 		if m.currentStatus.DriftSummary != "" {
-			m.lblModStatus.SetTooltipText("Deployed mod files changed on disk: " + m.currentStatus.DriftSummary)
+			m.lblModStatus.SetTooltipText("Applied mod files changed on disk: " + m.currentStatus.DriftSummary)
 		} else {
-			m.lblModStatus.SetTooltipText("Deployed mod files no longer match the backup manifest")
+			m.lblModStatus.SetTooltipText("Applied mod files no longer match the backup manifest")
 		}
 		m.lblModStatus.SetVisible(true)
 		return
@@ -410,7 +410,7 @@ func (m *detailModOps) renderStatus() {
 		m.lblModStatus.SetText("Applied")
 		m.lblModStatus.AddCssClass("status-pill-applied")
 		if len(m.currentStatus.Files) > 0 {
-			m.lblModStatus.SetTooltipText("Deployed files: " + strings.Join(m.currentStatus.Files, ", "))
+			m.lblModStatus.SetTooltipText("Applied files: " + strings.Join(m.currentStatus.Files, ", "))
 		} else {
 			m.lblModStatus.SetTooltipText("Mods applied")
 		}
@@ -502,9 +502,9 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 	if res.err != nil {
 		if m.showError != nil {
 			heading := "Apply Failed"
-			summary := "Could not deploy mods."
+			summary := "Could not apply mods."
 			if res.gameName != "" {
-				summary = fmt.Sprintf("Could not deploy mods for %s.", res.gameName)
+				summary = fmt.Sprintf("Could not apply mods for %s.", res.gameName)
 			}
 			if res.wasRestore {
 				heading = "Restore Failed"

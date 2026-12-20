@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/phergul/solas/internal/fetch"
+	"github.com/phergul/solas/internal/inspect"
 )
 
 // INISetting represents a single section/key/value update for a surgical INI edit.
@@ -63,6 +64,32 @@ func OptiScalerINISettings(loadReShade bool) []INISetting {
 	}
 	return []INISetting{
 		{Section: "Plugins", Key: "LoadReshade", Value: loadVal},
+	}
+}
+
+// SpecialKINISettings builds the surgical <primary_stem>.ini updates for Special K.
+// When loadReShade is true, it enables plugin loading and registers ReShade64/ReShade32
+// under PlugIns\ThirdParty\ReShade\.
+func SpecialKINISettings(loadReShade bool, arch inspect.Arch) []INISetting {
+	if !loadReShade {
+		return []INISetting{
+			{Section: "Plugin.System", Key: "LoadPlugins", Value: "false"},
+		}
+	}
+	section := "Import.ReShade64"
+	archVal := "x64"
+	filename := `PlugIns\ThirdParty\ReShade\ReShade64.dll`
+	if arch == inspect.ArchX86 {
+		section = "Import.ReShade32"
+		archVal = "Win32"
+		filename = `PlugIns\ThirdParty\ReShade\ReShade32.dll`
+	}
+	return []INISetting{
+		{Section: "Plugin.System", Key: "LoadPlugins", Value: "true"},
+		{Section: section, Key: "Architecture", Value: archVal},
+		{Section: section, Key: "Role", Value: "ThirdParty"},
+		{Section: section, Key: "When", Value: "PlugIn"},
+		{Section: section, Key: "Filename", Value: filename},
 	}
 }
 

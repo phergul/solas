@@ -391,7 +391,7 @@ func (a *App) handleConfiguredUpdated(appID string, configured bool) {
 }
 
 func (a *App) handleCatalogUpdated(idx catalog.Index) {
-	if !idx.HasRenoDXData() {
+	if !idx.HasRenoDXData() && !idx.HasLumaData() && len(idx.SpecialK) == 0 {
 		return
 	}
 	a.catalogIdx = idx

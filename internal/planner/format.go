@@ -247,6 +247,9 @@ func (p Plan) ApplySignatureWithVersions(versions map[string]string) string {
 	if p.OptiScalerDLSSSpoof {
 		parts = append(parts, "dlss_spoof=true")
 	}
+	if p.SpecialKLoadReShade {
+		parts = append(parts, "specialk_load_reshade=true")
+	}
 	if len(versions) > 0 {
 		var verParts []string
 		for _, pid := range slices.Sorted(maps.Keys(activeProviders)) {

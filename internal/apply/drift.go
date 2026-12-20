@@ -63,7 +63,7 @@ func (r DriftReport) Summary() string {
 		parts = append(parts, "Modified: "+strings.Join(modified, ", "))
 	}
 	if len(parts) == 0 {
-		return "Deployed files changed"
+		return "Applied files changed"
 	}
 	return strings.Join(parts, "; ")
 }

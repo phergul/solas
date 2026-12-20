@@ -22,7 +22,7 @@ func ExtractOptiScalerDLL(archivePath string, arch inspect.Arch, destPath string
 		arch = inspect.ArchX64
 	}
 
-	entries, closer, err := openOptiScalerArchive(archivePath)
+	entries, closer, err := openArchiveEntries("OptiScaler", archivePath)
 	if err != nil {
 		return "", err
 	}
@@ -64,7 +64,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		arch = inspect.ArchX64
 	}
 
-	entries, closer, err := openOptiScalerArchive(archivePath)
+	entries, closer, err := openArchiveEntries("OptiScaler", archivePath)
 	if err != nil {
 		return OptiScalerBundle{}, err
 	}

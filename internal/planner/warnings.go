@@ -24,6 +24,9 @@ const (
 	WarnNativeLinuxDLLMods    = "native_linux_dll_mods"
 	WarnWaylandWithGamescope  = "wayland_with_gamescope"
 	WarnRenoDXNoMatch         = "renodx_no_match"
+	WarnLumaNoMatch           = "luma_no_match"
+	WarnRenoDXWithLuma        = "renodx_luma_conflict"
+	WarnSpecialKHDRConflict   = "specialk_hdr_conflict"
 	WarnOptiScalerX86         = "optiscaler_x86_unsupported"
 	WarnFSR4NonDX12           = "fsr4_non_dx12"
 	WarnProxyDLLCollision     = "proxy_dll_collision"
@@ -63,6 +66,37 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			Code:     WarnRenoDXNoMatch,
 			Severity: SeverityWarning,
 			Message:  "RenoDX is enabled, but no matching .addon64/.addon32 file was resolved from the catalog.",
+		})
+	}
+
+	if cfg.Mods.Luma && (strings.TrimSpace(cfg.Mods.LumaMod) == "" || strings.ContainsAny(cfg.Mods.LumaMod, "*?")) {
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     WarnLumaNoMatch,
+			Severity: SeverityWarning,
+			Message:  "Luma Framework is enabled, but no matching release .zip was resolved from the catalog.",
+		})
+	}
+
+	if cfg.Mods.RenoDX && cfg.Mods.Luma {
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     WarnRenoDXWithLuma,
+			Severity: SeverityWarning,
+			Message:  "Both RenoDX and Luma Framework are enabled: overlapping HDR and shader hooks may conflict.",
+		})
+	}
+
+	if cfg.Mods.SpecialK && (cfg.Mods.RenoDX || cfg.Mods.Luma) {
+		paired := "RenoDX"
+		switch {
+		case cfg.Mods.RenoDX && cfg.Mods.Luma:
+			paired = "RenoDX and Luma"
+		case cfg.Mods.Luma:
+			paired = "Luma"
+		}
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     WarnSpecialKHDRConflict,
+			Severity: SeverityWarning,
+			Message:  fmt.Sprintf("Special K is paired with %s: disable Special K built-in HDR/scRGB to avoid double HDR processing.", paired),
 		})
 	}
 

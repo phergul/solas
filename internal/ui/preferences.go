@@ -40,6 +40,7 @@ type PreferencesDialog struct {
 	rowWindowControls    *adw.SwitchRow
 	rowReShadeVersion    *adw.ComboRow
 	rowOptiScalerVersion *adw.ComboRow
+	rowSpecialKVersion   *adw.ComboRow
 	btnRefreshCatalog    *gtk.Button
 	refreshCatalogStack  *gtk.Stack
 	btnClearCache        *gtk.Button
@@ -69,6 +70,7 @@ type PreferencesDialog struct {
 	shaderRows       []shaderRowWidget
 	reshadeValues    []string
 	optiValues       []string
+	specialKValues   []string
 	cacheRows        []*adw.ActionRow
 
 	refreshing         bool
@@ -125,6 +127,7 @@ func newPreferencesDialog(
 	p.rowWindowControls = getSwitchRow(builder, "row_preferences_window_controls")
 	p.rowReShadeVersion = getComboRow(builder, "row_preferences_reshade_version")
 	p.rowOptiScalerVersion = getComboRow(builder, "row_preferences_optiscaler_version")
+	p.rowSpecialKVersion = getComboRow(builder, "row_preferences_specialk_version")
 	p.btnRefreshCatalog = getButton(builder, "btn_refresh_catalog")
 	if obj := builder.GetObject("refresh_catalog_stack"); obj != nil {
 		p.refreshCatalogStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
@@ -179,6 +182,9 @@ func (p *PreferencesDialog) wireSignals() {
 	if p.rowOptiScalerVersion != nil {
 		p.notifyCallbacks = append(p.notifyCallbacks, connectPropNotify(&p.rowOptiScalerVersion.Object, "selected", &p.populating, p.saveSelection))
 	}
+	if p.rowSpecialKVersion != nil {
+		p.notifyCallbacks = append(p.notifyCallbacks, connectPropNotify(&p.rowSpecialKVersion.Object, "selected", &p.populating, p.saveSelection))
+	}
 }
 
 func (p *PreferencesDialog) Present() {
@@ -209,7 +215,7 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 		p.dialog.Present(&p.parentWindow.Widget)
 	}
 
-	needRefresh := len(p.currentCatalog.ReShade) == 0 && len(p.currentCatalog.OptiScaler) == 0 && !p.currentCatalog.HasRenoDXData()
+	needRefresh := len(p.currentCatalog.ReShade) == 0 && len(p.currentCatalog.OptiScaler) == 0 && len(p.currentCatalog.SpecialK) == 0 && !p.currentCatalog.HasRenoDXData() && !p.currentCatalog.HasLumaData()
 	if pageName == "shaders" && !p.currentCatalog.HasShaderPacksData() {
 		needRefresh = true
 	}
@@ -239,6 +245,13 @@ func (p *PreferencesDialog) renderControls() {
 		p.rowOptiScalerVersion.SetModel(gtk.NewStringList(optiLabels))
 		p.rowOptiScalerVersion.SetSelected(findVersionIndex(optiVals, p.current.OptiScalerVersion))
 	}
+
+	skLabels, skVals := buildVersionOptions(p.currentCatalog.SpecialK, p.currentCache.SpecialKVersions, p.current.SpecialKVersion)
+	p.specialKValues = skVals
+	if p.rowSpecialKVersion != nil {
+		p.rowSpecialKVersion.SetModel(gtk.NewStringList(skLabels))
+		p.rowSpecialKVersion.SetSelected(findVersionIndex(skVals, p.current.SpecialKVersion))
+	}
 }
 
 func (p *PreferencesDialog) saveSelection() {
@@ -255,6 +268,12 @@ func (p *PreferencesDialog) saveSelection() {
 		idx := int(p.rowOptiScalerVersion.GetSelected())
 		if idx >= 0 && idx < len(p.optiValues) {
 			p.current.OptiScalerVersion = p.optiValues[idx]
+		}
+	}
+	if p.rowSpecialKVersion != nil {
+		idx := int(p.rowSpecialKVersion.GetSelected())
+		if idx >= 0 && idx < len(p.specialKValues) {
+			p.current.SpecialKVersion = p.specialKValues[idx]
 		}
 	}
 	if p.onPreferencesChanged != nil {

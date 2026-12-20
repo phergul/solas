@@ -222,7 +222,7 @@ func (p *PreferencesDialog) handlePendingRefresh(res catalogRefreshResult) {
 		p.refreshShadersStack.SetVisibleChildName("icon")
 	}
 
-	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || res.idx.HasRenoDXData() || res.idx.HasShaderPacksData() {
+	if len(res.idx.ReShade) > 0 || len(res.idx.OptiScaler) > 0 || len(res.idx.SpecialK) > 0 || res.idx.HasRenoDXData() || res.idx.HasLumaData() || res.idx.HasShaderPacksData() {
 		p.currentCatalog = res.idx
 		p.renderControls()
 		p.renderShaders()

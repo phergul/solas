@@ -27,7 +27,7 @@ type detailControls struct {
 	onOpenShaders func()
 	populating    bool
 
-	// User-explicit mod value preserved while implied by RenoDX.
+	// User-explicit mod value preserved while implied by RenoDX or Luma.
 	userReShadeMode    config.ReShadeMode
 	catalogIdx         catalog.Index
 	installedShaders   []fetch.InstalledShaderPack
@@ -38,6 +38,8 @@ type detailControls struct {
 	currentRenoDX      *catalog.RenoDXMatch
 	userRenoDXOverride string
 	renodxOptions      []catalog.RenoDXOption
+	currentLuma        *catalog.LumaMatch
+	userLumaOverride   string
 
 	picker *renoDXPickerDialog
 	tweaks *tweakBindings
@@ -53,9 +55,11 @@ type detailControls struct {
 	btnRenoDXBrowse       *gtk.Button
 	rowModRenoDXAddon     *adw.ActionRow
 	btnRenoDXAddonReset   *gtk.Button
+	rowModLuma            *adw.SwitchRow
 	rowModOptiScaler      *adw.ExpanderRow
 	rowModAltProxy        *adw.SwitchRow
 	rowModOptiScalerNVAPI *adw.SwitchRow
+	rowModSpecialK        *adw.SwitchRow
 	rowModTargetExe       *adw.ExpanderRow
 	btnTargetExeReset     *gtk.Button
 	userTargetExeOverride string
@@ -94,9 +98,11 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 	c.btnRenoDXBrowse = getButton(builder, "btn_renodx_browse")
 	c.rowModRenoDXAddon = getActionRow(builder, "row_mod_renodx_addon")
 	c.btnRenoDXAddonReset = getButton(builder, "btn_renodx_addon_reset")
+	c.rowModLuma = getSwitchRow(builder, "row_mod_luma")
 	c.rowModOptiScaler = getExpanderRow(builder, "row_mod_optiscaler")
 	c.rowModAltProxy = getSwitchRow(builder, "row_mod_alt_proxy")
 	c.rowModOptiScalerNVAPI = getSwitchRow(builder, "row_mod_optiscaler_nvapi")
+	c.rowModSpecialK = getSwitchRow(builder, "row_mod_specialk")
 	c.rowModTargetExe = getExpanderRow(builder, "row_mod_target_exe")
 	c.btnTargetExeReset = getButton(builder, "btn_target_exe_reset")
 
@@ -109,7 +115,7 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 func (c *detailControls) wireSignals() {
 	if c.rowModReShade != nil {
 		c.connectProp(&c.rowModReShade.Object, "selected", func() {
-			if !c.isRenoDXActive() {
+			if !c.isRenoDXActive() && !c.isLumaActive() {
 				c.userReShadeMode = c.selectedReShadeMode()
 			}
 			c.syncDependentSensitivity()
@@ -126,8 +132,10 @@ func (c *detailControls) wireSignals() {
 	}
 
 	for _, sw := range []*adw.SwitchRow{
+		c.rowModLuma,
 		c.rowModAltProxy,
 		c.rowModOptiScalerNVAPI,
+		c.rowModSpecialK,
 	} {
 		if sw == nil {
 			continue

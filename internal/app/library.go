@@ -19,12 +19,13 @@ import (
 // ErrGameNotFound indicates that an AppID is not installed in any scanned Steam library.
 var ErrGameNotFound = errors.New("not found in Steam libraries")
 
-// ScannedGame bundles Steam library discovery, PE inspection, RenoDX catalog matching,
+// ScannedGame bundles Steam library discovery, PE inspection, catalog matching,
 // saved config status, and deployed mod drift status.
 type ScannedGame struct {
 	Game       steam.Game           `json:"game"`
 	Analysis   inspect.Analysis     `json:"analysis"`
 	RenoDX     *catalog.RenoDXMatch `json:"renodx,omitempty"`
+	Luma       *catalog.LumaMatch   `json:"luma,omitempty"`
 	Configured bool                 `json:"configured,omitempty"`
 	Applied    bool                 `json:"applied,omitempty"`
 	Drift      *apply.DriftReport   `json:"drift,omitempty"`
@@ -64,6 +65,7 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 	analyses := inspect.AnalyzeAll(ctx, dirs)
 	catIdx := LoadRenoDXCatalog(ctx)
 	matcher := catIdx.NewRenoDXMatcher()
+	lumaMatcher := catIdx.NewLumaMatcher()
 
 	var modStates []apply.State
 	if mgr, mgrErr := OpenBackupManager(backupDir); mgrErr == nil {
@@ -93,6 +95,7 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 			Game:       g,
 			Analysis:   analysis,
 			RenoDX:     matcher.MatchGame(g.AppID, g.Name, g.InstallDir, analysis),
+			Luma:       lumaMatcher.MatchGame(g.AppID, g.Name, g.InstallDir, analysis),
 			Configured: configured,
 		}
 		if i < len(modStates) && modStates[i].Applied {
@@ -140,28 +143,72 @@ func LoadRenoDXCatalog(ctx context.Context) catalog.Index {
 	return idx
 }
 
-// PrepareGamePlan resolves the RenoDX match (when enabled or requested), applies any fallback
-// addon name onto cfg, and builds the shared planner.Plan used by CLI preview/apply and GUI apply.
+// LoadLumaCatalog loads or refreshes the Luma Framework catalog index with a bounded timeout.
+func LoadLumaCatalog(ctx context.Context) catalog.Index {
+	c, err := catalog.DefaultClient()
+	if err != nil {
+		slog.Warn("failed to open catalog client", "err", err)
+		return catalog.Index{}
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	idx, err := c.LoadOrRefreshLuma(refreshCtx)
+	if err != nil {
+		slog.Warn("failed to refresh Luma catalog", "err", err)
+	}
+	return idx
+}
+
+// PreparedPlan holds the resolved config, pure planner.Plan, and catalog matches for a game.
+type PreparedPlan struct {
+	Config config.GameConfig
+	Plan   planner.Plan
+	RenoDX *catalog.RenoDXMatch
+	Luma   *catalog.LumaMatch
+}
+
+// PrepareGamePlan resolves catalog matches (when enabled or requested), applies fallback
+// mod names onto cfg, and builds the shared planner.Plan used by CLI preview/apply and GUI apply.
 func PrepareGamePlan(
 	ctx context.Context,
 	cfg config.GameConfig,
 	game steam.Game,
 	analysis inspect.Analysis,
-	existingMatch *catalog.RenoDXMatch,
-	alwaysMatchRenoDX bool,
-) (config.GameConfig, planner.Plan, *catalog.RenoDXMatch) {
+	existingRenoDX *catalog.RenoDXMatch,
+	existingLuma *catalog.LumaMatch,
+	alwaysMatchCatalog bool,
+) PreparedPlan {
 	if cfg.TargetExe != "" {
 		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
 	}
-	renodxMatch := existingMatch
-	if renodxMatch == nil && (cfg.Mods.RenoDX || alwaysMatchRenoDX) {
-		catIdx := LoadRenoDXCatalog(ctx)
+	var catIdx catalog.Index
+	var catLoaded bool
+
+	renodxMatch := existingRenoDX
+	if renodxMatch == nil && (cfg.Mods.RenoDX || alwaysMatchCatalog) {
+		catIdx = LoadRenoDXCatalog(ctx)
+		catLoaded = true
 		renodxMatch = catIdx.MatchGame(game.AppID, game.Name, game.InstallDir, analysis)
+	}
+	lumaMatch := existingLuma
+	if lumaMatch == nil && (cfg.Mods.Luma || alwaysMatchCatalog) {
+		if !catLoaded || !catIdx.HasLumaData() {
+			catIdx = LoadLumaCatalog(ctx)
+		}
+		lumaMatch = catIdx.MatchLumaGame(game.AppID, game.Name, game.InstallDir, analysis)
 	}
 	if renodxMatch != nil {
 		cfg = cfg.WithRenoDXFallback(renodxMatch.AddonName)
 	}
-	return cfg, planner.Build(cfg, analysis), renodxMatch
+	if lumaMatch != nil {
+		cfg = cfg.WithLumaFallback(lumaMatch.AssetName)
+	}
+	return PreparedPlan{
+		Config: cfg,
+		Plan:   planner.Build(cfg, analysis),
+		RenoDX: renodxMatch,
+		Luma:   lumaMatch,
+	}
 }
 
 // OpenBackupManager opens a backup-only apply.Manager for status and restore operations.

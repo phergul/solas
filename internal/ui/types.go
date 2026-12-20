@@ -17,6 +17,7 @@ type GameEntry struct {
 	Game         steam.Game
 	Analysis     inspect.Analysis
 	RenoDX       *catalog.RenoDXMatch
+	Luma         *catalog.LumaMatch
 	Configured   bool
 	Applied      bool
 	Drifted      bool
@@ -115,7 +116,7 @@ func (a *App) startScan(manual bool) {
 		}
 		var loadedCatalog catalog.Index
 		if a.actions.LoadCatalog != nil {
-			if idx, cErr := a.actions.LoadCatalog(); cErr == nil && idx.HasRenoDXData() {
+			if idx, cErr := a.actions.LoadCatalog(); cErr == nil && (idx.HasRenoDXData() || idx.HasLumaData()) {
 				loadedCatalog = idx
 			}
 		}
@@ -141,7 +142,7 @@ func (a *App) applyPendingScan(msg scanResultMsg) {
 		}
 	}
 
-	if msg.catalog.HasRenoDXData() {
+	if msg.catalog.HasRenoDXData() || msg.catalog.HasLumaData() {
 		a.catalogIdx = msg.catalog
 		if a.detail != nil {
 			a.detail.SetCatalog(msg.catalog)

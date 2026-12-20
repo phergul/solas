@@ -69,15 +69,37 @@ func (c *Client) ResolveReShadeVersion(ctx context.Context, preferred string, ca
 // ResolveOptiScalerRelease resolves the requested OptiScaler release (or the latest stable release when
 // preferred is empty) from the fresh catalog, an online refresh, a stale catalog, or locally cached versions.
 func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string, cachedVersions []string) (Release, error) {
+	return c.resolveArchiveRelease(ctx, "OptiScaler", sourceOptiScaler, func(idx Index) []Release {
+		return idx.OptiScaler
+	}, preferred, cachedVersions)
+}
+
+// ResolveSpecialKRelease resolves the requested Special K release (or the latest stable release when
+// preferred is empty) from the fresh catalog, an online refresh, a stale catalog, or locally cached versions.
+func (c *Client) ResolveSpecialKRelease(ctx context.Context, preferred string, cachedVersions []string) (Release, error) {
+	return c.resolveArchiveRelease(ctx, "Special K", sourceSpecialK, func(idx Index) []Release {
+		return idx.SpecialK
+	}, preferred, cachedVersions)
+}
+
+func (c *Client) resolveArchiveRelease(
+	ctx context.Context,
+	label string,
+	source string,
+	selectReleases func(Index) []Release,
+	preferred string,
+	cachedVersions []string,
+) (Release, error) {
 	want := strings.TrimSpace(preferred)
 
 	idx, _ := c.Load()
-	optiFresh := len(idx.OptiScaler) > 0 && idx.IsSourceFresh(sourceOptiScaler, time.Now().UTC(), c.freshnessTTL())
-	if optiFresh {
-		if rel, ok := findOptiScalerRelease(idx.OptiScaler, want); ok {
+	cachedList := selectReleases(idx)
+	fresh := len(cachedList) > 0 && idx.IsSourceFresh(source, time.Now().UTC(), c.freshnessTTL())
+	if fresh {
+		if rel, ok := findOptiScalerRelease(cachedList, want); ok {
 			return rel, nil
 		}
-		// Avoid triggering a full 5-endpoint refresh when the OptiScaler index is already fresh
+		// Avoid triggering a full refresh when this source is already fresh
 		// and a pinned version is simply outside the recent release window.
 		if want != "" {
 			for _, cv := range cachedVersions {
@@ -85,15 +107,15 @@ func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string,
 					return Release{Version: cv}, nil
 				}
 			}
-			return Release{}, fmt.Errorf("%w: OptiScaler version %q not found in catalog or local cache", ErrNoVersionAvailable, want)
+			return Release{}, fmt.Errorf("%w: %s version %q not found in catalog or local cache", ErrNoVersionAvailable, label, want)
 		}
 	}
 
 	refreshed, refreshErr := c.Refresh(ctx)
-	if rel, ok := findOptiScalerRelease(refreshed.OptiScaler, want); ok {
+	if rel, ok := findOptiScalerRelease(selectReleases(refreshed), want); ok {
 		return rel, nil
 	}
-	if rel, ok := findOptiScalerRelease(idx.OptiScaler, want); ok {
+	if rel, ok := findOptiScalerRelease(cachedList, want); ok {
 		return rel, nil
 	}
 
@@ -115,12 +137,12 @@ func (c *Client) ResolveOptiScalerRelease(ctx context.Context, preferred string,
 	}
 
 	if refreshErr != nil {
-		return Release{}, fmt.Errorf("%w: could not fetch OptiScaler releases (%w) and no cached version found", ErrNoVersionAvailable, refreshErr)
+		return Release{}, fmt.Errorf("%w: could not fetch %s releases (%w) and no cached version found", ErrNoVersionAvailable, label, refreshErr)
 	}
 	if want != "" {
-		return Release{}, fmt.Errorf("%w: OptiScaler version %q not found in catalog or local cache", ErrNoVersionAvailable, want)
+		return Release{}, fmt.Errorf("%w: %s version %q not found in catalog or local cache", ErrNoVersionAvailable, label, want)
 	}
-	return Release{}, fmt.Errorf("%w: no OptiScaler release found in catalog or local cache", ErrNoVersionAvailable)
+	return Release{}, fmt.Errorf("%w: no %s release found in catalog or local cache", ErrNoVersionAvailable, label)
 }
 
 func findOptiScalerRelease(releases []Release, preferred string) (Release, bool) {
@@ -205,7 +227,18 @@ func (c *Client) fetchOptiScalerReleasesConditional(ctx context.Context, etag st
 	if url == "" {
 		url = defaultOptiScalerReleasesURL
 	}
+	return c.fetchGitHubArchiveReleasesConditional(ctx, url, etag, scoreOptiScalerAsset)
+}
 
+func (c *Client) fetchSpecialKReleasesConditional(ctx context.Context, etag string) ([]Release, string, bool, error) {
+	url := c.SpecialKReleasesURL
+	if url == "" {
+		url = defaultSpecialKReleasesURL
+	}
+	return c.fetchGitHubArchiveReleasesConditional(ctx, url, etag, scoreSpecialKAsset)
+}
+
+func (c *Client) fetchGitHubArchiveReleasesConditional(ctx context.Context, url, etag string, scoreAsset func(string) int) ([]Release, string, bool, error) {
 	var releases []struct {
 		TagName     string    `json:"tag_name"`
 		Draft       bool      `json:"draft"`
@@ -233,7 +266,7 @@ func (c *Client) fetchOptiScalerReleasesConditional(ctx context.Context, etag st
 			assetSHA  string
 		)
 		for _, a := range r.Assets {
-			score := scoreOptiScalerAsset(a.Name)
+			score := scoreAsset(a.Name)
 			if score < 0 {
 				continue
 			}
@@ -269,6 +302,29 @@ func scoreOptiScalerAsset(name string) int {
 		score += 10
 	}
 	for _, penalty := range []string{"pdb", "debug", "symbol", "source", "src"} {
+		if strings.Contains(lower, penalty) {
+			score -= 25
+			break
+		}
+	}
+	return score
+}
+
+func scoreSpecialKAsset(name string) int {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	var score int
+	switch {
+	case strings.HasSuffix(lower, ".7z"):
+		score = 20
+	case strings.HasSuffix(lower, ".zip"):
+		score = 10
+	default:
+		return -1
+	}
+	if strings.Contains(lower, "specialk") {
+		score += 10
+	}
+	for _, penalty := range []string{"pdb", "debug", "symbol", "source", "src", "skif"} {
 		if strings.Contains(lower, penalty) {
 			score -= 25
 			break

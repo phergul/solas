@@ -22,6 +22,6 @@ Record what `solas run` executed on the last launch (resolved env, wrappers, arg
 
 Add a `solas config` CLI subcommand to inspect and toggle per-game tweaks, mods, extra env vars, and extra args headlessly without editing `~/.config/solas/games/<appid>.json` by hand.
 
-## Extensible Mod Provider Registry and Subpath Manifests
+## Additional Mod Providers and Alternate Roots
 
-Replace hardcoded provider and INI switches in `internal/apply/resolver.go` and `internal/apply/stage.go` with a provider interface and allow validated relative subpaths in `ManifestFile` to support future mods (Special K, Luma, DLSS Swapper, custom DXVK/VKD3D).
+Extend the `internal/apply` `ModProvider` registry and `FileRoot` scopes (`InstallDir`, `PrefixPath`) to support additional non-proxy or prefix-level mods such as DLSS Swapper (`nvngx_dlss.dll`) and custom DXVK/VKD3D builds.

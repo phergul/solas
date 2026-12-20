@@ -26,7 +26,7 @@ Adw.PreferencesDialog preferences_dialog {
 
       header-suffix: Button btn_refresh_catalog {
         valign: center;
-        tooltip-text: "Fetch available ReShade, OptiScaler, and RenoDX releases";
+        tooltip-text: "Fetch available ReShade, OptiScaler, Special K, RenoDX, and Luma releases";
 
         child: Stack refresh_catalog_stack {
           hhomogeneous: false;
@@ -62,7 +62,7 @@ Adw.PreferencesDialog preferences_dialog {
 
       Adw.ComboRow row_preferences_reshade_version {
         title: "ReShade Version";
-        subtitle: "Version used when applying ReShade or RenoDX";
+        subtitle: "Version used when applying ReShade, RenoDX, or Luma";
         use-markup: false;
         model: StringList {
           strings [
@@ -74,6 +74,17 @@ Adw.PreferencesDialog preferences_dialog {
       Adw.ComboRow row_preferences_optiscaler_version {
         title: "OptiScaler Version";
         subtitle: "Version used when applying OptiScaler";
+        use-markup: false;
+        model: StringList {
+          strings [
+            "Latest"
+          ]
+        };
+      }
+
+      Adw.ComboRow row_preferences_specialk_version {
+        title: "Special K Version";
+        subtitle: "Version used when applying Special K";
         use-markup: false;
         model: StringList {
           strings [

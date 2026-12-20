@@ -13,7 +13,7 @@ import (
 	"github.com/phergul/solas/internal/apply"
 )
 
-const restoreLong = `Remove Solas-deployed mod files from the game directory, restore backed-up
+const restoreLong = `Remove Solas-applied mod files from the game directory, restore backed-up
 original files, and revert Wine DLL overrides in user.reg.`
 
 func newRestoreCmd(opts *cliOptions) *cobra.Command {
@@ -25,7 +25,7 @@ func newRestoreCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "restore <appid>",
 		GroupID:           groupGame,
-		Short:             "Remove deployed mods and restore backups",
+		Short:             "Remove applied mods and restore backups",
 		Long:              restoreLong,
 		Example:           `solas restore 1091500`,
 		Args:              cobra.ExactArgs(1),

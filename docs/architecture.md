@@ -11,8 +11,8 @@ Two `CGO_ENABLED=0` Go binaries keep GTK4/Libadwaita out of the launch-wrapper a
 | Domain | Scope | Mutates |
 | :--- | :--- | :--- |
 | **Discovery & Inspection** | Steam libraries, artwork, `compatdata`, PE binary analysis, Linux host probe | Nothing (read-only) |
-| **Catalog & Artifacts** | Remote manifests (`EffectPackages.ini`, RenoDX index, GitHub releases), ReShade/OptiScaler/shader pack/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
-| **Game Files & DLL Injection** | Proxy chaining, `OptiScaler.ini` / `ReShade.ini` patching, atomic backup, drift detection & restore | Game install dir, `~/.local/share/solas/backups/` |
+| **Catalog & Artifacts** | Remote manifests (`EffectPackages.ini`, RenoDX/Luma indices, GitHub releases), ReShade/OptiScaler/Special K/Luma/shader pack/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
+| **Game Files & DLL Injection** | Mod provider registry, proxy chaining, `OptiScaler.ini` / `ReShade.ini` / Special K `<proxy>.ini` patching, subpath deployment, atomic backup, drift detection & restore | Game install dir, `~/.local/share/solas/backups/` |
 | **Wine / Proton Prefix** | `user.reg` `[Software\\Wine\\DllOverrides]`, prefix AppData configs (e.g. UE `Engine.ini`) | `compatdata/<appid>/pfx/` |
 | **Launch Environment & Wrappers** | HDR/Proton env vars, `gamescope`/`gamemoderun`/`mangohud`, extra game args | Nothing (runtime `execve`) |
 | **Launcher / Compatibility Integration** | `localconfig.vdf` `LaunchOptions` hook or `compatibilitytools.d` wrapper | Steam config (explicit user action) |
@@ -59,11 +59,11 @@ internal/
 
 - `codeberg.org/puregotk/puregotk`: GTK4 / Libadwaita bindings (`CGO_ENABLED=0`)
 - `github.com/spf13/cobra` (+ `github.com/spf13/pflag`): CLI subcommands, flag parsing, and shell completions (`solas run` fast-paths before Cobra init)
-- `github.com/bodgit/sevenzip`: Pure-Go `.7z` extraction (OptiScaler)
+- `github.com/bodgit/sevenzip`: Pure-Go `.7z` extraction (OptiScaler, Special K)
 - `github.com/andygrunwald/vdf`: Read-only Steam VDF/ACF parsing
 - `golang.org/x/sync/errgroup`: Bounded concurrent scans and downloads
 
 Stdlib-only by rule:
-- `debug/pe` (binary inspection), `archive/zip` (ReShade `.exe` zip extraction), `net/http`, `crypto/sha256`, `encoding/json`, `log/slog`, `syscall`.
+- `debug/pe` (binary inspection), `archive/zip` (ReShade `.exe` and Luma `.zip` extraction), `net/http`, `crypto/sha256`, `encoding/json`, `log/slog`, `syscall`.
 - Custom surgical line-preserving editors for `localconfig.vdf`, `.ini`, and Wine `user.reg`.
 - TTY-aware ANSI styling (`cmd/solas/style.go`) without third-party TUI/styling libraries.

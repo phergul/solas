@@ -8,7 +8,7 @@ import (
 	"github.com/phergul/solas/internal/planner"
 )
 
-func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) {
+func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch, luma *catalog.LumaMatch) {
 	c.populating = true
 	defer func() { c.populating = false }()
 
@@ -19,6 +19,8 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.currentDLSSOnly = analysis.IsDLSSOnly()
 	c.currentRenoDX = renodx
 	c.userRenoDXOverride = catalog.DeriveRenoDXOverride(cfg.Mods.RenoDXAddon, renodx)
+	c.currentLuma = luma
+	c.userLumaOverride = catalog.DeriveLumaOverride(cfg.Mods.LumaMod, luma)
 
 	if c.tweaks != nil {
 		c.tweaks.populate(cfg, analysis)
@@ -40,6 +42,9 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 		c.rowModRenoDX.SetEnableExpansion(cfg.Mods.RenoDX)
 		c.rowModRenoDX.SetExpanded(cfg.Mods.RenoDX && (c.userRenoDXOverride != "" || renodx == nil))
 	}
+	if c.rowModLuma != nil {
+		c.rowModLuma.SetActive(cfg.Mods.Luma)
+	}
 	if c.rowModOptiScaler != nil {
 		c.rowModOptiScaler.SetEnableExpansion(cfg.Mods.OptiScaler)
 		c.rowModOptiScaler.SetExpanded(cfg.Mods.OptiScaler && (cfg.Mods.AltProxyFallback || cfg.Mods.DLSSSpoofing))
@@ -50,13 +55,17 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	if c.rowModOptiScalerNVAPI != nil {
 		c.rowModOptiScalerNVAPI.SetActive(cfg.Mods.DLSSSpoofing && c.hostInfo.GPUVendor != host.GPUNVIDIA)
 	}
+	if c.rowModSpecialK != nil {
+		c.rowModSpecialK.SetActive(cfg.Mods.SpecialK)
+	}
 
 	c.populateTargetExe(cfg.TargetExe, analysis, false)
 	c.updateRenoDX(cfg.Mods.RenoDX, cfg.Mods.RenoDXAddon, renodx)
+	c.updateLuma(cfg.Mods.Luma, cfg.Mods.LumaMod, luma)
 	c.syncDependentSensitivity()
 }
 
-func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe string, renodx *catalog.RenoDXMatch, renoDXEnabled bool) {
+func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe string, renodx *catalog.RenoDXMatch, renoDXEnabled bool, luma *catalog.LumaMatch, lumaEnabled bool) {
 	prevPop := c.populating
 	c.populating = true
 	defer func() { c.populating = prevPop }()
@@ -66,6 +75,7 @@ func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe str
 	c.currentDLSSOnly = analysis.IsDLSSOnly()
 	c.syncTargetExeSubtitle(targetExe)
 	c.updateRenoDX(renoDXEnabled, c.userRenoDXOverride, renodx)
+	c.updateLuma(lumaEnabled, c.userLumaOverride, luma)
 	c.syncDependentSensitivity()
 }
 
@@ -80,7 +90,7 @@ func (c *detailControls) syncDependentSensitivity() {
 	c.syncModSensitivity()
 }
 
-func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch) config.GameConfig {
+func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch, luma *catalog.LumaMatch) config.GameConfig {
 	cfg := config.DefaultGameConfig(appID)
 	cfg.TargetExe = c.selectedTargetExe()
 	if c.tweaks != nil {
@@ -96,7 +106,9 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 
 	cfg.Mods.ReShade = c.userReShadeMode
 	cfg.Mods.RenoDX = c.isRenoDXActive()
+	cfg.Mods.Luma = c.isLumaActive()
 	cfg.Mods.OptiScaler = c.isOptiScalerActive()
+	cfg.Mods.SpecialK = c.isSpecialKActive()
 	if c.rowModAltProxy != nil {
 		cfg.Mods.AltProxyFallback = c.rowModAltProxy.GetActive()
 	}
@@ -107,6 +119,11 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 		cfg.Mods.RenoDXAddon = c.userRenoDXOverride
 	} else if renodx != nil {
 		cfg = cfg.WithRenoDXFallback(renodx.AddonName)
+	}
+	if c.userLumaOverride != "" {
+		cfg.Mods.LumaMod = c.userLumaOverride
+	} else if luma != nil {
+		cfg = cfg.WithLumaFallback(luma.AssetName)
 	}
 
 	cfg.Mods.ProxyDLL, cfg.Mods.ProxyDLLAuto = planner.ResolvePersistedProxyState(cfg, prev.Mods, analysis)

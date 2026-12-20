@@ -22,7 +22,7 @@ var (
 	ErrNotApplied = errors.New("no applied Solas mods found for this game")
 	// ErrAntiCheatBlocked indicates DLL injection was blocked because anti-cheat was detected
 	// and AllowAntiCheat was not explicitly acknowledged.
-	ErrAntiCheatBlocked = errors.New("anti-cheat detected; explicit confirmation is required before deploying DLL injection")
+	ErrAntiCheatBlocked = errors.New("anti-cheat detected; explicit confirmation is required before applying DLL injection")
 	// ErrArtifactUnavailable indicates a planned mod artifact could not be resolved.
 	ErrArtifactUnavailable = errors.New("mod artifact unavailable")
 	// ErrInvalidTargetDir indicates the target game directory does not exist or is not a directory.
@@ -46,6 +46,7 @@ type ManagerOptions struct {
 	Catalog           *catalog.Client
 	ReShadeVersion    string
 	OptiScalerVersion string
+	SpecialKVersion   string
 }
 
 // Request describes a planned mod deployment for a single Steam game.
@@ -58,6 +59,7 @@ type Request struct {
 	Analysis       inspect.Analysis
 	Plan           planner.Plan
 	RenoDXMatch    *catalog.RenoDXMatch
+	LumaMatch      *catalog.LumaMatch
 	AllowAntiCheat bool
 }
 
@@ -151,7 +153,8 @@ func OpenManager(opts ManagerOptions) (*Manager, error) {
 
 	rsVer := strings.TrimSpace(opts.ReShadeVersion)
 	optiVer := strings.TrimSpace(opts.OptiScalerVersion)
-	if rsVer == "" || optiVer == "" {
+	skVer := strings.TrimSpace(opts.SpecialKVersion)
+	if rsVer == "" || optiVer == "" || skVer == "" {
 		var (
 			prefs config.Preferences
 			err   error
@@ -168,6 +171,9 @@ func OpenManager(opts ManagerOptions) (*Manager, error) {
 			if optiVer == "" {
 				optiVer = prefs.OptiScalerVersion
 			}
+			if skVer == "" {
+				skVer = prefs.SpecialKVersion
+			}
 		} else {
 			slog.Warn("failed to load preferences for apply", "err", err)
 		}
@@ -178,6 +184,7 @@ func OpenManager(opts ManagerOptions) (*Manager, error) {
 		Catalog:           catClient,
 		ReShadeVersion:    rsVer,
 		OptiScalerVersion: optiVer,
+		SpecialKVersion:   skVer,
 	})
 	return NewManager(backupsDir, shadersDir, registry), nil
 }
@@ -230,7 +237,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 				RemovedFiles:   res.RemovedFiles,
 				UserRegUpdated: res.UserRegReverted,
 				UserRegPath:    res.UserRegPath,
-				Summary:        "Removed deployed mods and restored original files",
+				Summary:        "Removed applied mods and restored original files",
 			}, nil
 		}
 		return ApplyResult{
@@ -265,6 +272,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		Plan:        req.Plan,
 		ShadersDir:  m.ShadersDir,
 		RenoDXMatch: req.RenoDXMatch,
+		LumaMatch:   req.LumaMatch,
 	})
 	if err != nil {
 		return ApplyResult{}, err
@@ -365,7 +373,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// Execute mutations; roll back on error if this was a fresh apply.
-	fetch.ReportProgress(ctx, fetch.Progress{Stage: "Deploying mod files", Indeterminate: true})
+	fetch.ReportProgress(ctx, fetch.Progress{Stage: "Applying mod files", Indeterminate: true})
 	res := ApplyResult{
 		AppID:        appID,
 		TargetDir:    targetDir,

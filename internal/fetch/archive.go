@@ -24,11 +24,11 @@ type archiveEntry struct {
 	open  func() (io.ReadCloser, error)
 }
 
-func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error) {
+func openArchiveEntries(label, archivePath string) ([]archiveEntry, io.Closer, error) {
 	if isSevenZipArchive(archivePath) {
 		zr, err := sevenzip.OpenReader(archivePath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("open OptiScaler archive %s as 7z: %w", archivePath, err)
+			return nil, nil, fmt.Errorf("open %s archive %s as 7z: %w", label, archivePath, err)
 		}
 		entries := make([]archiveEntry, 0, len(zr.File))
 		for i, f := range zr.File {
@@ -59,7 +59,7 @@ func openOptiScalerArchive(archivePath string) ([]archiveEntry, io.Closer, error
 		}
 		return entries, zr, nil
 	}
-	return nil, nil, fmt.Errorf("open OptiScaler archive %s: unsupported or corrupt archive format (expected .7z or .zip)", archivePath)
+	return nil, nil, fmt.Errorf("open %s archive %s: unsupported or corrupt archive format (expected .7z or .zip)", label, archivePath)
 }
 
 func extractArchiveEntryAtomic(e archiveEntry, archivePath, destPath string, limit int64, verifyArch *inspect.Arch) (string, error) {

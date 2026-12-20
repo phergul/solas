@@ -27,12 +27,15 @@ const (
 type ModsConfig struct {
 	ReShade          ReShadeMode `json:"reshade,omitempty"`
 	RenoDX           bool        `json:"renodx,omitempty"`
+	Luma             bool        `json:"luma,omitempty"`
 	OptiScaler       bool        `json:"optiscaler,omitempty"`
+	SpecialK         bool        `json:"specialk,omitempty"`
 	AltProxyFallback bool        `json:"alt_proxy_fallback,omitempty"`
 	DLSSSpoofing     bool        `json:"dlss_spoofing,omitempty"`
 	ProxyDLL         string      `json:"proxy_dll,omitempty"`
 	ProxyDLLAuto     bool        `json:"proxy_dll_auto,omitempty"`
 	RenoDXAddon      string      `json:"renodx_addon,omitempty"`
+	LumaMod          string      `json:"luma_mod,omitempty"`
 }
 
 // ReShadeEnabled reports whether ReShade (standard or addon) is explicitly enabled.
@@ -42,7 +45,7 @@ func (m ModsConfig) ReShadeEnabled() bool {
 
 // AnyEnabled reports whether any DLL-injecting graphics mod is enabled.
 func (m ModsConfig) AnyEnabled() bool {
-	return m.ReShadeEnabled() || m.RenoDX || m.OptiScaler
+	return m.ReShadeEnabled() || m.RenoDX || m.Luma || m.OptiScaler || m.SpecialK
 }
 
 // GameConfig is the persisted per-game desired state in ~/.config/solas/games/<appid>.json.
@@ -266,6 +269,10 @@ func (c *GameConfig) Normalize() {
 	if c.Mods.RenoDXAddon != "" && !IsValidFilename(c.Mods.RenoDXAddon) {
 		c.Mods.RenoDXAddon = ""
 	}
+	c.Mods.LumaMod = strings.TrimSpace(c.Mods.LumaMod)
+	if c.Mods.LumaMod != "" && !IsValidFilename(c.Mods.LumaMod) {
+		c.Mods.LumaMod = ""
+	}
 
 	if len(c.ExtraEnv) > 0 {
 		needsClean := false
@@ -316,6 +323,16 @@ func (c GameConfig) WithRenoDXFallback(fallbackAddon string) GameConfig {
 	fallbackAddon = strings.TrimSpace(fallbackAddon)
 	if c.Mods.RenoDX && strings.TrimSpace(c.Mods.RenoDXAddon) == "" && IsValidFilename(fallbackAddon) {
 		c.Mods.RenoDXAddon = fallbackAddon
+	}
+	return c
+}
+
+// WithLumaFallback returns a copy of c with Mods.LumaMod populated from fallbackMod
+// when Luma is enabled and no explicit mod archive override is configured.
+func (c GameConfig) WithLumaFallback(fallbackMod string) GameConfig {
+	fallbackMod = strings.TrimSpace(fallbackMod)
+	if c.Mods.Luma && strings.TrimSpace(c.Mods.LumaMod) == "" && IsValidFilename(fallbackMod) {
+		c.Mods.LumaMod = fallbackMod
 	}
 	return c
 }

@@ -57,6 +57,7 @@ type ResolveContext struct {
 	Plan        planner.Plan
 	ShadersDir  string
 	RenoDXMatch *catalog.RenoDXMatch
+	LumaMatch   *catalog.LumaMatch
 	Overrides   map[string]string
 }
 

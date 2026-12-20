@@ -32,6 +32,7 @@ type CacheSummary struct {
 	TotalBytes         int64
 	ReShadeVersions    []string
 	OptiScalerVersions []string
+	SpecialKVersions   []string
 }
 
 // InspectCache scans CacheDir for downloaded artifacts and extracts known ReShade/OptiScaler versions.
@@ -48,6 +49,7 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 
 	rsSeen := make(map[string]struct{})
 	optiSeen := make(map[string]struct{})
+	skSeen := make(map[string]struct{})
 
 	for _, entry := range entries {
 		name := entry.Name()
@@ -93,6 +95,10 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 			if ver != "" {
 				optiSeen[ver] = struct{}{}
 			}
+		case "Special K":
+			if ver != "" {
+				skSeen[ver] = struct{}{}
+			}
 		}
 	}
 
@@ -105,6 +111,9 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 
 	summary.OptiScalerVersions = slices.Collect(maps.Keys(optiSeen))
 	slices.SortFunc(summary.OptiScalerVersions, catalog.CompareVersionsDesc)
+
+	summary.SpecialKVersions = slices.Collect(maps.Keys(skSeen))
+	slices.SortFunc(summary.SpecialKVersions, catalog.CompareVersionsDesc)
 
 	return summary, nil
 }
@@ -156,6 +165,18 @@ func classifyCachedArtifact(name string) (kind, version string) {
 		ver = strings.TrimPrefix(ver, "OptiScaler_")
 		ver = strings.TrimPrefix(ver, "optiscaler_")
 		return "OptiScaler", ver
+	}
+	if strings.HasPrefix(lower, "specialk") {
+		ver := strings.TrimSuffix(strings.TrimSuffix(name, ".7z"), ".zip")
+		ver = strings.TrimPrefix(ver, "SpecialK_")
+		ver = strings.TrimPrefix(ver, "specialk_")
+		if strings.EqualFold(ver, "specialk") {
+			ver = ""
+		}
+		return "Special K", ver
+	}
+	if (strings.HasPrefix(lower, "luma-") || strings.HasPrefix(lower, "luma_")) && strings.HasSuffix(lower, ".zip") {
+		return "Luma", ""
 	}
 	if strings.HasSuffix(lower, ".addon64") || strings.HasSuffix(lower, ".addon32") {
 		return "RenoDX", ""

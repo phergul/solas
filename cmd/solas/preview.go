@@ -29,6 +29,7 @@ type previewOutput struct {
 	Game       *steam.Game          `json:"game,omitempty"`
 	Analysis   *inspect.Analysis    `json:"analysis,omitempty"`
 	RenoDX     *catalog.RenoDXMatch `json:"renodx,omitempty"`
+	Luma       *catalog.LumaMatch   `json:"luma,omitempty"`
 	Configured bool                 `json:"configured"`
 	Applied    bool                 `json:"applied"`
 	Drift      *apply.DriftReport   `json:"drift,omitempty"`
@@ -77,6 +78,7 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 				foundGame   *steam.Game
 				analysis    inspect.Analysis
 				renodxMatch *catalog.RenoDXMatch
+				lumaMatch   *catalog.LumaMatch
 			)
 			if g, a, findErr := app.FindInstalledGame(steamRoot, appID); findErr == nil {
 				foundGame = &g
@@ -94,7 +96,11 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 
 			var plan planner.Plan
 			if foundGame != nil {
-				cfg, plan, renodxMatch = app.PrepareGamePlan(ctx, cfg, *foundGame, analysis, nil, true)
+				prepared := app.PrepareGamePlan(ctx, cfg, *foundGame, analysis, nil, nil, true)
+				cfg = prepared.Config
+				plan = prepared.Plan
+				renodxMatch = prepared.RenoDX
+				lumaMatch = prepared.Luma
 			} else {
 				plan = planner.Build(cfg, analysis)
 			}
@@ -113,6 +119,7 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 					AppID:      appID,
 					Game:       foundGame,
 					RenoDX:     renodxMatch,
+					Luma:       lumaMatch,
 					Configured: configured,
 					Applied:    modState.Applied,
 					Drift:      modState.Drift,
@@ -128,7 +135,7 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 				return emitJSON(out, payload)
 			}
 
-			printPreview(out, appID, foundGame, analysis, cfg, renodxMatch, configured, modState, plan, opts.style(out))
+			printPreview(out, appID, foundGame, analysis, cfg, renodxMatch, lumaMatch, configured, modState, plan, opts.style(out))
 			return nil
 		},
 	}
@@ -141,7 +148,7 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 	return cmd
 }
 
-func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, cfg config.GameConfig, renodxMatch *catalog.RenoDXMatch, configured bool, modState apply.State, plan planner.Plan, st cliStyle) {
+func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.Analysis, cfg config.GameConfig, renodxMatch *catalog.RenoDXMatch, lumaMatch *catalog.LumaMatch, configured bool, modState apply.State, plan planner.Plan, st cliStyle) {
 	var pairs []kvPair
 
 	if game != nil {
@@ -173,6 +180,13 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 			pairs = append(pairs, kvPair{"RenoDX Match", label})
 		} else {
 			pairs = append(pairs, kvPair{"RenoDX Match", st.dim("None")})
+		}
+		if lumaMatch != nil {
+			label := lumaMatch.AssetName
+			if lumaMatch.Generic {
+				label = fmt.Sprintf("%s (generic %s fallback)", label, lumaMatch.EngineLabel())
+			}
+			pairs = append(pairs, kvPair{"Luma Match", label})
 		}
 		hookStatus := st.dim("Not hooked")
 		if steam.IsHooked(game.LaunchOptions) {
@@ -237,9 +251,9 @@ func printPreview(w io.Writer, appID string, game *steam.Game, analysis inspect.
 		}
 		if modState.IsDrifted() {
 			if modState.Drift.TargetDirMissing {
-				fmt.Fprintf(w, "  %s Deployed mod target directory is missing; run 'solas restore %s' to clear stale backups.\n", st.yellow("[WARN]"), appID)
+				fmt.Fprintf(w, "  %s Applied mod target directory is missing; run 'solas restore %s' to clear stale backups.\n", st.yellow("[WARN]"), appID)
 			} else {
-				fmt.Fprintf(w, "  %s Deployed mod files drifted (%s); run 'solas apply %s' to re-apply.\n", st.yellow("[WARN]"), modState.Drift.Summary(), appID)
+				fmt.Fprintf(w, "  %s Applied mod files drifted (%s); run 'solas apply %s' to re-apply.\n", st.yellow("[WARN]"), modState.Drift.Summary(), appID)
 			}
 		}
 	}

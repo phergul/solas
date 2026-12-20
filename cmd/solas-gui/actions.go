@@ -68,6 +68,7 @@ func scanLibraryForUI(ctx context.Context) ([]ui.GameEntry, error) {
 			Game:         s.Game,
 			Analysis:     s.Analysis,
 			RenoDX:       s.RenoDX,
+			Luma:         s.Luma,
 			Configured:   s.Configured,
 			Applied:      s.Applied,
 			Drifted:      drifted,
@@ -169,7 +170,7 @@ func refreshCatalogIndex(ctx context.Context) (catalog.Index, error) {
 		slog.Error("refresh release catalog failed", "err", err)
 		return idx, err
 	}
-	slog.Info("refreshed release catalog", "reshade", len(idx.ReShade), "optiscaler", len(idx.OptiScaler), "renodx", len(idx.RenoDX), "shader_packs", len(idx.ShaderPacks))
+	slog.Info("refreshed release catalog", "reshade", len(idx.ReShade), "optiscaler", len(idx.OptiScaler), "specialk", len(idx.SpecialK), "renodx", len(idx.RenoDX), "luma", len(idx.Luma), "shader_packs", len(idx.ShaderPacks))
 	return idx, nil
 }
 
@@ -278,7 +279,7 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 	if cfg.TargetExe != "" {
 		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
 	}
-	_, plan, renodxMatch := app.PrepareGamePlan(ctx, cfg, entry.Game, analysis, entry.RenoDX, false)
+	prepared := app.PrepareGamePlan(ctx, cfg, entry.Game, analysis, entry.RenoDX, entry.Luma, false)
 	res, err := mgr.Apply(ctx, apply.Request{
 		AppID:          entry.Game.AppID,
 		GameName:       entry.Game.Name,
@@ -286,8 +287,9 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 		PrefixPath:     entry.Game.PrefixPath,
 		Arch:           analysis.Arch,
 		Analysis:       analysis,
-		Plan:           plan,
-		RenoDXMatch:    renodxMatch,
+		Plan:           prepared.Plan,
+		RenoDXMatch:    prepared.RenoDX,
+		LumaMatch:      prepared.Luma,
 		AllowAntiCheat: allowAntiCheat,
 	})
 	if err != nil {

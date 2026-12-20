@@ -546,7 +546,7 @@ Adw.ApplicationWindow main_window {
                                 Button btn_restore_mods {
                                   label: "_Restore";
                                   use-underline: true;
-                                  tooltip-text: "Remove deployed mods and restore original game files from backup";
+                                  tooltip-text: "Remove applied mods and restore original game files from backup";
                                   visible: false;
                                   sensitive: false;
                                 }
@@ -554,7 +554,7 @@ Adw.ApplicationWindow main_window {
                                 Button btn_apply_mods {
                                   label: "_Apply";
                                   use-underline: true;
-                                  tooltip-text: "Download, verify, and deploy planned mod files with automatic backups";
+                                  tooltip-text: "Download, verify, and apply planned mod files with automatic backups";
                                   sensitive: false;
                                 }
                               }
@@ -670,6 +670,12 @@ Adw.ApplicationWindow main_window {
                                   }
                                 }
 
+                                Adw.SwitchRow row_mod_luma {
+                                  title: "Luma Framework";
+                                  subtitle: "ReShade addon and HDR shader framework";
+                                  use-markup: false;
+                                }
+
                                 Adw.ExpanderRow row_mod_optiscaler {
                                   title: "OptiScaler";
                                   subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
@@ -687,6 +693,12 @@ Adw.ApplicationWindow main_window {
                                     subtitle: "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games";
                                     use-markup: false;
                                   }
+                                }
+
+                                Adw.SwitchRow row_mod_specialk {
+                                  title: "Special K";
+                                  subtitle: "Primary graphics proxy and frame pacing overlay";
+                                  use-markup: false;
                                 }
 
                                 Adw.ExpanderRow row_mod_target_exe {

@@ -530,12 +530,16 @@ func (s *Sidebar) UpdateRenoDXMatches(idx catalog.Index) {
 		return
 	}
 	matcher := idx.NewRenoDXMatcher()
+	lumaMatcher := idx.NewLumaMatcher()
 	for i := range s.allEntries {
 		g := s.allEntries[i].Game
 		m := matcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
+		lm := lumaMatcher.MatchGame(g.AppID, g.Name, g.InstallDir, s.allEntries[i].Analysis)
 		s.allEntries[i].RenoDX = m
+		s.allEntries[i].Luma = lm
 		if entry, ok := s.entriesByID[g.AppID]; ok {
 			entry.RenoDX = m
+			entry.Luma = lm
 			s.entriesByID[g.AppID] = entry
 		}
 	}

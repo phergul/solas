@@ -81,6 +81,12 @@ func smokeActions() Actions {
 					{GameName: "Unreal Engine", Addon64: "renodx-unrealengine.addon64", Generic: true},
 					{GameName: "Unity Engine", Addon64: "renodx-unityengine.addon64", Generic: true},
 				},
+				Luma: []catalog.LumaAsset{
+					{Name: "Luma-Prey.zip", GameName: "Prey", Arch: string(inspect.ArchX64)},
+				},
+				SpecialK: []catalog.Release{
+					{Version: "SK_26_5_15"},
+				},
 				ShaderPacks: []catalog.ShaderPack{
 					{ID: "standard-effects", Name: "Standard effects", Description: "Core ReShade shaders and headers", Required: true, EnabledByDefault: true},
 					{ID: "sweetfx", Name: "SweetFX", Description: "Classic post-processing shaders", EnabledByDefault: true},

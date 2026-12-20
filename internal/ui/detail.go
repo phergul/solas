@@ -272,11 +272,14 @@ func (d *Detail) ShowGame(entry GameEntry) {
 		if d.catalogIdx.HasRenoDXData() {
 			d.current.RenoDX = d.catalogIdx.MatchGame(game.AppID, game.Name, game.InstallDir, resolvedAnalysis)
 		}
+		if d.catalogIdx.HasLumaData() {
+			d.current.Luma = d.catalogIdx.MatchLumaGame(game.AppID, game.Name, game.InstallDir, resolvedAnalysis)
+		}
 	}
 	analysis = d.current.Analysis
 
 	d.renderHero(d.current)
-	d.controls.populate(cfg, analysis, d.current.RenoDX)
+	d.controls.populate(cfg, analysis, d.current.RenoDX, d.current.Luma)
 	d.updateHookStatus()
 	d.modOps.loadForGame(game.AppID)
 	d.refreshPreview()
@@ -296,7 +299,7 @@ func (d *Detail) handleControlsChanged() {
 	if !d.hasCurrent {
 		return
 	}
-	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
+	cfg := d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 	if cfg.TargetExe != d.currentCfg.TargetExe {
 		resolved, _ := d.current.Analysis.ResolveTarget(cfg.TargetExe)
 		d.current.Analysis = resolved
@@ -304,8 +307,12 @@ func (d *Detail) handleControlsChanged() {
 			g := d.current.Game
 			d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
 		}
-		d.controls.updateAnalysis(d.current.Analysis, cfg.TargetExe, d.current.RenoDX, cfg.Mods.RenoDX)
-		cfg = d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX)
+		if d.catalogIdx.HasLumaData() {
+			g := d.current.Game
+			d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, resolved)
+		}
+		d.controls.updateAnalysis(d.current.Analysis, cfg.TargetExe, d.current.RenoDX, cfg.Mods.RenoDX, d.current.Luma, cfg.Mods.Luma)
+		cfg = d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 		d.populateHeroBadges(d.current)
 		d.preview.renderInspection(d.current, cfg.TargetExe)
 		if d.onAnalysisUpdated != nil {
@@ -376,7 +383,10 @@ func (d *Detail) ApplyCatalogUpdate(idx catalog.Index) {
 		return
 	}
 	g := d.current.Game
-	d.UpdateRenoDX(idx.MatchGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis))
+	d.UpdateCatalogMatches(
+		idx.MatchGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis),
+		idx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis),
+	)
 }
 
 func (d *Detail) SetCatalog(idx catalog.Index) {
@@ -385,6 +395,7 @@ func (d *Detail) SetCatalog(idx catalog.Index) {
 		d.controls.setCatalog(idx)
 		if d.hasCurrent {
 			d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, d.current.RenoDX)
+			d.controls.updateLuma(d.currentCfg.Mods.Luma, d.currentCfg.Mods.LumaMod, d.current.Luma)
 		}
 	}
 }
@@ -400,16 +411,21 @@ func (d *Detail) RefreshCatalogMatch(idx catalog.Index) {
 		return
 	}
 	g := d.current.Game
-	d.UpdateRenoDX(idx.MatchGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis))
+	d.UpdateCatalogMatches(
+		idx.MatchGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis),
+		idx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis),
+	)
 }
 
-func (d *Detail) UpdateRenoDX(match *catalog.RenoDXMatch) {
+func (d *Detail) UpdateCatalogMatches(renodx *catalog.RenoDXMatch, luma *catalog.LumaMatch) {
 	if !d.hasCurrent {
 		return
 	}
-	d.current.RenoDX = match
+	d.current.RenoDX = renodx
+	d.current.Luma = luma
 	d.populateHeroBadges(d.current)
-	d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, match)
+	d.controls.updateRenoDX(d.currentCfg.Mods.RenoDX, d.currentCfg.Mods.RenoDXAddon, renodx)
+	d.controls.updateLuma(d.currentCfg.Mods.Luma, d.currentCfg.Mods.LumaMod, luma)
 	d.preview.renderInspection(d.current, d.currentCfg.TargetExe)
 	d.refreshPreview()
 }
@@ -421,6 +437,9 @@ func (d *Detail) refreshPreview() {
 	effectiveCfg := d.currentCfg
 	if d.current.RenoDX != nil {
 		effectiveCfg = effectiveCfg.WithRenoDXFallback(d.current.RenoDX.AddonName)
+	}
+	if d.current.Luma != nil {
+		effectiveCfg = effectiveCfg.WithLumaFallback(d.current.Luma.AssetName)
 	}
 	plan := planner.Build(effectiveCfg, d.current.Analysis)
 	d.preview.renderPlan(plan)
@@ -450,14 +469,16 @@ func (d *Detail) handleModsRestored(appID string) {
 	clearMods := func(cfg *config.GameConfig) {
 		cfg.Mods.ReShade = config.ReShadeOff
 		cfg.Mods.RenoDX = false
+		cfg.Mods.Luma = false
 		cfg.Mods.OptiScaler = false
+		cfg.Mods.SpecialK = false
 		cfg.Mods.ProxyDLL = ""
 		cfg.Mods.ProxyDLLAuto = false
 		cfg.Normalize()
 	}
 	if d.hasCurrent && d.current.Game.AppID == appID {
 		clearMods(&d.currentCfg)
-		d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+		d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 		configured := !d.currentCfg.IsDefault()
 		if d.current.Configured != configured {
 			d.current.Configured = configured
@@ -507,9 +528,13 @@ func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis
 		g := d.current.Game
 		d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, analysis)
 	}
+	if d.catalogIdx.HasLumaData() {
+		g := d.current.Game
+		d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, analysis)
+	}
 	if d.controls != nil {
 		d.controls.populateTargetExe(d.currentCfg.TargetExe, analysis, true)
-		d.controls.updateAnalysis(analysis, d.currentCfg.TargetExe, d.current.RenoDX, d.currentCfg.Mods.RenoDX)
+		d.controls.updateAnalysis(analysis, d.currentCfg.TargetExe, d.current.RenoDX, d.currentCfg.Mods.RenoDX, d.current.Luma, d.currentCfg.Mods.Luma)
 	}
 	d.populateHeroBadges(d.current)
 	d.preview.renderInspection(d.current, d.currentCfg.TargetExe)

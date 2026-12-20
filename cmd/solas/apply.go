@@ -14,7 +14,7 @@ import (
 	"github.com/phergul/solas/internal/planner"
 )
 
-const applyLong = `Download required mod artifacts, record an atomic backup manifest, deploy
+const applyLong = `Download required mod artifacts, record an atomic backup manifest, apply
 planned proxy DLLs and INI patches into the game directory, and update
 Wine DLL overrides in the game prefix.`
 
@@ -35,7 +35,7 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "apply <appid>",
 		GroupID:           groupGame,
-		Short:             "Deploy planned mod DLLs, INIs, and Wine overrides",
+		Short:             "Apply planned mod DLLs, INIs, and Wine overrides",
 		Long:              applyLong,
 		Example:           applyExample,
 		Args:              cobra.ExactArgs(1),
@@ -70,7 +70,9 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 			defer stop()
 
 			savedCfg := cfg
-			cfg, plan, renodxMatch := app.PrepareGamePlan(ctx, cfg, game, analysis, nil, false)
+			prepared := app.PrepareGamePlan(ctx, cfg, game, analysis, nil, nil, false)
+			cfg = prepared.Config
+			plan := prepared.Plan
 			if !asJSON {
 				for _, w := range plan.Warnings {
 					fmt.Fprintf(errOut, "%s %s\n", formatSeverityTag(string(w.Severity), errStyle), w.Message)
@@ -95,7 +97,8 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 				Arch:           analysis.Arch,
 				Analysis:       analysis,
 				Plan:           plan,
-				RenoDXMatch:    renodxMatch,
+				RenoDXMatch:    prepared.RenoDX,
+				LumaMatch:      prepared.Luma,
 				AllowAntiCheat: force,
 			})
 			if err != nil {
@@ -144,7 +147,7 @@ func printApplyResult(w io.Writer, gameName string, res apply.ApplyResult, st cl
 		{"Summary", st.green(res.Summary)},
 	}
 	if len(res.DeployedFiles) > 0 {
-		pairs = append(pairs, kvPair{"Deployed DLLs", strings.Join(res.DeployedFiles, ", ")})
+		pairs = append(pairs, kvPair{"Applied DLLs", strings.Join(res.DeployedFiles, ", ")})
 	}
 	if len(res.PatchedINIs) > 0 {
 		pairs = append(pairs, kvPair{"Patched INIs", strings.Join(res.PatchedINIs, ", ")})

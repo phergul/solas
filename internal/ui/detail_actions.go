@@ -273,7 +273,7 @@ func (d *Detail) confirmPlayWithWarnings(hasPendingMods, hasDrift, needsSteamLin
 	case hasDrift && needsSteamLink:
 		heading = "Mod Files Drifted and Steam Not Linked"
 		body = fmt.Sprintf(
-			"Deployed mod files for %s changed on disk and Steam launch options are not linked to Solas. Re-apply mods and link Steam before launching so all settings take effect.",
+			"Applied mod files for %s changed on disk and Steam launch options are not linked to Solas. Re-apply mods and link Steam before launching so all settings take effect.",
 			d.current.Game.Name,
 		)
 	case hasPendingMods && needsSteamLink:
@@ -285,7 +285,7 @@ func (d *Detail) confirmPlayWithWarnings(hasPendingMods, hasDrift, needsSteamLin
 	case hasDrift:
 		heading = "Mod Files Drifted"
 		body = fmt.Sprintf(
-			"Deployed mod files for %s were modified or removed (likely by a Steam update). Launch anyway without re-applying?",
+			"Applied mod files for %s were modified or removed (likely by a Steam update). Launch anyway without re-applying?",
 			d.current.Game.Name,
 		)
 	case hasPendingMods:
@@ -320,7 +320,7 @@ func (d *Detail) confirmReset() {
 	body := fmt.Sprintf("Reset all HDR, runtime, and mod preferences for %s back to defaults?", d.current.Game.Name)
 	if d.modOps != nil && d.modOps.currentStatus.Applied {
 		body = fmt.Sprintf(
-			"Reset all HDR, runtime, and mod toggles for %s back to defaults? Deployed mod files on disk will remain until you click Restore.",
+			"Reset all HDR, runtime, and mod toggles for %s back to defaults? Applied mod files on disk will remain until you click Restore.",
 			d.current.Game.Name,
 		)
 	}
@@ -355,6 +355,10 @@ func (d *Detail) performReset() {
 			g := d.current.Game
 			d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
 		}
+		if d.catalogIdx.HasLumaData() {
+			g := d.current.Game
+			d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, resolved)
+		}
 		if d.onAnalysisUpdated != nil {
 			d.onAnalysisUpdated(d.current.Game.AppID, resolved)
 		}
@@ -366,7 +370,7 @@ func (d *Detail) performReset() {
 			d.onConfiguredUpdated(d.current.Game.AppID, false)
 		}
 	}
-	d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX)
+	d.controls.populate(d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 	d.preview.renderInspection(d.current, d.currentCfg.TargetExe)
 	d.refreshPreview()
 	d.toast("Reset preferences for " + d.current.Game.Name)

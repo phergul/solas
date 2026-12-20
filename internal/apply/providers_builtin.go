@@ -20,10 +20,13 @@ type RegistryOptions struct {
 	Catalog              *catalog.Client
 	ReShadeVersion       string
 	OptiScalerVersion    string
+	SpecialKVersion      string
 	ReShadeSpec          *fetch.ArtifactSpec
 	ReShadeAddonSpec     *fetch.ArtifactSpec
 	OptiScalerSpec       *fetch.ArtifactSpec
+	SpecialKSpec         *fetch.ArtifactSpec
 	RenoDXSpec           *fetch.ArtifactSpec
+	LumaSpec             *fetch.ArtifactSpec
 	D3DCompiler47X64Spec *fetch.ArtifactSpec
 	D3DCompiler47X86Spec *fetch.ArtifactSpec
 	LocalOverrides       map[string]string
@@ -56,6 +59,17 @@ func NewDefaultRegistry(opts RegistryOptions) *Registry {
 			Client:  opts.Client,
 			Catalog: opts.Catalog,
 			Spec:    opts.RenoDXSpec,
+		},
+		&LumaProvider{
+			Client:  opts.Client,
+			Catalog: opts.Catalog,
+			Spec:    opts.LumaSpec,
+		},
+		&SpecialKProvider{
+			Client:  opts.Client,
+			Catalog: opts.Catalog,
+			Version: strings.TrimSpace(opts.SpecialKVersion),
+			Spec:    opts.SpecialKSpec,
 		},
 		&D3DCompilerProvider{
 			Client:  opts.Client,

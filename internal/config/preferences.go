@@ -13,6 +13,7 @@ import (
 type Preferences struct {
 	ReShadeVersion     string `json:"reshade_version,omitempty"`      // "" means latest
 	OptiScalerVersion  string `json:"optiscaler_version,omitempty"`   // "" means latest
+	SpecialKVersion    string `json:"specialk_version,omitempty"`     // "" means latest
 	HideWindowControls bool   `json:"hide_window_controls,omitempty"` // hide main window close/minimize/maximize buttons
 }
 
@@ -20,6 +21,7 @@ type Preferences struct {
 func (p *Preferences) Normalize() {
 	p.ReShadeVersion = strings.TrimSpace(p.ReShadeVersion)
 	p.OptiScalerVersion = strings.TrimSpace(p.OptiScalerVersion)
+	p.SpecialKVersion = strings.TrimSpace(p.SpecialKVersion)
 }
 
 // PreferencesPath returns the path to global Solas preferences (<BaseDir>/config.json).
