@@ -44,13 +44,16 @@ type App struct {
 	window           *adw.ApplicationWindow
 	toastOverlay     *adw.ToastOverlay
 	splitView        *adw.NavigationSplitView
-	sidebarHeaderBar *adw.HeaderBar
-	detailHeaderBar  *adw.HeaderBar
-	cssProvider      *gtk.CssProvider
+	sidebarHeaderBar  *adw.HeaderBar
+	detailHeaderBar   *adw.HeaderBar
+	sidebarMenuButton *gtk.MenuButton
+	cssProvider       *gtk.CssProvider
 	version          string
 	hostInfo         host.Info
 	actions          Actions
 	smokeExit        bool
+	screenshotDir    string
+	screenshotFailed bool
 
 	sidebar     *Sidebar
 	detail      *Detail
@@ -85,11 +88,16 @@ type App struct {
 	onActivate        func(gio.Application)
 	onShutdown        func(gio.Application)
 	onSmokeExit       glib.SourceFunc
+	onScreenshotTick  glib.SourceFunc
 }
 
 // Run initializes and runs the Solas GTK4/Libadwaita GUI.
 func Run(version string, info host.Info, actions Actions) int {
 	smokeExit := os.Getenv("SOLAS_SMOKE_EXIT") == "1"
+	screenshotDir := os.Getenv("SOLAS_SCREENSHOT_DIR")
+	if screenshotDir != "" {
+		smokeExit = true
+	}
 
 	flags := gio.GApplicationFlagsNoneValue
 	if smokeExit {
@@ -100,13 +108,14 @@ func Run(version string, info host.Info, actions Actions) int {
 	defer appCancel()
 
 	app := &App{
-		adwApp:    adw.NewApplication(AppID, flags),
-		version:   version,
-		hostInfo:  info,
-		actions:   actions,
-		smokeExit: smokeExit,
-		appCtx:    appCtx,
-		appCancel: appCancel,
+		adwApp:        adw.NewApplication(AppID, flags),
+		version:       version,
+		hostInfo:      info,
+		actions:       actions,
+		smokeExit:     smokeExit,
+		screenshotDir: screenshotDir,
+		appCtx:        appCtx,
+		appCancel:     appCancel,
 	}
 
 	app.onActivate = func(_ gio.Application) {
@@ -119,7 +128,11 @@ func Run(version string, info host.Info, actions Actions) int {
 	}
 	app.adwApp.ConnectShutdown(&app.onShutdown)
 
-	return int(app.adwApp.Run(0, nil))
+	code := int(app.adwApp.Run(0, nil))
+	if code == 0 && app.screenshotFailed {
+		return 1
+	}
+	return code
 }
 
 func (a *App) shutdown() {
@@ -185,6 +198,9 @@ func (a *App) activate() {
 	}
 	a.sidebarHeaderBar = getHeaderBar(builder, "sidebar_header_bar")
 	a.detailHeaderBar = getHeaderBar(builder, "detail_header_bar")
+	if menuObj := builder.GetObject("sidebar_menu_button"); menuObj != nil {
+		a.sidebarMenuButton = gtk.MenuButtonNewFromInternalPtr(menuObj.GoPointer())
+	}
 
 	detailActions := a.actions
 	if a.smokeExit {
@@ -293,8 +309,16 @@ func (a *App) activate() {
 
 	a.scanSlot.init(a.applyPendingScan)
 
+	if a.screenshotDir != "" {
+		a.window.SetDefaultSize(1280, 820)
+	}
 	a.adwApp.AddWindow(&a.window.Window)
 	a.window.Present()
+
+	if a.screenshotDir != "" {
+		a.startScreenshotSequence()
+		return
+	}
 
 	if a.smokeExit {
 		entry := syntheticSmokeEntry()

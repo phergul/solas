@@ -30,7 +30,7 @@ func run(args []string) int {
 	ver := app.ResolvedVersion()
 	info := host.Detect()
 	var logPath string
-	if os.Getenv("SOLAS_SMOKE_EXIT") == "1" {
+	if os.Getenv("SOLAS_SMOKE_EXIT") == "1" || os.Getenv("SOLAS_SCREENSHOT_DIR") != "" {
 		config.DiscardLogging()
 	} else {
 		p, cleanup, err := config.InitLogging(config.LogOptions{MirrorStderr: true})
