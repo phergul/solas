@@ -15,7 +15,7 @@ GOBUILD      := CGO_ENABLED=0 go build -trimpath -buildvcs=false
 DIST_ARCHES := amd64 arm64
 
 .DEFAULT_GOAL := help
-.PHONY: help ui build-cli build completions run scan test lint validate install uninstall dist clean
+.PHONY: help ui build-cli build completions run scan fmt test lint validate install uninstall dist clean
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-11s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -41,10 +41,19 @@ run: build ## Build and launch the GUI
 scan: build-cli ## Build and scan installed Steam games
 	./bin/solas scan
 
+fmt: ## Format Go source files with gofmt
+	gofmt -s -w .
+
 test: ui ## Run Go tests
 	CGO_ENABLED=0 go test ./...
 
-lint: ui ## Run go vet and go fix -diff
+lint: ui ## Run gofmt check, go vet, and go fix -diff
+	@unformatted="$$(gofmt -s -l .)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files (run 'make fmt'):"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
 	CGO_ENABLED=0 go vet ./...
 	CGO_ENABLED=0 go fix -diff ./...
 
@@ -61,6 +70,14 @@ install: build completions ## Install binaries, desktop files, icon, and shell c
 	install -Dm644 bin/completions/solas.bash $(DESTDIR)$(PREFIX)/share/bash-completion/completions/solas
 	install -Dm644 bin/completions/_solas $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_solas
 	install -Dm644 bin/completions/solas.fish $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/solas.fish
+	@if [ -z "$(DESTDIR)" ]; then \
+		if command -v update-desktop-database >/dev/null 2>&1; then \
+			update-desktop-database "$(PREFIX)/share/applications" >/dev/null 2>&1 || true; \
+		fi; \
+		if command -v gtk-update-icon-cache >/dev/null 2>&1; then \
+			gtk-update-icon-cache -q -t -f "$(PREFIX)/share/icons/hicolor" >/dev/null 2>&1 || true; \
+		fi; \
+	fi
 
 uninstall: ## Remove installed files
 	rm -f $(DESTDIR)$(PREFIX)/bin/solas

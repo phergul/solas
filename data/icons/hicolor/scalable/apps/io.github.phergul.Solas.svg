@@ -1,13 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="260.48 275.34 503.04 435.65" width="503.04" height="435.65">
-  
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="256 237 512 512" width="512" height="512">
   <g fill="#FFCC1D">
-    
     <polygon points="502.00,275.34 502.00,554.23 260.48,693.67" />
-
-    
     <polygon points="522.00,275.34 763.52,693.67 522.00,554.23" />
-
-    
     <polygon points="512.00,571.55 753.52,710.99 270.48,710.99" />
   </g>
 </svg>

@@ -10,8 +10,8 @@
       Solas manages per-game Proton launch options and graphics mods for Steam games on Linux.
     </p>
     <ul>
-      <li>HDR, Gamescope, MangoHud, GameMode, NTSync and native Wayland launch options</li>
-      <li>ReShade, RenoDX and OptiScaler deployment with DLL chaining and Wine overrides</li>
+      <li>Configure per-game launch options including environment variables, command wrappers, and extra game arguments</li>
+      <li>ReShade, RenoDX, Luma Framework, OptiScaler, Special K, and shared ReShade shader pack deployment with DLL chaining and Wine overrides</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.phergul.Solas.desktop</launchable>

@@ -582,13 +582,13 @@ func TestNormalizeTweaksFastPathAndSlowPath(t *testing.T) {
 	dirty := GameConfig{
 		AppID: " 1091500 ",
 		Tweaks: map[string]any{
-			" ntsync ":           true,
-			"gamescope.width":    float64(1920),
-			"hdr_mode":           "off",
-			"gamemode":           "not-a-bool",
-			"unknown_nil":        nil,
-			"unknown_preserved":  "ok",
-			"   ":                true,
+			" ntsync ":          true,
+			"gamescope.width":   float64(1920),
+			"hdr_mode":          "off",
+			"gamemode":          "not-a-bool",
+			"unknown_nil":       nil,
+			"unknown_preserved": "ok",
+			"   ":               true,
 		},
 	}
 	dirty.Normalize()

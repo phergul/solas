@@ -6,13 +6,21 @@ Deferred design concepts to revisit if Solas's scope grows.
 
 Load optional user-defined tweak registries from `~/.config/solas/tweaks.d/*.json` merged on top of the embedded `internal/tweaks/tweaks.json` with deterministic conflict and override semantics.
 
+## In-App Preset Creation
+
+Allow users to create, save, and apply custom tweak/mod presets directly inside the GUI.
+
+## Prefix Registry Tweaks
+
+Support user-configured Wine prefix `user.reg` tweaks beyond `[Software\\Wine\\DllOverrides]`.
+
 ## Non-Steam Games
 
 Discover and manage games outside the Steam library: Steam non-Steam shortcuts (`shortcuts.vdf`), Heroic, Lutris, and Bottles.
 
-## Proton Tool Selection
+## Proton Tool Selection & Global Wrapper
 
-Choose the Proton version per game from the UI, and download and manage community builds (GE-Proton, Proton-CachyOS) in `compatibilitytools.d`.
+Choose the Proton version per game from the UI, download and manage community builds (GE-Proton, Proton-CachyOS) in `compatibilitytools.d`, and optionally provide a `compatibilitytools.d` global wrapper.
 
 ## Launch Diagnostics
 
@@ -24,4 +32,4 @@ Add a `solas config` CLI subcommand to inspect and toggle per-game tweaks, mods,
 
 ## Additional Mod Providers and Alternate Roots
 
-Extend the `internal/apply` `ModProvider` registry and `FileRoot` scopes (`InstallDir`, `PrefixPath`) to support additional non-proxy or prefix-level mods such as DLSS Swapper (`nvngx_dlss.dll`) and custom DXVK/VKD3D builds.
+Extend the `internal/apply` `ModProvider` registry with alternate target root scopes (e.g., game install root or prefix paths) to support non-proxy or prefix-level mods such as DLSS Swapper (`nvngx_dlss.dll`) and custom DXVK/VKD3D builds.

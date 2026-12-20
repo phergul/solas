@@ -48,9 +48,9 @@ type renoDXPickerDialog struct {
 	cbSearchActivate   func(gtk.SearchEntry)
 	cbSearchKeyPressed func(gtk.EventControllerKey, uint32, uint32, gdk.ModifierType) bool
 	cbFactorySetup     func(gtk.SignalListItemFactory, uintptr)
-	cbFactoryBind     func(gtk.SignalListItemFactory, uintptr)
-	cbFactoryTeardown func(gtk.SignalListItemFactory, uintptr)
-	cbListActivate    func(gtk.ListView, uint32)
+	cbFactoryBind      func(gtk.SignalListItemFactory, uintptr)
+	cbFactoryTeardown  func(gtk.SignalListItemFactory, uintptr)
+	cbListActivate     func(gtk.ListView, uint32)
 }
 
 func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWindow) *renoDXPickerDialog {

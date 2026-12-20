@@ -65,8 +65,8 @@ func TestLumaApplyDriftAndRestoreLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestZip(t, lumaZipPath, map[string][]byte{
-		"Luma-Prey.addon64":              lumaAddonBytes,
-		"Luma/Shaders/hdr.hlsl":          lumaShaderBytes,
+		"Luma-Prey.addon64":               lumaAddonBytes,
+		"Luma/Shaders/hdr.hlsl":           lumaShaderBytes,
 		"reshade-shaders/Shaders/Luma.fx": lumaFXBytes,
 		// Bundled ReShade files must be stripped so reshade-addon owns dxgi.dll and ReShade.ini.
 		"dxgi.dll":      buildTestPE(true, "BUNDLED-DXGI-BAD"),

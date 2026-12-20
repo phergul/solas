@@ -1,10 +1,10 @@
 # Solas
 
-Linux Steam Proton launch and graphics mod manager
+Linux Steam Proton launch and graphics mod manager.
 
 ## Usage
 
-Requires `gtk4` and `libadwaita`.
+Requires `gtk4` and `libadwaita` for the GUI (`solas-gui`).
 
 ### Install / Update
 
@@ -29,15 +29,20 @@ tar -xzf solas-<version>-linux-<arch>.tar.gz
 
 ## Development Prerequisites
 
-- go
-- gtk4
-- libadwaita
-- blueprint-compiler
+- `go`
+- `gtk4`
+- `libadwaita`
+- `blueprint-compiler`
+- `desktop-file-utils` and `appstream` (for `make validate`)
 
 ## Commands
 
-Run `make` to list all available commands:
+Run `make` to list all available targets. Common verification targets:
 
 ```bash
-make
+make build      # Compile Blueprint UI and build bin/solas and bin/solas-gui
+make fmt        # Format Go source files with gofmt
+make test       # Run headless Go tests
+make lint       # Run gofmt check, go vet, and go fix -diff
+make validate   # Validate .desktop and AppStream metainfo files
 ```

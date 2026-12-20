@@ -23,20 +23,20 @@ func TestExtractLumaBundleHygieneAndArchSelection(t *testing.T) {
 	lutBytes := []byte("PNG-LUT-DATA")
 
 	zipBytes := buildSFXZip(t, nil, map[string][]byte{
-		"Luma-Prey.addon64":                 addon64,
-		"Luma-Prey.addon32":                 addon32,
-		"Luma/Shaders/hdr_tonemap.hlsl":     hlslBytes,
-		"reshade-shaders/Shaders/Luma.fx":   fxBytes,
-		"reshade-shaders/Textures/lut.png":  lutBytes,
-		"dxgi.dll":                          dxgiBytes,
-		"ReShade64.dll":                     rs64Bytes,
-		"ReShade32.dll":                     rs32Bytes,
-		"ReShade.ini":                       []byte("[GENERAL]\nBundled=1\n"),
-		"d3dcompiler_47.dll":                dxgiBytes,
-		"README.md":                         []byte("# Luma\n"),
-		"__MACOSX/._Luma-Prey.addon64":      []byte("junk"),
-		"../evil_escape.hlsl":               []byte("bad"),
-		"Luma/Shaders/empty_marker.txt":     []byte{},
+		"Luma-Prey.addon64":                addon64,
+		"Luma-Prey.addon32":                addon32,
+		"Luma/Shaders/hdr_tonemap.hlsl":    hlslBytes,
+		"reshade-shaders/Shaders/Luma.fx":  fxBytes,
+		"reshade-shaders/Textures/lut.png": lutBytes,
+		"dxgi.dll":                         dxgiBytes,
+		"ReShade64.dll":                    rs64Bytes,
+		"ReShade32.dll":                    rs32Bytes,
+		"ReShade.ini":                      []byte("[GENERAL]\nBundled=1\n"),
+		"d3dcompiler_47.dll":               dxgiBytes,
+		"README.md":                        []byte("# Luma\n"),
+		"__MACOSX/._Luma-Prey.addon64":     []byte("junk"),
+		"../evil_escape.hlsl":              []byte("bad"),
+		"Luma/Shaders/empty_marker.txt":    {},
 	})
 
 	archivePath := filepath.Join(t.TempDir(), "Luma-Prey.zip")
@@ -102,10 +102,10 @@ func TestExtractLumaBundleHygieneAndArchSelection(t *testing.T) {
 func TestExtractLumaBundleWrapperPrefixAndErrors(t *testing.T) {
 	addon64 := buildMinimalPE(true, "LUMA-WRAPPED-X64")
 	wrappedZip := buildSFXZip(t, nil, map[string][]byte{
-		"Luma-Prey-v1.2/Luma.addon":           addon64,
+		"Luma-Prey-v1.2/Luma.addon":            addon64,
 		"Luma-Prey-v1.2/Luma/Shaders/hdr.hlsl": []byte("float4 main(){return 1;}"),
-		"Luma-Prey-v1.2/dxgi.dll":             buildMinimalPE(true, "RESHADE-PROXY"),
-		"Luma-Prey-v1.2/ReShade.ini":          []byte("[GENERAL]\n"),
+		"Luma-Prey-v1.2/dxgi.dll":              buildMinimalPE(true, "RESHADE-PROXY"),
+		"Luma-Prey-v1.2/ReShade.ini":           []byte("[GENERAL]\n"),
 	})
 	wrappedPath := filepath.Join(t.TempDir(), "wrapped.zip")
 	if err := os.WriteFile(wrappedPath, wrappedZip, 0o644); err != nil {

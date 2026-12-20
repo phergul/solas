@@ -7,5 +7,5 @@ Exec=solas
 Icon=io.github.phergul.Solas
 Terminal=false
 Categories=Game;
-Keywords=Steam;Proton;ReShade;RenoDX;OptiScaler;HDR;Gamescope;
+Keywords=Steam;Proton;ReShade;RenoDX;Luma;OptiScaler;SpecialK;HDR;Gamescope;
 StartupNotify=true

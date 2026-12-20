@@ -65,8 +65,8 @@ func TestSubpathDeployDriftObsoleteCleanupAndRestore(t *testing.T) {
 
 	registry := NewDefaultRegistry(RegistryOptions{
 		LocalOverrides: map[string]string{
-			"dxgi.dll":                                 srcRoot,
-			"PlugIns/dxgi.dll":                         srcSubDXGI,
+			"dxgi.dll":         srcRoot,
+			"PlugIns/dxgi.dll": srcSubDXGI,
 			"PlugIns/ThirdParty/ReShade/ReShade64.dll": srcReShade,
 			"Luma/Shaders/hdr.hlsl":                    srcShader,
 		},

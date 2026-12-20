@@ -20,8 +20,8 @@ type LumaProvider struct {
 	Spec    *fetch.ArtifactSpec
 }
 
-func (p *LumaProvider) ID() string                       { return planner.ProviderIDLuma }
-func (p *LumaProvider) DisplayName() string              { return planner.ProviderLuma }
+func (p *LumaProvider) ID() string                         { return planner.ProviderIDLuma }
+func (p *LumaProvider) DisplayName() string                { return planner.ProviderLuma }
 func (p *LumaProvider) VersionKey(_ ResolveContext) string { return "" }
 
 func (p *LumaProvider) Resolve(ctx context.Context, rctx ResolveContext, files []planner.PlannedFile) ([]ResolvedFile, error) {
