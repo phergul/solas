@@ -1,0 +1,80 @@
+using Gtk 4.0;
+using Adw 1;
+
+Box detail_col_right {
+  orientation: vertical;
+  spacing: 14;
+  hexpand: true;
+  valign: start;
+
+  Box {
+    orientation: vertical;
+    spacing: 8;
+
+    Adw.WrapBox {
+      child-spacing: 8;
+      line-spacing: 6;
+
+      Label lbl_tweaks_heading {
+        label: "Tweaks";
+        xalign: 0;
+        hexpand: true;
+        valign: center;
+        accessible-role: heading;
+        styles ["heading"]
+
+        accessibility {
+          level: 2;
+        }
+      }
+
+      Adw.ToggleGroup tweaks_filter_tabs {
+        homogeneous: false;
+        can-shrink: true;
+        halign: end;
+        valign: center;
+
+        accessibility {
+          label: "Filter tweaks";
+        }
+      }
+    }
+
+    SearchEntry tweaks_search {
+      placeholder-text: "Filter tweaks…";
+      hexpand: true;
+
+      accessibility {
+        label: "Filter tweaks";
+      }
+    }
+  }
+
+  Stack tweaks_stack {
+    vhomogeneous: false;
+    transition-type: crossfade;
+
+    StackPage {
+      name: "list";
+      child: Box tweaks_groups_box {
+        orientation: vertical;
+        spacing: 16;
+        valign: start;
+
+        accessibility {
+          labelled-by: lbl_tweaks_heading;
+        }
+      };
+    }
+
+    StackPage {
+      name: "empty";
+      child: Adw.StatusPage tweaks_empty {
+        icon-name: "system-search-symbolic";
+        title: "No Matching Tweaks";
+        description: "Try a different search query or filter.";
+        styles ["compact"]
+      };
+    }
+  }
+}

@@ -212,36 +212,13 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return ApplyResult{}, fmt.Errorf("%w: %s", ErrInvalidTargetDir, targetDir)
 	}
 
-	// Load existing deployment manifest if one already exists.
 	prevManifest, prevErr := LoadManifest(m.BackupsDir, appID)
 	if prevErr != nil && !errors.Is(prevErr, ErrNotApplied) {
 		return ApplyResult{}, prevErr
 	}
 
-	// If no file mods are enabled in the plan: restore previous deployment if present, else no-op.
 	if !req.Plan.HasFileMods() {
-		if prevManifest != nil {
-			res, restoreErr := m.restoreLocked(appID)
-			if restoreErr != nil {
-				return ApplyResult{}, restoreErr
-			}
-			return ApplyResult{
-				AppID:          appID,
-				TargetDir:      res.TargetDir,
-				Changed:        true,
-				Restored:       true,
-				RemovedFiles:   res.RemovedFiles,
-				UserRegUpdated: res.UserRegReverted,
-				UserRegPath:    res.UserRegPath,
-				Summary:        "Removed applied mods and restored original files",
-			}, nil
-		}
-		return ApplyResult{
-			AppID:     appID,
-			TargetDir: targetDir,
-			Changed:   false,
-			Summary:   "No file mods enabled in plan",
-		}, nil
+		return m.applyNoFileMods(appID, targetDir, prevManifest)
 	}
 
 	// Safety invariant: block DLL injection when anti-cheat is detected unless explicitly confirmed.
@@ -249,14 +226,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return ApplyResult{}, ErrAntiCheatBlocked
 	}
 
-	arch := req.Arch
-	if arch == "" || arch == inspect.ArchUnknown {
-		arch = req.Analysis.Arch
-	}
-	if arch == "" || arch == inspect.ArchUnknown {
-		arch = inspect.ArchX64
-	}
-
+	arch := resolveApplyArch(req)
 	slog.Info("applying mods", "app_id", appID, "game", req.GameName, "target_dir", targetDir, "arch", arch, "plan", req.Plan.DLLChainSummary())
 
 	// Resolve and verify ALL required source artifacts and config patches BEFORE touching TargetDir or backups.
@@ -284,21 +254,9 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		return ApplyResult{}, err
 	}
 
-	// Index previous manifest files by exact RelPath on Linux so case-changing filenames
-	// cleanly remove the old-case file instead of leaving it orphaned on disk.
-	prevByRel := make(map[string]ManifestFile)
-	if prevManifest != nil {
-		if filepath.Clean(prevManifest.TargetDir) != targetDir {
-			// TargetDir moved: cleanly restore old TargetDir before deploying to new TargetDir.
-			if _, restoreErr := m.restoreLocked(appID); restoreErr != nil {
-				return ApplyResult{}, fmt.Errorf("restore previous target directory before moving: %w", restoreErr)
-			}
-			prevManifest = nil
-		} else {
-			for _, f := range prevManifest.Files {
-				prevByRel[f.RelPath] = f
-			}
-		}
+	prevManifest, prevByRel, err := m.preparePrevTarget(appID, targetDir, prevManifest)
+	if err != nil {
+		return ApplyResult{}, err
 	}
 
 	targetRoot, err := os.OpenRoot(targetDir)
@@ -308,49 +266,14 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	defer targetRoot.Close()
 
 	now := m.now()
-
-	// Stage backups for any pre-existing target files that are not yet backed up.
-	fetch.ReportProgress(ctx, fetch.Progress{Stage: "Backing up original files", Indeterminate: true})
-	staged := make([]stagedFile, 0, len(resolvedFiles))
-	stager := newFileStager(targetRoot, backupFilesDir, prevByRel, len(resolvedFiles))
-
-	for _, rf := range resolvedFiles {
-		mf, targetHash, stageErr := stager.stageFile(rf.RelPath, rf.Provider, rf.Role, rf.Config != nil, rf.Mutable)
-		if stageErr != nil {
-			stager.cleanup(backupDir, prevManifest)
-			return ApplyResult{}, stageErr
-		}
-		staged = append(staged, stagedFile{
-			resolved:   rf,
-			manifest:   mf,
-			targetHash: targetHash,
-		})
-	}
-
-	// Track any obsolete files from a prior apply that are no longer in the new plan.
-	var obsoleteFiles []ManifestFile
-	if prevManifest != nil {
-		for _, prev := range prevManifest.Files {
-			if !stager.activeSet[prev.RelPath] {
-				obsoleteFiles = append(obsoleteFiles, prev)
-			}
-		}
-	}
-
-	// Prepare surgical user.reg edit (without writing user.reg yet).
-	userRegPlan, err := prepareUserReg(req.PrefixPath, req.Plan.DLLOverrides, prevManifest, backupDir, now)
+	planState, err := stageApplyResources(ctx, targetRoot, backupDir, backupFilesDir, prevManifest, prevByRel, resolvedFiles, req, now)
 	if err != nil {
-		stager.cleanup(backupDir, prevManifest)
 		return ApplyResult{}, err
 	}
-	stager.trackBackup(userRegPlan.createdBackupPath)
-	stager.trackSupersededBackup(userRegPlan.supersededBackupPath)
 
 	applySig := req.Plan.ApplySignatureWithVersions(providerVersions)
 
 	// SAFETY INVARIANT: Atomically persist the backup manifest BEFORE modifying any file in TargetDir or user.reg!
-	transitionFiles := append(collectStagedManifestFiles(staged), obsoleteFiles...)
-
 	transitionManifest := Manifest{
 		Version:        ManifestVersion,
 		AppID:          appID,
@@ -359,11 +282,11 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		AppliedAt:      now.UTC(),
 		PlanSummary:    req.Plan.DLLChainSummary(),
 		ApplySignature: applySig,
-		Files:          transitionFiles,
-		UserReg:        userRegPlan.transitionManifest,
+		Files:          append(collectStagedManifestFiles(planState.staged), planState.obsoleteFiles...),
+		UserReg:        planState.userRegPlan.transitionManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, transitionManifest); err != nil {
-		stager.cleanup(backupDir, prevManifest)
+		planState.stager.cleanup(backupDir, prevManifest)
 		return ApplyResult{}, fmt.Errorf("persist backup manifest before apply: %w", err)
 	}
 
@@ -376,48 +299,19 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		Summary:      req.Plan.DLLChainSummary(),
 	}
 
-	// 1. Deploy binaries, assets, and surgical config patches atomically.
-	if err := deployStagedFiles(targetRoot, staged, &res); err != nil {
+	if err := deployStagedFiles(targetRoot, planState.staged, &res); err != nil {
 		return m.rollbackIfFresh(appID, prevManifest, err)
 	}
 
-	// 2. Clean up obsolete files from prior deployment (restore originals or remove created files).
-	var obsoleteBackupsToRemove []string
-	for _, obs := range obsoleteFiles {
-		obsRel, relErr := validateRelPath(obs.RelPath)
-		if relErr != nil {
-			return ApplyResult{}, fmt.Errorf("clean up obsolete file %s: %w", obs.RelPath, relErr)
-		}
-		if err := restoreOneFile(targetRoot, backupFilesDir, obsRel, obs); err != nil {
-			return ApplyResult{}, fmt.Errorf("clean up obsolete file %s: %w", obsRel, err)
-		}
-		if obs.BackupFile != "" {
-			obsoleteBackupsToRemove = append(obsoleteBackupsToRemove, filepath.Join(backupFilesDir, obs.BackupFile))
-		}
-		res.RemovedFiles = append(res.RemovedFiles, obsRel)
-		res.Changed = true
+	obsoleteBackupsToRemove, err := cleanupObsoleteFiles(targetRoot, backupFilesDir, planState.obsoleteFiles, &res)
+	if err != nil {
+		return ApplyResult{}, err
 	}
 
-	// 3. Write surgical user.reg patch atomically when changed, and revert previous prefix if moved.
-	if userRegPlan.oldRegPath != "" && len(userRegPlan.oldRegEntries) > 0 {
-		if reverted, revErr := revertUserRegFile(userRegPlan.oldRegPath, userRegPlan.oldRegEntries); revErr != nil {
-			slog.Warn("failed to revert previous prefix user.reg after prefix move", "app_id", appID, "path", userRegPlan.oldRegPath, "err", revErr)
-		} else if reverted {
-			res.Changed = true
-		}
-	}
-	if userRegPlan.writeNeeded {
-		if err := safeio.WriteFileAtomic(userRegPlan.path, []byte(userRegPlan.patchedContent), userRegPlan.perm); err != nil {
-			return m.rollbackIfFresh(appID, prevManifest, fmt.Errorf("write %s: %w", userRegPlan.path, err))
-		}
-		res.UserRegUpdated = true
-		res.UserRegPath = userRegPlan.path
-		res.Changed = true
-	} else if userRegPlan.path != "" {
-		res.UserRegPath = userRegPlan.path
+	if err := applyUserRegPatch(appID, planState.userRegPlan, &res); err != nil {
+		return m.rollbackIfFresh(appID, prevManifest, err)
 	}
 
-	// 4. Commit final manifest with updated AppliedSHA256 and active entries only.
 	finalManifest := Manifest{
 		Version:        ManifestVersion,
 		AppID:          appID,
@@ -426,8 +320,8 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		AppliedAt:      now.UTC(),
 		PlanSummary:    req.Plan.DLLChainSummary(),
 		ApplySignature: applySig,
-		Files:          collectStagedManifestFiles(staged),
-		UserReg:        userRegPlan.finalManifest,
+		Files:          collectStagedManifestFiles(planState.staged),
+		UserReg:        planState.userRegPlan.finalManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, finalManifest); err != nil {
 		return m.rollbackIfFresh(appID, prevManifest, fmt.Errorf("finalize backup manifest: %w", err))
@@ -437,7 +331,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	for _, backupPath := range obsoleteBackupsToRemove {
 		_ = os.Remove(backupPath)
 	}
-	for _, backupPath := range stager.supersededBackupFiles {
+	for _, backupPath := range planState.stager.supersededBackupFiles {
 		_ = os.Remove(backupPath)
 	}
 

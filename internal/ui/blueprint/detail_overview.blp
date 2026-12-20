@@ -1,0 +1,195 @@
+using Gtk 4.0;
+using Adw 1;
+
+Overlay hero_card {
+  overflow: hidden;
+  styles ["hero-card"]
+
+  child: Box {
+    height-request: 240;
+    hexpand: true;
+    styles ["hero-backdrop"]
+  };
+
+  [overlay]
+  Picture hero_picture {
+    content-fit: cover;
+    can-shrink: true;
+    hexpand: true;
+    vexpand: true;
+  }
+
+  [overlay]
+  Box {
+    hexpand: true;
+    vexpand: true;
+    styles ["hero-scrim"]
+  }
+
+  [overlay]
+  Box {
+    orientation: vertical;
+    spacing: 10;
+    valign: end;
+    halign: fill;
+    margin-start: 20;
+    margin-end: 20;
+    margin-bottom: 18;
+
+    Overlay hero_logo_wrap {
+      halign: start;
+      visible: false;
+
+      child: Box hero_logo_spacer {
+        width-request: 240;
+        height-request: 84;
+      };
+
+      [overlay]
+      Picture hero_logo {
+        content-fit: contain;
+        can-shrink: true;
+        halign: fill;
+        valign: fill;
+        accessible-role: heading;
+
+        accessibility {
+          level: 1;
+        }
+      }
+    }
+
+    Label hero_title {
+      label: "";
+      xalign: 0;
+      wrap: true;
+      accessible-role: heading;
+      styles ["title-1", "hero-title"]
+
+      accessibility {
+        level: 1;
+      }
+    }
+
+    Adw.WrapBox hero_badges_box {
+      child-spacing: 6;
+      line-spacing: 6;
+    }
+  }
+}
+
+Box steam_launch_section {
+  orientation: vertical;
+  spacing: 6;
+
+  Adw.WrapBox {
+    child-spacing: 8;
+    line-spacing: 6;
+
+    Box {
+      orientation: horizontal;
+      spacing: 8;
+      hexpand: true;
+      valign: center;
+
+      Label lbl_steam_launch_heading {
+        label: "Steam Launch";
+        xalign: 0;
+        accessible-role: heading;
+        styles ["heading"]
+
+        accessibility {
+          level: 2;
+        }
+      }
+
+      Label lbl_hook_badge {
+        label: "Not Linked";
+        valign: center;
+        styles ["caption", "status-pill"]
+      }
+
+      MenuButton btn_existing_launch_opts {
+        visible: false;
+        valign: center;
+        tooltip-text: "Inspect existing Steam launch options";
+        styles ["flat", "custom-opts-button"]
+
+        accessibility {
+          label: "Inspect existing Steam launch options";
+        }
+
+        child: Box {
+          orientation: horizontal;
+          spacing: 5;
+          valign: center;
+
+          Image {
+            icon-name: "info-outline-symbolic";
+            pixel-size: 13;
+          }
+
+          Label {
+            label: "Custom Options";
+            styles ["caption"]
+          }
+        };
+      }
+    }
+
+    Box {
+      orientation: horizontal;
+      spacing: 6;
+      halign: end;
+      valign: center;
+
+      Button btn_copy_hook {
+        label: "_Copy";
+        use-underline: true;
+        tooltip-text: "Copy 'solas run -- %command%' to clipboard";
+      }
+
+      Button btn_auto_hook {
+        label: "_Set in Steam";
+        use-underline: true;
+        tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
+      }
+
+      Button btn_unhook {
+        label: "_Unlink";
+        use-underline: true;
+        visible: false;
+        tooltip-text: "Remove Solas from Steam launch options and restore previous options (requires Steam closed)";
+      }
+    }
+  }
+
+  Adw.PreferencesGroup {
+    accessibility {
+      labelled-by: lbl_steam_launch_heading;
+    }
+
+    Adw.ExpanderRow row_launch_preview {
+      title: "Launch Preview";
+      subtitle: "No launch overrides configured";
+      expanded: false;
+      use-markup: false;
+
+      Adw.ActionRow row_preview_command {
+        title: "Effective Command";
+        subtitle: "%command%";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property", "monospace"]
+      }
+
+      Adw.ActionRow row_preview_dll_chain {
+        title: "DLL Chain";
+        subtitle: "None";
+        subtitle-selectable: true;
+        use-markup: false;
+        styles ["property"]
+      }
+    }
+  }
+}

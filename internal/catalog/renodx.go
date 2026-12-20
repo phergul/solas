@@ -121,6 +121,21 @@ func (idx Index) ResolveRenoDXAddon(addonName string) (RenoDXAsset, bool) {
 	return RenoDXAsset{}, false
 }
 
+// LoadOrRefreshRenoDX returns a fresh cached Index containing RenoDX data, refreshes
+// only stale or missing RenoDX sources from upstream, and falls back to the cached Index when offline.
+func (c *Client) LoadOrRefreshRenoDX(ctx context.Context) (Index, error) {
+	return c.loadOrRefreshSources(ctx, Index.HasRenoDXData, func(idx Index, now time.Time, ttl time.Duration) SourceMask {
+		var need SourceMask
+		if !idx.HasRenoDXData() || !idx.IsSourceFresh(sourceRenoDXMods, now, ttl) {
+			need |= SourceRenoDXMods
+		}
+		if !idx.HasRenoDXData() || !idx.IsSourceFresh(sourceRenoDXAssets, now, ttl) {
+			need |= SourceRenoDXAssets
+		}
+		return need
+	})
+}
+
 func (c *Client) fetchRenoDXModsConditional(ctx context.Context, etag string) ([]RenoDXMod, string, bool, error) {
 	u := c.RenoDXModsURL
 	if u == "" {

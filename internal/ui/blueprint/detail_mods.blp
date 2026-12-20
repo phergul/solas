@@ -1,0 +1,284 @@
+using Gtk 4.0;
+using Adw 1;
+
+Box detail_col_left {
+  orientation: vertical;
+  spacing: 20;
+  hexpand: true;
+  valign: start;
+
+  Box {
+    orientation: vertical;
+    spacing: 6;
+
+    Adw.WrapBox {
+      child-spacing: 8;
+      line-spacing: 6;
+
+      Box {
+        orientation: horizontal;
+        spacing: 8;
+        hexpand: true;
+        valign: center;
+
+        Label lbl_graphics_mods_heading {
+          label: "Graphics Mods";
+          xalign: 0;
+          accessible-role: heading;
+          styles ["heading"]
+
+          accessibility {
+            level: 2;
+          }
+        }
+
+        Adw.Spinner spinner_mod_status {
+          width-request: 16;
+          height-request: 16;
+          visible: false;
+          valign: center;
+        }
+
+        Label lbl_mod_status {
+          label: "";
+          visible: false;
+          valign: center;
+          styles ["caption", "status-pill"]
+        }
+
+        MenuButton btn_drift_details {
+          visible: false;
+          valign: center;
+          tooltip-text: "Inspect drifted mod files";
+          styles ["flat", "drift-pill-button"]
+
+          accessibility {
+            label: "Drifted mod files details";
+          }
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            valign: center;
+
+            Image {
+              icon-name: "info-outline-symbolic";
+              pixel-size: 13;
+            }
+
+            Label {
+              label: "Drifted";
+              styles ["caption"]
+            }
+          };
+        }
+      }
+
+      Box {
+        orientation: horizontal;
+        spacing: 6;
+        halign: end;
+        valign: center;
+
+        Button btn_restore_mods {
+          label: "_Restore";
+          use-underline: true;
+          tooltip-text: "Remove applied mods and restore original game files from backup";
+          visible: false;
+          sensitive: false;
+        }
+
+        Button btn_apply_mods {
+          label: "_Apply";
+          use-underline: true;
+          tooltip-text: "Download, verify, and apply planned mod files with automatic backups";
+          sensitive: false;
+        }
+      }
+    }
+
+    Box {
+      orientation: vertical;
+
+      Revealer mod_progress_revealer {
+        transition-type: slide_down;
+        reveal-child: false;
+
+        child: Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-bottom: 6;
+          styles ["progress-box"]
+
+          Label mod_progress_label {
+            label: "";
+            xalign: 0;
+            ellipsize: end;
+            styles ["caption", "dimmed"]
+          }
+
+          ProgressBar mod_progress_bar {
+            hexpand: true;
+          }
+        };
+      }
+
+      Adw.PreferencesGroup {
+        accessibility {
+          labelled-by: lbl_graphics_mods_heading;
+        }
+
+        Adw.ComboRow row_mod_reshade {
+          title: "ReShade";
+          subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
+          use-markup: false;
+          model: StringList {
+            strings [
+              "Off",
+              "Standard",
+              "Addon Support"
+            ]
+          };
+        }
+
+        Adw.ActionRow row_mod_reshade_shaders {
+          title: "Shader Packs";
+          subtitle: "No shader packs installed";
+          activatable: true;
+          use-markup: false;
+
+          [suffix]
+          Image {
+            icon-name: "go-next-symbolic";
+            valign: center;
+            styles ["dimmed"]
+          }
+        }
+
+        Adw.ExpanderRow row_mod_renodx {
+          title: "RenoDX";
+          subtitle: "Native HDR tone-mapping addon";
+          show-enable-switch: true;
+          use-markup: false;
+
+          [suffix]
+          Button btn_renodx_browse {
+            icon-name: "system-search-symbolic";
+            tooltip-text: "Browse RenoDX addons…";
+            valign: center;
+            visible: false;
+            styles ["flat"]
+
+            accessibility {
+              label: "Browse RenoDX addons";
+            }
+          }
+
+          Adw.ActionRow row_mod_renodx_addon {
+            title: "Addon";
+            subtitle: "Automatic";
+            activatable: true;
+            use-markup: false;
+
+            [suffix]
+            Box {
+              orientation: horizontal;
+              spacing: 6;
+              valign: center;
+
+              Button btn_renodx_addon_reset {
+                icon-name: "edit-undo-symbolic";
+                tooltip-text: "Use automatic match";
+                valign: center;
+                visible: false;
+                styles ["flat"]
+
+                accessibility {
+                  label: "Reset RenoDX addon to automatic match";
+                }
+              }
+
+              Image {
+                icon-name: "go-next-symbolic";
+                valign: center;
+                styles ["dimmed"]
+              }
+            }
+          }
+        }
+
+        Adw.SwitchRow row_mod_luma {
+          title: "Luma Framework";
+          subtitle: "ReShade addon and HDR shader framework";
+          use-markup: false;
+        }
+
+        Adw.ExpanderRow row_mod_optiscaler {
+          title: "OptiScaler";
+          subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
+          show-enable-switch: true;
+          use-markup: false;
+
+          Adw.SwitchRow row_mod_alt_proxy {
+            title: "Alt Proxy Fallback (winmm.dll)";
+            subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
+            use-markup: false;
+          }
+
+          Adw.SwitchRow row_mod_optiscaler_nvapi {
+            title: "Expose DLSS on AMD/Intel (NVAPI)";
+            subtitle: "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games";
+            use-markup: false;
+          }
+        }
+
+        Adw.SwitchRow row_mod_specialk {
+          title: "Special K";
+          subtitle: "Primary graphics proxy and frame pacing overlay";
+          use-markup: false;
+        }
+
+        Adw.ExpanderRow row_mod_target_exe {
+          title: "Target Executable";
+          subtitle: "Automatic";
+          visible: false;
+          expanded: false;
+          use-markup: false;
+
+          [suffix]
+          Button btn_target_exe_reset {
+            icon-name: "edit-undo-symbolic";
+            tooltip-text: "Use automatic executable detection";
+            valign: center;
+            visible: false;
+            styles ["flat"]
+
+            accessibility {
+              label: "Reset target executable to automatic";
+            }
+          }
+        }
+      }
+    }
+  }
+
+  Adw.PreferencesGroup group_presets {
+    title: "Presets";
+  }
+
+  Adw.PreferencesGroup {
+    title: "Custom Overrides";
+
+    Adw.EntryRow row_extra_env {
+      title: "Extra Environment Variables (KEY=VALUE …)";
+      show-apply-button: true;
+      use-markup: false;
+    }
+
+    Adw.EntryRow row_extra_args {
+      title: "Extra Game Arguments";
+      show-apply-button: true;
+      use-markup: false;
+    }
+  }
+}

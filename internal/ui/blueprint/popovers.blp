@@ -1,0 +1,135 @@
+using Gtk 4.0;
+
+menu primary_menu {
+  section {
+    item ("_Preferences", "app.preferences")
+    item ("_Keyboard Shortcuts", "app.shortcuts")
+    item ("_About", "app.about")
+  }
+}
+
+PopoverMenu primary_menu_popover {
+  menu-model: primary_menu;
+  halign: end;
+  has-arrow: false;
+}
+
+Popover existing_launch_opts_popover {
+  autohide: true;
+  has-arrow: true;
+
+  child: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-top: 6;
+    margin-bottom: 6;
+    margin-start: 8;
+    margin-end: 8;
+
+    Box {
+      orientation: horizontal;
+      spacing: 12;
+      valign: center;
+
+      Label {
+        label: "Existing Steam Launch Options";
+        xalign: 0;
+        hexpand: true;
+        styles ["heading"]
+      }
+
+      Button btn_copy_existing_launch_opts {
+        icon-name: "edit-copy-symbolic";
+        tooltip-text: "Copy existing Steam launch options";
+        valign: center;
+        styles ["flat", "circular"]
+
+        accessibility {
+          label: "Copy existing Steam launch options";
+        }
+      }
+    }
+
+    Box {
+      styles ["existing-opts-code"]
+
+      Label lbl_existing_launch_opts {
+        label: "";
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+        selectable: true;
+        max-width-chars: 52;
+        styles ["monospace"]
+      }
+    }
+
+    Label {
+      label: "Set in Steam replaces these options after backing up localconfig.vdf.";
+      xalign: 0;
+      wrap: true;
+      max-width-chars: 52;
+      styles ["caption", "dimmed"]
+    }
+  };
+}
+
+Popover mod_drift_popover {
+  autohide: true;
+  has-arrow: true;
+
+  child: Box {
+    orientation: vertical;
+    spacing: 8;
+    margin-top: 6;
+    margin-bottom: 6;
+    margin-start: 8;
+    margin-end: 8;
+
+    Box {
+      orientation: horizontal;
+      spacing: 12;
+      valign: center;
+
+      Label {
+        label: "Drifted Mod Files";
+        xalign: 0;
+        hexpand: true;
+        styles ["heading"]
+      }
+
+      Button btn_copy_mod_drift {
+        icon-name: "edit-copy-symbolic";
+        tooltip-text: "Copy drift details";
+        valign: center;
+        styles ["flat", "circular"]
+
+        accessibility {
+          label: "Copy drift details";
+        }
+      }
+    }
+
+    Box {
+      styles ["existing-opts-code"]
+
+      Label lbl_mod_drift_details {
+        label: "";
+        xalign: 0;
+        wrap: true;
+        wrap-mode: word_char;
+        selectable: true;
+        max-width-chars: 52;
+        styles ["monospace"]
+      }
+    }
+
+    Label lbl_mod_drift_hint {
+      label: "Re-apply restores mod files and updates backups, or Restore reverts to original game files.";
+      xalign: 0;
+      wrap: true;
+      max-width-chars: 52;
+      styles ["caption", "dimmed"]
+    }
+  };
+}

@@ -11,6 +11,69 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 )
 
+func (p *PreferencesDialog) renderControls() {
+	p.populating = true
+	defer func() { p.populating = false }()
+
+	if p.rowWindowControls != nil {
+		p.rowWindowControls.SetActive(!p.current.HideWindowControls)
+	}
+
+	rsLabels, rsVals := buildVersionOptions(p.currentCatalog.ReShade, p.currentCache.ReShadeVersions, p.current.ReShadeVersion)
+	p.reshadeValues = rsVals
+	if p.rowReShadeVersion != nil {
+		setComboStringList(p.rowReShadeVersion, rsLabels)
+		p.rowReShadeVersion.SetSelected(findVersionIndex(rsVals, p.current.ReShadeVersion))
+	}
+
+	optiLabels, optiVals := buildVersionOptions(p.currentCatalog.OptiScaler, p.currentCache.OptiScalerVersions, p.current.OptiScalerVersion)
+	p.optiValues = optiVals
+	if p.rowOptiScalerVersion != nil {
+		setComboStringList(p.rowOptiScalerVersion, optiLabels)
+		p.rowOptiScalerVersion.SetSelected(findVersionIndex(optiVals, p.current.OptiScalerVersion))
+	}
+
+	skLabels, skVals := buildVersionOptions(p.currentCatalog.SpecialK, p.currentCache.SpecialKVersions, p.current.SpecialKVersion)
+	p.specialKValues = skVals
+	if p.rowSpecialKVersion != nil {
+		setComboStringList(p.rowSpecialKVersion, skLabels)
+		p.rowSpecialKVersion.SetSelected(findVersionIndex(skVals, p.current.SpecialKVersion))
+	}
+}
+
+func (p *PreferencesDialog) saveSelection() {
+	p.dirtySinceOpen = true
+	if p.rowWindowControls != nil {
+		p.current.HideWindowControls = !p.rowWindowControls.GetActive()
+	}
+	if p.rowReShadeVersion != nil {
+		idx := int(p.rowReShadeVersion.GetSelected())
+		if idx >= 0 && idx < len(p.reshadeValues) {
+			p.current.ReShadeVersion = p.reshadeValues[idx]
+		}
+	}
+	if p.rowOptiScalerVersion != nil {
+		idx := int(p.rowOptiScalerVersion.GetSelected())
+		if idx >= 0 && idx < len(p.optiValues) {
+			p.current.OptiScalerVersion = p.optiValues[idx]
+		}
+	}
+	if p.rowSpecialKVersion != nil {
+		idx := int(p.rowSpecialKVersion.GetSelected())
+		if idx >= 0 && idx < len(p.specialKValues) {
+			p.current.SpecialKVersion = p.specialKValues[idx]
+		}
+	}
+	if p.onPreferencesChanged != nil {
+		p.onPreferencesChanged(p.current)
+	}
+	if p.actions.SavePreferences != nil {
+		if err := p.actions.SavePreferences(p.current); err != nil {
+			p.toast("Failed to save preferences: " + err.Error())
+		}
+	}
+}
+
 func (p *PreferencesDialog) startClearCache() {
 	if p.cacheBusy || p.actions.ClearCache == nil {
 		return

@@ -26,232 +26,227 @@ Adw.ApplicationWindow main_window {
   }
 
   content: Adw.NavigationSplitView split_view {
-      min-sidebar-width: 280;
-      max-sidebar-width: 360;
-      sidebar-width-fraction: 0.28;
+    min-sidebar-width: 280;
+    max-sidebar-width: 360;
+    sidebar-width-fraction: 0.28;
 
-      sidebar: Adw.NavigationPage {
-        title: "Library";
-        tag: "sidebar";
+    sidebar: Adw.NavigationPage {
+      title: "Library";
+      tag: "sidebar";
 
-        child: Adw.ToolbarView {
-          [top]
-          Adw.HeaderBar sidebar_header_bar {
-            [start]
-            Button rescan_button {
-              tooltip-text: "Rescan Steam libraries (Ctrl+R)";
-              styles ["flat", "image-button"]
+      child: Adw.ToolbarView {
+        [top]
+        Adw.HeaderBar sidebar_header_bar {
+          [start]
+          Button rescan_button {
+            tooltip-text: "Rescan Steam libraries (Ctrl+R)";
+            styles ["flat", "image-button"]
 
-              accessibility {
-                label: "Rescan Steam libraries";
-              }
-
-              child: Stack rescan_button_stack {
-                transition-type: crossfade;
-
-                StackPage {
-                  name: "icon";
-                  child: Image {
-                    icon-name: "view-refresh-symbolic";
-                  };
-                }
-
-                StackPage {
-                  name: "spinner";
-                  child: Adw.Spinner {
-                    width-request: 16;
-                    height-request: 16;
-                  };
-                }
-              };
+            accessibility {
+              label: "Rescan Steam libraries";
             }
 
-            title-widget: Adw.WindowTitle {
-              title: "Solas";
-            };
+            child: Stack rescan_button_stack {
+              transition-type: crossfade;
 
-            [end]
-            MenuButton sidebar_menu_button {
-              icon-name: "open-menu-symbolic";
-              tooltip-text: "Main Menu";
-              popover: PopoverMenu {
-                menu-model: primary_menu;
-                halign: end;
-                has-arrow: false;
-              };
+              StackPage {
+                name: "icon";
+                child: Image {
+                  icon-name: "view-refresh-symbolic";
+                };
+              }
+
+              StackPage {
+                name: "spinner";
+                child: Adw.Spinner {
+                  width-request: 16;
+                  height-request: 16;
+                };
+              }
+            };
+          }
+
+          title-widget: Adw.WindowTitle {
+            title: "Solas";
+          };
+
+          [end]
+          MenuButton sidebar_menu_button {
+            icon-name: "open-menu-symbolic";
+            tooltip-text: "Main Menu";
+
+            accessibility {
+              label: "Main Menu";
+            }
+          }
+        }
+
+        content: Box {
+          orientation: vertical;
+
+          Box {
+            orientation: vertical;
+            spacing: 6;
+            margin-start: 10;
+            margin-end: 10;
+            margin-top: 6;
+            margin-bottom: 6;
+
+            SearchEntry sidebar_search {
+              placeholder-text: "Filter games…";
+              tooltip-text: "Filter games (Ctrl+F)";
+              hexpand: true;
 
               accessibility {
-                label: "Main Menu";
+                label: "Filter games";
+              }
+            }
+
+            Adw.ToggleGroup sidebar_filter_tabs {
+              homogeneous: true;
+              can-shrink: true;
+              hexpand: true;
+
+              accessibility {
+                label: "Filter games by status";
               }
             }
           }
 
-          content: Box {
-            orientation: vertical;
+          Stack sidebar_stack {
+            vexpand: true;
+            transition-type: crossfade;
 
-            Box {
-              orientation: vertical;
-              spacing: 6;
-              margin-start: 10;
-              margin-end: 10;
-              margin-top: 6;
-              margin-bottom: 6;
-
-              SearchEntry sidebar_search {
-                placeholder-text: "Filter games…";
-                tooltip-text: "Filter games (Ctrl+F)";
-                hexpand: true;
-
-                accessibility {
-                  label: "Filter games";
-                }
-              }
-
-              Adw.ToggleGroup sidebar_filter_tabs {
-                homogeneous: true;
-                can-shrink: true;
-                hexpand: true;
-
-                accessibility {
-                  label: "Filter games by status";
-                }
-              }
-            }
-
-            Stack sidebar_stack {
-              vexpand: true;
-              transition-type: crossfade;
-
-              StackPage {
-                name: "loading";
-                child: Box {
-                  orientation: vertical;
-                  spacing: 12;
-                  valign: center;
-                  halign: center;
-
-                  Adw.Spinner {
-                    width-request: 28;
-                    height-request: 28;
-                  }
-
-                  Label {
-                    label: "Scanning Steam libraries…";
-                    styles ["dimmed"]
-                  }
-                };
-              }
-
-              StackPage {
-                name: "empty";
-                child: Adw.StatusPage sidebar_empty {
-                  icon-name: "applications-games-symbolic";
-                  title: "No Games Found";
-                  description: "No installed Steam games were detected.";
-                  styles ["compact"]
-                };
-              }
-
-              StackPage {
-                name: "list";
-                child: ScrolledWindow {
-                  hscrollbar-policy: never;
-                  vexpand: true;
-
-                  child: ListView game_list {
-                    styles ["navigation-sidebar"]
-                  };
-                };
-              }
-            }
-          };
-        };
-      };
-
-      content: Adw.NavigationPage {
-        title: "Overview";
-        tag: "detail";
-
-        child: Adw.ToolbarView {
-          [top]
-          Adw.HeaderBar detail_header_bar {
-            title-widget: Button detail_title_button {
-              visible: false;
-              tooltip-text: "Game Details";
-              styles ["flat"]
-
-              accessibility {
-                label: "Open Game Details";
-              }
-
+            StackPage {
+              name: "loading";
               child: Box {
-                orientation: horizontal;
-                spacing: 6;
+                orientation: vertical;
+                spacing: 12;
                 valign: center;
+                halign: center;
 
-                Label detail_title_label {
-                  label: "";
-                  ellipsize: end;
-                  styles ["heading"]
+                Adw.Spinner {
+                  width-request: 28;
+                  height-request: 28;
                 }
 
-                Image {
-                  icon-name: "info-outline-symbolic";
-                  valign: center;
+                Label {
+                  label: "Scanning Steam libraries…";
                   styles ["dimmed"]
                 }
               };
-            };
+            }
 
-            [end]
-            Box detail_header_actions {
-              orientation: horizontal;
-              spacing: 6;
-              visible: false;
+            StackPage {
+              name: "empty";
+              child: Adw.StatusPage sidebar_empty {
+                icon-name: "applications-games-symbolic";
+                title: "No Games Found";
+                description: "No installed Steam games were detected.";
+                styles ["compact"]
+              };
+            }
 
-              Button btn_reset {
-                icon-name: "edit-undo-symbolic";
-                tooltip-text: "Reset game preferences to defaults";
+            StackPage {
+              name: "list";
+              child: ScrolledWindow {
+                hscrollbar-policy: never;
+                vexpand: true;
 
-                accessibility {
-                  label: "Reset game preferences to defaults";
-                }
-              }
-
-              Button btn_play {
-                tooltip-text: "Launch game via Steam";
-                styles ["suggested-action"]
-
-                child: Adw.ButtonContent {
-                  icon-name: "media-playback-start-symbolic";
-                  label: "_Play";
-                  use-underline: true;
+                child: ListView game_list {
+                  styles ["navigation-sidebar"]
                 };
-              }
+              };
             }
           }
+        };
+      };
+    };
 
-          content: Adw.ToastOverlay toast_overlay {
-            child: Stack detail_stack {
-              vexpand: true;
-              hexpand: true;
-              transition-type: crossfade;
+    content: Adw.NavigationPage {
+      title: "Overview";
+      tag: "detail";
 
-              StackPage {
-                name: "empty";
-                child: Adw.StatusPage detail_empty {
-                  icon-name: "preferences-desktop-display-symbolic";
-                  title: "Solas";
-                  description: "Select a Steam game from the sidebar to configure HDR, runtime wrappers, and graphics mods.";
+      child: Adw.ToolbarView {
+        [top]
+        Adw.HeaderBar detail_header_bar {
+          title-widget: Button detail_title_button {
+            visible: false;
+            tooltip-text: "Game Details";
+            styles ["flat"]
 
-                  child: Button btn_empty_rescan {
-                    label: "Rescan Library";
-                    halign: center;
-                    visible: false;
-                    styles ["pill", "suggested-action"]
-                  };
-                };
+            accessibility {
+              label: "Open Game Details";
+            }
+
+            child: Box {
+              orientation: horizontal;
+              spacing: 6;
+              valign: center;
+
+              Label detail_title_label {
+                label: "";
+                ellipsize: end;
+                styles ["heading"]
               }
+
+              Image {
+                icon-name: "info-outline-symbolic";
+                valign: center;
+                styles ["dimmed"]
+              }
+            };
+          };
+
+          [end]
+          Box detail_header_actions {
+            orientation: horizontal;
+            spacing: 6;
+            visible: false;
+
+            Button btn_reset {
+              icon-name: "edit-undo-symbolic";
+              tooltip-text: "Reset game preferences to defaults";
+
+              accessibility {
+                label: "Reset game preferences to defaults";
+              }
+            }
+
+            Button btn_play {
+              tooltip-text: "Launch game via Steam";
+              styles ["suggested-action"]
+
+              child: Adw.ButtonContent {
+                icon-name: "media-playback-start-symbolic";
+                label: "_Play";
+                use-underline: true;
+              };
+            }
+          }
+        }
+
+        content: Adw.ToastOverlay toast_overlay {
+          child: Stack detail_stack {
+            vexpand: true;
+            hexpand: true;
+            transition-type: crossfade;
+
+            StackPage {
+              name: "empty";
+              child: Adw.StatusPage detail_empty {
+                icon-name: "preferences-desktop-display-symbolic";
+                title: "Solas";
+                description: "Select a Steam game from the sidebar to configure HDR, runtime wrappers, and graphics mods.";
+
+                child: Button btn_empty_rescan {
+                  label: "Rescan Library";
+                  halign: center;
+                  visible: false;
+                  styles ["pill", "suggested-action"]
+                };
+              };
+            }
 
             StackPage {
               name: "game";
@@ -292,735 +287,52 @@ Adw.ApplicationWindow main_window {
                     margin-top: 4;
                     margin-bottom: 24;
 
-                    child: Box {
+                    child: Box detail_body {
                       orientation: vertical;
                       spacing: 20;
-
-                      Overlay {
-                        overflow: hidden;
-                        styles ["hero-card"]
-
-                        child: Box {
-                          height-request: 240;
-                          hexpand: true;
-                          styles ["hero-backdrop"]
-                        };
-
-                        [overlay]
-                        Picture hero_picture {
-                          content-fit: cover;
-                          can-shrink: true;
-                          hexpand: true;
-                          vexpand: true;
-                        }
-
-                        [overlay]
-                        Box {
-                          hexpand: true;
-                          vexpand: true;
-                          styles ["hero-scrim"]
-                        }
-
-                        [overlay]
-                        Box {
-                          orientation: vertical;
-                          spacing: 10;
-                          valign: end;
-                          halign: fill;
-                          margin-start: 20;
-                          margin-end: 20;
-                          margin-bottom: 18;
-
-                          Overlay hero_logo_wrap {
-                            halign: start;
-                            visible: false;
-
-                            child: Box hero_logo_spacer {
-                              width-request: 240;
-                              height-request: 84;
-                            };
-
-                            [overlay]
-                            Picture hero_logo {
-                              content-fit: contain;
-                              can-shrink: true;
-                              halign: fill;
-                              valign: fill;
-                              accessible-role: heading;
-
-                              accessibility {
-                                level: 1;
-                              }
-                            }
-                          }
-
-                          Label hero_title {
-                            label: "";
-                            xalign: 0;
-                            wrap: true;
-                            accessible-role: heading;
-                            styles ["title-1", "hero-title"]
-
-                            accessibility {
-                              level: 1;
-                            }
-                          }
-
-                          Adw.WrapBox hero_badges_box {
-                            child-spacing: 6;
-                            line-spacing: 6;
-                          }
-                        }
-                      }
-
-                      Box {
-                        orientation: vertical;
-                        spacing: 6;
-
-                        Adw.WrapBox {
-                          child-spacing: 8;
-                          line-spacing: 6;
-
-                          Box {
-                            orientation: horizontal;
-                            spacing: 8;
-                            hexpand: true;
-                            valign: center;
-
-                            Label lbl_steam_launch_heading {
-                              label: "Steam Launch";
-                              xalign: 0;
-                              accessible-role: heading;
-                              styles ["heading"]
-
-                              accessibility {
-                                level: 2;
-                              }
-                            }
-
-                            Label lbl_hook_badge {
-                              label: "Not Linked";
-                              valign: center;
-                              styles ["caption", "status-pill"]
-                            }
-
-                            MenuButton btn_existing_launch_opts {
-                              visible: false;
-                              valign: center;
-                              tooltip-text: "Inspect existing Steam launch options";
-                              popover: existing_launch_opts_popover;
-                              styles ["flat", "custom-opts-button"]
-
-                              accessibility {
-                                label: "Inspect existing Steam launch options";
-                              }
-
-                              child: Box {
-                                orientation: horizontal;
-                                spacing: 5;
-                                valign: center;
-
-                                Image {
-                                  icon-name: "info-outline-symbolic";
-                                  pixel-size: 13;
-                                }
-
-                                Label {
-                                  label: "Custom Options";
-                                  styles ["caption"]
-                                }
-                              };
-                            }
-                          }
-
-                          Box {
-                            orientation: horizontal;
-                            spacing: 6;
-                            halign: end;
-                            valign: center;
-
-                            Button btn_copy_hook {
-                              label: "_Copy";
-                              use-underline: true;
-                              tooltip-text: "Copy 'solas run -- %command%' to clipboard";
-                            }
-
-                            Button btn_auto_hook {
-                              label: "_Set in Steam";
-                              use-underline: true;
-                              tooltip-text: "Update Steam localconfig.vdf launch options (requires Steam closed)";
-                            }
-
-                            Button btn_unhook {
-                              label: "_Unlink";
-                              use-underline: true;
-                              visible: false;
-                              tooltip-text: "Remove Solas from Steam launch options and restore previous options (requires Steam closed)";
-                            }
-                          }
-                        }
-
-                        Adw.PreferencesGroup {
-                          accessibility {
-                            labelled-by: lbl_steam_launch_heading;
-                          }
-
-                          Adw.ExpanderRow row_launch_preview {
-                            title: "Launch Preview";
-                            subtitle: "No launch overrides configured";
-                            expanded: false;
-                            use-markup: false;
-
-                            Adw.ActionRow row_preview_command {
-                              title: "Effective Command";
-                              subtitle: "%command%";
-                              subtitle-selectable: true;
-                              use-markup: false;
-                              styles ["property", "monospace"]
-                            }
-
-                            Adw.ActionRow row_preview_dll_chain {
-                              title: "DLL Chain";
-                              subtitle: "None";
-                              subtitle-selectable: true;
-                              use-markup: false;
-                              styles ["property"]
-                            }
-                          }
-                        }
-                      }
 
                       Box detail_columns {
                         orientation: vertical;
                         spacing: 20;
-
-                        Box {
-                          orientation: vertical;
-                          spacing: 20;
-                          hexpand: true;
-                          valign: start;
-
-                          Box {
-                            orientation: vertical;
-                            spacing: 6;
-
-                            Adw.WrapBox {
-                              child-spacing: 8;
-                              line-spacing: 6;
-
-                              Box {
-                                orientation: horizontal;
-                                spacing: 8;
-                                hexpand: true;
-                                valign: center;
-
-                                Label lbl_graphics_mods_heading {
-                                  label: "Graphics Mods";
-                                  xalign: 0;
-                                  accessible-role: heading;
-                                  styles ["heading"]
-
-                                  accessibility {
-                                    level: 2;
-                                  }
-                                }
-
-                                Adw.Spinner spinner_mod_status {
-                                  width-request: 16;
-                                  height-request: 16;
-                                  visible: false;
-                                  valign: center;
-                                }
-
-                                Label lbl_mod_status {
-                                  label: "";
-                                  visible: false;
-                                  valign: center;
-                                  styles ["caption", "status-pill"]
-                                }
-
-                                MenuButton btn_drift_details {
-                                  visible: false;
-                                  valign: center;
-                                  tooltip-text: "Inspect drifted mod files";
-                                  popover: mod_drift_popover;
-                                  styles ["flat", "drift-pill-button"]
-
-                                  accessibility {
-                                    label: "Drifted mod files details";
-                                  }
-
-                                  child: Box {
-                                    orientation: horizontal;
-                                    spacing: 5;
-                                    valign: center;
-
-                                    Image {
-                                      icon-name: "info-outline-symbolic";
-                                      pixel-size: 13;
-                                    }
-
-                                    Label {
-                                      label: "Drifted";
-                                      styles ["caption"]
-                                    }
-                                  };
-                                }
-                              }
-
-                              Box {
-                                orientation: horizontal;
-                                spacing: 6;
-                                halign: end;
-                                valign: center;
-
-                                Button btn_restore_mods {
-                                  label: "_Restore";
-                                  use-underline: true;
-                                  tooltip-text: "Remove applied mods and restore original game files from backup";
-                                  visible: false;
-                                  sensitive: false;
-                                }
-
-                                Button btn_apply_mods {
-                                  label: "_Apply";
-                                  use-underline: true;
-                                  tooltip-text: "Download, verify, and apply planned mod files with automatic backups";
-                                  sensitive: false;
-                                }
-                              }
-                            }
-
-                            Box {
-                              orientation: vertical;
-
-                              Revealer mod_progress_revealer {
-                                transition-type: slide_down;
-                                reveal-child: false;
-
-                                child: Box {
-                                  orientation: vertical;
-                                  spacing: 6;
-                                  margin-bottom: 6;
-                                  styles ["progress-box"]
-
-                                  Label mod_progress_label {
-                                    label: "";
-                                    xalign: 0;
-                                    ellipsize: end;
-                                    styles ["caption", "dimmed"]
-                                  }
-
-                                  ProgressBar mod_progress_bar {
-                                    hexpand: true;
-                                  }
-                                };
-                              }
-
-                              Adw.PreferencesGroup {
-                                accessibility {
-                                  labelled-by: lbl_graphics_mods_heading;
-                                }
-
-                                Adw.ComboRow row_mod_reshade {
-                                  title: "ReShade";
-                                  subtitle: "Post-processing shader proxy + d3dcompiler_47.dll";
-                                  use-markup: false;
-                                  model: StringList {
-                                    strings [
-                                      "Off",
-                                      "Standard",
-                                      "Addon Support"
-                                    ]
-                                  };
-                                }
-
-                                Adw.ActionRow row_mod_reshade_shaders {
-                                  title: "Shader Packs";
-                                  subtitle: "No shader packs installed";
-                                  activatable: true;
-                                  use-markup: false;
-
-                                  [suffix]
-                                  Image {
-                                    icon-name: "go-next-symbolic";
-                                    valign: center;
-                                    styles ["dimmed"]
-                                  }
-                                }
-
-                                Adw.ExpanderRow row_mod_renodx {
-                                  title: "RenoDX";
-                                  subtitle: "Native HDR tone-mapping addon";
-                                  show-enable-switch: true;
-                                  use-markup: false;
-
-                                  [suffix]
-                                  Button btn_renodx_browse {
-                                    icon-name: "system-search-symbolic";
-                                    tooltip-text: "Browse RenoDX addons…";
-                                    valign: center;
-                                    visible: false;
-                                    styles ["flat"]
-
-                                    accessibility {
-                                      label: "Browse RenoDX addons";
-                                    }
-                                  }
-
-                                  Adw.ActionRow row_mod_renodx_addon {
-                                    title: "Addon";
-                                    subtitle: "Automatic";
-                                    activatable: true;
-                                    use-markup: false;
-
-                                    [suffix]
-                                    Box {
-                                      orientation: horizontal;
-                                      spacing: 6;
-                                      valign: center;
-
-                                      Button btn_renodx_addon_reset {
-                                        icon-name: "edit-undo-symbolic";
-                                        tooltip-text: "Use automatic match";
-                                        valign: center;
-                                        visible: false;
-                                        styles ["flat"]
-
-                                        accessibility {
-                                          label: "Reset RenoDX addon to automatic match";
-                                        }
-                                      }
-
-                                      Image {
-                                        icon-name: "go-next-symbolic";
-                                        valign: center;
-                                        styles ["dimmed"]
-                                      }
-                                    }
-                                  }
-                                }
-
-                                Adw.SwitchRow row_mod_luma {
-                                  title: "Luma Framework";
-                                  subtitle: "ReShade addon and HDR shader framework";
-                                  use-markup: false;
-                                }
-
-                                Adw.ExpanderRow row_mod_optiscaler {
-                                  title: "OptiScaler";
-                                  subtitle: "Upscaler bridge (DLSS / FSR / XeSS)";
-                                  show-enable-switch: true;
-                                  use-markup: false;
-
-                                  Adw.SwitchRow row_mod_alt_proxy {
-                                    title: "Alt Proxy Fallback (winmm.dll)";
-                                    subtitle: "Load OptiScaler via winmm.dll instead of primary graphics proxy";
-                                    use-markup: false;
-                                  }
-
-                                  Adw.SwitchRow row_mod_optiscaler_nvapi {
-                                    title: "Expose DLSS on AMD/Intel (NVAPI)";
-                                    subtitle: "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games";
-                                    use-markup: false;
-                                  }
-                                }
-
-                                Adw.SwitchRow row_mod_specialk {
-                                  title: "Special K";
-                                  subtitle: "Primary graphics proxy and frame pacing overlay";
-                                  use-markup: false;
-                                }
-
-                                Adw.ExpanderRow row_mod_target_exe {
-                                  title: "Target Executable";
-                                  subtitle: "Automatic";
-                                  visible: false;
-                                  expanded: false;
-                                  use-markup: false;
-
-                                  [suffix]
-                                  Button btn_target_exe_reset {
-                                    icon-name: "edit-undo-symbolic";
-                                    tooltip-text: "Use automatic executable detection";
-                                    valign: center;
-                                    visible: false;
-                                    styles ["flat"]
-
-                                    accessibility {
-                                      label: "Reset target executable to automatic";
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                          }
-
-                          Adw.PreferencesGroup group_presets {
-                            title: "Presets";
-                          }
-
-                          Adw.PreferencesGroup {
-                            title: "Custom Overrides";
-
-                            Adw.EntryRow row_extra_env {
-                              title: "Extra Environment Variables (KEY=VALUE …)";
-                              show-apply-button: true;
-                              use-markup: false;
-                            }
-
-                            Adw.EntryRow row_extra_args {
-                              title: "Extra Game Arguments";
-                              show-apply-button: true;
-                              use-markup: false;
-                            }
-                          }
-                        }
-
-                        Box {
-                          orientation: vertical;
-                          spacing: 14;
-                          hexpand: true;
-                          valign: start;
-
-                          Box {
-                            orientation: vertical;
-                            spacing: 8;
-
-                            Adw.WrapBox {
-                              child-spacing: 8;
-                              line-spacing: 6;
-
-                              Label lbl_tweaks_heading {
-                                label: "Tweaks";
-                                xalign: 0;
-                                hexpand: true;
-                                valign: center;
-                                accessible-role: heading;
-                                styles ["heading"]
-
-                                accessibility {
-                                  level: 2;
-                                }
-                              }
-
-                              Adw.ToggleGroup tweaks_filter_tabs {
-                                homogeneous: false;
-                                can-shrink: true;
-                                halign: end;
-                                valign: center;
-
-                                accessibility {
-                                  label: "Filter tweaks";
-                                }
-                              }
-                            }
-
-                            SearchEntry tweaks_search {
-                              placeholder-text: "Filter tweaks…";
-                              hexpand: true;
-
-                              accessibility {
-                                label: "Filter tweaks";
-                              }
-                            }
-                          }
-
-                          Stack tweaks_stack {
-                            vhomogeneous: false;
-                            transition-type: crossfade;
-
-                            StackPage {
-                              name: "list";
-                              child: Box tweaks_groups_box {
-                                orientation: vertical;
-                                spacing: 16;
-                                valign: start;
-
-                                accessibility {
-                                  labelled-by: lbl_tweaks_heading;
-                                }
-                              };
-                            }
-
-                            StackPage {
-                              name: "empty";
-                              child: Adw.StatusPage tweaks_empty {
-                                icon-name: "system-search-symbolic";
-                                title: "No Matching Tweaks";
-                                description: "Try a different search query or filter.";
-                                styles ["compact"]
-                              };
-                            }
-                          }
-                        }
                       }
                     };
                   };
                 };
               };
             }
-            };
           };
-
-          [bottom]
-          Box plan_warnings_bar {
-            orientation: vertical;
-            visible: false;
-
-            Separator {}
-
-            ScrolledWindow {
-              hscrollbar-policy: never;
-              vscrollbar-policy: automatic;
-              propagate-natural-height: true;
-              max-content-height: 150;
-
-              child: Adw.Clamp plan_warnings_clamp {
-                maximum-size: 1440;
-                tightening-threshold: 1100;
-                margin-start: 24;
-                margin-end: 24;
-                margin-top: 10;
-                margin-bottom: 12;
-
-                child: Box plan_warnings_box {
-                  orientation: vertical;
-                  spacing: 8;
-                  accessible-role: status;
-                };
-              };
-            }
-          }
         };
+
+        [bottom]
+        Box plan_warnings_bar {
+          orientation: vertical;
+          visible: false;
+
+          Separator {}
+
+          ScrolledWindow {
+            hscrollbar-policy: never;
+            vscrollbar-policy: automatic;
+            propagate-natural-height: true;
+            max-content-height: 150;
+
+            child: Adw.Clamp plan_warnings_clamp {
+              maximum-size: 1440;
+              tightening-threshold: 1100;
+              margin-start: 24;
+              margin-end: 24;
+              margin-top: 10;
+              margin-bottom: 12;
+
+              child: Box plan_warnings_box {
+                orientation: vertical;
+                spacing: 8;
+                accessible-role: status;
+              };
+            };
+          }
+        }
       };
     };
-}
-
-menu primary_menu {
-  section {
-    item ("_Preferences", "app.preferences")
-    item ("_Keyboard Shortcuts", "app.shortcuts")
-    item ("_About", "app.about")
-  }
-}
-
-Popover existing_launch_opts_popover {
-  autohide: true;
-  has-arrow: true;
-
-  child: Box {
-    orientation: vertical;
-    spacing: 8;
-    margin-top: 6;
-    margin-bottom: 6;
-    margin-start: 8;
-    margin-end: 8;
-
-    Box {
-      orientation: horizontal;
-      spacing: 12;
-      valign: center;
-
-      Label {
-        label: "Existing Steam Launch Options";
-        xalign: 0;
-        hexpand: true;
-        styles ["heading"]
-      }
-
-      Button btn_copy_existing_launch_opts {
-        icon-name: "edit-copy-symbolic";
-        tooltip-text: "Copy existing Steam launch options";
-        valign: center;
-        styles ["flat", "circular"]
-
-        accessibility {
-          label: "Copy existing Steam launch options";
-        }
-      }
-    }
-
-    Box {
-      styles ["existing-opts-code"]
-
-      Label lbl_existing_launch_opts {
-        label: "";
-        xalign: 0;
-        wrap: true;
-        wrap-mode: word_char;
-        selectable: true;
-        max-width-chars: 52;
-        styles ["monospace"]
-      }
-    }
-
-    Label {
-      label: "Set in Steam replaces these options after backing up localconfig.vdf.";
-      xalign: 0;
-      wrap: true;
-      max-width-chars: 52;
-      styles ["caption", "dimmed"]
-    }
-  };
-}
-
-Popover mod_drift_popover {
-  autohide: true;
-  has-arrow: true;
-
-  child: Box {
-    orientation: vertical;
-    spacing: 8;
-    margin-top: 6;
-    margin-bottom: 6;
-    margin-start: 8;
-    margin-end: 8;
-
-    Box {
-      orientation: horizontal;
-      spacing: 12;
-      valign: center;
-
-      Label {
-        label: "Drifted Mod Files";
-        xalign: 0;
-        hexpand: true;
-        styles ["heading"]
-      }
-
-      Button btn_copy_mod_drift {
-        icon-name: "edit-copy-symbolic";
-        tooltip-text: "Copy drift details";
-        valign: center;
-        styles ["flat", "circular"]
-
-        accessibility {
-          label: "Copy drift details";
-        }
-      }
-    }
-
-    Box {
-      styles ["existing-opts-code"]
-
-      Label lbl_mod_drift_details {
-        label: "";
-        xalign: 0;
-        wrap: true;
-        wrap-mode: word_char;
-        selectable: true;
-        max-width-chars: 52;
-        styles ["monospace"]
-      }
-    }
-
-    Label lbl_mod_drift_hint {
-      label: "Re-apply restores mod files and updates backups, or Restore reverts to original game files.";
-      xalign: 0;
-      wrap: true;
-      max-width-chars: 52;
-      styles ["caption", "dimmed"]
-    }
   };
 }

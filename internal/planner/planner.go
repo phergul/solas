@@ -5,7 +5,6 @@ import (
 
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
-	"github.com/phergul/solas/internal/safeio"
 	"github.com/phergul/solas/internal/tweaks"
 )
 
@@ -142,461 +141,66 @@ func Build(cfg config.GameConfig, analysis inspect.Analysis) Plan {
 	return BuildWithRegistry(tweaks.Default(), cfg, analysis)
 }
 
-// ResolvePrimaryProxy selects the primary proxy DLL based on explicit override or API priority:
-// DX12 / DX11 / DX10 -> dxgi.dll before DX9 -> d3d9.dll before OpenGL -> opengl32.dll.
-// Defaults to dxgi.dll when unknown. Overrides that collide with chained/dependency DLLs
-// are ignored in favor of the detected API proxy.
-func ResolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) string {
+// BuildWithRegistry computes a Plan using a specific tweak registry.
+func BuildWithRegistry(reg *tweaks.Registry, cfg config.GameConfig, analysis inspect.Analysis) Plan {
+	if reg == nil {
+		reg = tweaks.Default()
+	}
+	cfg.Normalize()
+
+	targetFound := true
 	if cfg.TargetExe != "" {
-		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
+		analysis, targetFound = analysis.ResolveTarget(cfg.TargetExe)
 	}
-	return resolvePrimaryProxy(cfg, analysis)
+
+	plan := Plan{
+		AppID: cfg.AppID,
+		Arch:  analysis.Arch,
+		Env:   make(map[string]string),
+	}
+
+	buildModChain(&plan, cfg, analysis)
+	applyTweaksToPlan(&plan, reg, cfg, analysis, true)
+	buildExtraEnvAndArgs(&plan, cfg)
+	buildWarnings(&plan, cfg, analysis, targetFound)
+
+	if len(plan.Env) == 0 {
+		plan.Env = nil
+	}
+
+	return plan
 }
 
-func resolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) string {
-	// If ProxyDLL was auto-persisted from an earlier scan and we have live API analysis now,
-	// re-detect from analysis so game API updates aren't permanently stuck on an old proxy.
-	if !(cfg.Mods.ProxyDLLAuto && len(analysis.GraphicsAPIs) > 0) {
-		if p := normalizeProxyDLL(cfg.Mods.ProxyDLL); p != "" && !proxyCollidesWithChain(p, cfg.Mods) {
-			return p
-		}
-	}
-
-	var hasDXGI, hasDX9, hasOpenGL bool
-	for _, api := range analysis.GraphicsAPIs {
-		switch api {
-		case inspect.APIDX12, inspect.APIDX11, inspect.APIDX10:
-			hasDXGI = true
-		case inspect.APIDX9:
-			hasDX9 = true
-		case inspect.APIOpenGL:
-			hasOpenGL = true
-		}
-	}
-
-	switch {
-	case hasDXGI:
-		return "dxgi.dll"
-	case hasDX9:
-		return "d3d9.dll"
-	case hasOpenGL:
-		return "opengl32.dll"
-	default:
-		return "dxgi.dll"
-	}
+// BuildForRun computes only the launch-time fields of Plan (Env, WineDLLOverrides, DLLOverrides,
+// Wrappers, ExtraArgs) for `solas run`, skipping UI subtitles, INI edits, chained file lists,
+// and warnings. cfg must already be normalized (as returned by config.Store.Load); it is not
+// normalized again. When cfg.Tweaks is empty, tweaks.Default() is not loaded.
+func BuildForRun(cfg config.GameConfig) Plan {
+	return BuildForRunWithRegistry(nil, cfg)
 }
 
-func normalizeProxyDLL(raw string) string {
-	p := strings.ToLower(strings.TrimSpace(raw))
-	if p == "" || !safeio.IsValidFilename(p) {
-		return ""
-	}
-	if !strings.HasSuffix(p, ".dll") {
-		p += ".dll"
-	}
-	return p
-}
-
-func proxyCollidesWithChain(proxyLower string, mods config.ModsConfig) bool {
-	hasReShadeStack := mods.ReShadeEnabled() || mods.RenoDX || mods.Luma
-	switch proxyLower {
-	case "d3dcompiler_47.dll", "reshade64.dll", "reshade32.dll", "nvapi64.dll", "specialk64.dll", "specialk32.dll":
-		return true
-	case "winmm.dll":
-		// OptiScaler occupies winmm.dll when paired with Special K or with AltProxyFallback + ReShade/RenoDX/Luma.
-		return mods.OptiScaler && (mods.SpecialK || (hasReShadeStack && mods.AltProxyFallback))
-	default:
-		return false
-	}
-}
-
-// ResolvePersistedProxyState computes (ProxyDLL, ProxyDLLAuto) to persist on cfg.
-// Explicit user overrides (ProxyDLLAuto == false) are preserved; auto-detected proxies
-// are re-evaluated from analysis so game API updates don't stay stuck on an old proxy.
-func ResolvePersistedProxyState(cfg config.GameConfig, prev config.ModsConfig, analysis inspect.Analysis) (string, bool) {
-	if !cfg.Mods.AnyEnabled() {
-		return "", false
-	}
-	if prev.ProxyDLL != "" && !prev.ProxyDLLAuto {
-		return prev.ProxyDLL, false
-	}
-	detectCfg := cfg
-	detectCfg.Mods.ProxyDLL = ""
-	detectCfg.Mods.ProxyDLLAuto = false
-	if detected := ResolvePrimaryProxy(detectCfg, analysis); detected != "dxgi.dll" {
-		return detected, true
-	}
-	return "", false
-}
-
-// SpecialKReShadePluginPath returns the validated relative subpath where ReShade is deployed
-// when hosted as a third-party plugin under Special K.
-func SpecialKReShadePluginPath(arch inspect.Arch) string {
-	if arch == inspect.ArchX86 {
-		return "PlugIns/ThirdParty/ReShade/ReShade32.dll"
-	}
-	return "PlugIns/ThirdParty/ReShade/ReShade64.dll"
-}
-
-// SpecialKINIFile returns the dynamic INI filename matching the deployed Special K proxy stem
-// (e.g. dxgi.dll -> dxgi.ini, d3d11.dll -> d3d11.ini).
-func SpecialKINIFile(proxyDLL string) string {
-	stem := dllOverrideName(proxyDLL)
-	if stem == "" {
-		return "SpecialK.ini"
-	}
-	return stem + ".ini"
-}
-
-func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis) {
-	mods := cfg.Mods
-	if !mods.AnyEnabled() {
-		return
+// BuildForRunWithRegistry is BuildForRun using a specific tweak registry. A nil reg selects
+// tweaks.Default() only when cfg.Tweaks is non-empty.
+func BuildForRunWithRegistry(reg *tweaks.Registry, cfg config.GameConfig) Plan {
+	plan := Plan{
+		AppID: cfg.AppID,
+		Env:   make(map[string]string),
 	}
 
-	primaryDLL := resolvePrimaryProxy(cfg, analysis)
-	primaryOverride := dllOverrideName(primaryDLL)
+	buildModLaunchOverrides(&plan, cfg)
+	if reg == nil && len(cfg.Tweaks) > 0 {
+		reg = tweaks.Default()
+	}
+	if reg != nil {
+		applyTweaksToPlan(&plan, reg, cfg, inspect.Analysis{}, false)
+	}
+	buildExtraEnvAndArgs(&plan, cfg)
 
-	reshadeFile := "ReShade64.dll"
-	renodxFallback := "renodx-*.addon64"
-	if analysis.Arch == inspect.ArchX86 {
-		reshadeFile = "ReShade32.dll"
-		renodxFallback = "renodx-*.addon32"
+	if len(plan.Env) == 0 {
+		plan.Env = nil
 	}
 
-	renodxAddon := strings.TrimSpace(mods.RenoDXAddon)
-	if !safeio.IsValidFilename(renodxAddon) {
-		renodxAddon = renodxFallback
-	}
-
-	lumaMod := strings.TrimSpace(mods.LumaMod)
-	if !safeio.IsValidFilename(lumaMod) {
-		lumaMod = "luma-*.zip"
-	}
-
-	// RenoDX and Luma always require the ReShade Addon build.
-	useReShadeAddon := mods.RenoDX || mods.Luma || mods.ReShade == config.ReShadeAddon
-	hasReShadeStack := mods.ReShadeEnabled() || mods.RenoDX || mods.Luma
-	reshadeProvider := ProviderReShade
-	reshadeProviderID := ProviderIDReShade
-	if useReShadeAddon {
-		reshadeProvider = ProviderReShadeAddon
-		reshadeProviderID = ProviderIDReShadeAddon
-	}
-
-	appendAddons := func() {
-		if mods.RenoDX {
-			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-				Filename:   renodxAddon,
-				ProviderID: ProviderIDRenoDX,
-				Provider:   ProviderRenoDX,
-				Role:       RoleAddon,
-			})
-		}
-		if mods.Luma {
-			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-				Filename:   lumaMod,
-				ProviderID: ProviderIDLuma,
-				Provider:   ProviderLuma,
-				Role:       RoleAddon,
-			})
-		}
-	}
-
-	switch {
-	case mods.SpecialK:
-		// Special K always takes <primary>. If OptiScaler is active, OptiScaler chains via winmm.dll
-		// with LoadReshade=false. If ReShade/RenoDX/Luma is active, Special K hosts ReShade under
-		// PlugIns/ThirdParty/ReShade/ReShade64.dll (or ReShade32.dll).
-		plan.PrimaryProxy = PlannedFile{
-			Filename:   primaryDLL,
-			ProviderID: ProviderIDSpecialK,
-			Provider:   ProviderSpecialK,
-			Role:       RolePrimaryProxy,
-		}
-		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: primaryOverride, Mode: "n,b"})
-		plan.INIEdits = append(plan.INIEdits, specialKINIEdit(primaryDLL, hasReShadeStack, analysis.Arch))
-
-		if mods.OptiScaler {
-			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-				Filename:   "winmm.dll",
-				ProviderID: ProviderIDOptiScaler,
-				Provider:   ProviderOptiScaler,
-				Role:       RoleAltProxy,
-			})
-			plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
-			plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "winmm", Mode: "n,b"})
-		}
-
-		if hasReShadeStack {
-			plan.SpecialKLoadReShade = true
-			plan.ChainedFiles = append(plan.ChainedFiles,
-				PlannedFile{
-					Filename:   SpecialKReShadePluginPath(analysis.Arch),
-					ProviderID: reshadeProviderID,
-					Provider:   reshadeProvider,
-					Role:       RoleChained,
-				},
-				PlannedFile{
-					Filename:   "d3dcompiler_47.dll",
-					ProviderID: ProviderIDD3DCompiler,
-					Provider:   ProviderD3DCompiler,
-					Role:       RoleDependency,
-				},
-			)
-			appendAddons()
-			plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
-			plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "d3dcompiler_47", Mode: "n"})
-		}
-
-	case mods.OptiScaler && hasReShadeStack && mods.AltProxyFallback:
-		// Alt proxy fallback + ReShade / RenoDX / Luma:
-		// Primary proxy: <primary> (ReShade or ReShade Addon), Chained: winmm.dll (OptiScaler), d3dcompiler_47.dll, optional addons
-		plan.PrimaryProxy = PlannedFile{
-			Filename:   primaryDLL,
-			ProviderID: reshadeProviderID,
-			Provider:   reshadeProvider,
-			Role:       RolePrimaryProxy,
-		}
-		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "winmm.dll", ProviderID: ProviderIDOptiScaler, Provider: ProviderOptiScaler, Role: RoleAltProxy},
-			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
-		)
-		appendAddons()
-		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
-		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "winmm", Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-
-	case mods.OptiScaler && hasReShadeStack:
-		// OptiScaler + ReShade / RenoDX / Luma:
-		// Primary proxy: <primary> (OptiScaler), Chained: ReShade64.dll, d3dcompiler_47.dll, optional addons
-		plan.OptiScalerLoadReShade = true
-		plan.PrimaryProxy = PlannedFile{
-			Filename:   primaryDLL,
-			ProviderID: ProviderIDOptiScaler,
-			Provider:   ProviderOptiScaler,
-			Role:       RolePrimaryProxy,
-		}
-		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: reshadeFile, ProviderID: reshadeProviderID, Provider: reshadeProvider, Role: RoleChained},
-			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
-		)
-		appendAddons()
-		plan.INIEdits = append(plan.INIEdits,
-			optiScalerINIEdit(true),
-			reshadeINIEdit(useReShadeAddon),
-		)
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-
-	case mods.OptiScaler:
-		// OptiScaler only: primary proxy <primary> (or winmm.dll when alt proxy fallback is enabled)
-		optiProxy := primaryDLL
-		optiOverride := primaryOverride
-		if mods.AltProxyFallback {
-			optiProxy = "winmm.dll"
-			optiOverride = "winmm"
-		}
-		plan.PrimaryProxy = PlannedFile{
-			Filename:   optiProxy,
-			ProviderID: ProviderIDOptiScaler,
-			Provider:   ProviderOptiScaler,
-			Role:       RolePrimaryProxy,
-		}
-		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: optiOverride, Mode: "n,b"},
-		)
-
-	case mods.RenoDX || mods.Luma:
-		// RenoDX and/or Luma (with or without ReShade toggle): ReShade Addon as primary proxy + d3dcompiler_47.dll + addons
-		plan.PrimaryProxy = PlannedFile{
-			Filename:   primaryDLL,
-			ProviderID: ProviderIDReShadeAddon,
-			Provider:   ProviderReShadeAddon,
-			Role:       RolePrimaryProxy,
-		}
-		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
-		)
-		appendAddons()
-		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(true))
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-
-	case mods.ReShadeEnabled():
-		// ReShade only (Standard or Addon Support)
-		plan.PrimaryProxy = PlannedFile{
-			Filename:   primaryDLL,
-			ProviderID: reshadeProviderID,
-			Provider:   reshadeProvider,
-			Role:       RolePrimaryProxy,
-		}
-		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
-		)
-		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-	}
-
-	if mods.OptiScaler && mods.DLSSSpoofing {
-		plan.OptiScalerDLSSSpoof = true
-		plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-			Filename:   "nvapi64.dll",
-			ProviderID: ProviderIDOptiScaler,
-			Provider:   ProviderOptiScaler,
-			Role:       RoleSpoofing,
-		})
-		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
-		plan.Env["PROTON_FORCE_NVAPI"] = "1"
-		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
-	}
-
-	finalizeDLLOverrides(plan)
-}
-
-func dedupeDLLOverrides(overrides []DLLOverride) []DLLOverride {
-	out := make([]DLLOverride, 0, len(overrides))
-	idxByDLL := make(map[string]int, len(overrides))
-	for _, ov := range overrides {
-		key := dllOverrideName(ov.DLL)
-		if key == "" {
-			continue
-		}
-		if idx, exists := idxByDLL[key]; exists {
-			out[idx] = ov
-			continue
-		}
-		idxByDLL[key] = len(out)
-		out = append(out, ov)
-	}
-	return out
-}
-
-func reshadeINIEdit(addonsEnabled bool) INIEdit {
-	if addonsEnabled {
-		return INIEdit{
-			File:    "ReShade.ini",
-			Summary: "Enable addons and configure shared shader paths",
-		}
-	}
-	return INIEdit{
-		File:    "ReShade.ini",
-		Summary: "Configure shared shader paths",
-	}
-}
-
-func optiScalerINIEdit(loadReShade bool) INIEdit {
-	if loadReShade {
-		return INIEdit{
-			File:    "OptiScaler.ini",
-			Summary: "LoadReshade=true",
-		}
-	}
-	return INIEdit{
-		File:    "OptiScaler.ini",
-		Summary: "LoadReshade=false",
-	}
-}
-
-func specialKINIEdit(proxyDLL string, loadReShade bool, arch inspect.Arch) INIEdit {
-	iniFile := SpecialKINIFile(proxyDLL)
-	if loadReShade {
-		section := "Import.ReShade64"
-		if arch == inspect.ArchX86 {
-			section = "Import.ReShade32"
-		}
-		return INIEdit{
-			File:    iniFile,
-			Summary: "[Plugin.System] LoadPlugins=true, [" + section + "]",
-		}
-	}
-	return INIEdit{
-		File:    iniFile,
-		Summary: "[Plugin.System] LoadPlugins=false",
-	}
-}
-
-func buildModLaunchOverrides(plan *Plan, cfg config.GameConfig) {
-	mods := cfg.Mods
-	if !mods.AnyEnabled() {
-		return
-	}
-
-	primaryDLL := resolvePrimaryProxy(cfg, inspect.Analysis{})
-	primaryOverride := dllOverrideName(primaryDLL)
-	hasReShadeStack := mods.ReShadeEnabled() || mods.RenoDX || mods.Luma
-
-	switch {
-	case mods.SpecialK:
-		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: primaryOverride, Mode: "n,b"})
-		if mods.OptiScaler {
-			plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "winmm", Mode: "n,b"})
-		}
-		if hasReShadeStack {
-			plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "d3dcompiler_47", Mode: "n"})
-		}
-
-	case mods.OptiScaler && hasReShadeStack && mods.AltProxyFallback:
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "winmm", Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-
-	case mods.OptiScaler && hasReShadeStack:
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-
-	case mods.OptiScaler:
-		optiOverride := primaryOverride
-		if mods.AltProxyFallback {
-			optiOverride = "winmm"
-		}
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: optiOverride, Mode: "n,b"},
-		)
-
-	case mods.RenoDX || mods.Luma, mods.ReShadeEnabled():
-		plan.DLLOverrides = append(plan.DLLOverrides,
-			DLLOverride{DLL: primaryOverride, Mode: "n,b"},
-			DLLOverride{DLL: "d3dcompiler_47", Mode: "n"},
-		)
-	}
-
-	if mods.OptiScaler && mods.DLSSSpoofing {
-		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
-		plan.Env["PROTON_FORCE_NVAPI"] = "1"
-		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
-	}
-
-	finalizeDLLOverrides(plan)
-}
-
-func finalizeDLLOverrides(plan *Plan) {
-	if len(plan.DLLOverrides) == 0 {
-		return
-	}
-	plan.DLLOverrides = dedupeDLLOverrides(plan.DLLOverrides)
-	parts := make([]string, len(plan.DLLOverrides))
-	for i, ov := range plan.DLLOverrides {
-		parts[i] = ov.String()
-	}
-	plan.WineDLLOverrides = strings.Join(parts, ";")
-	plan.Env["WINEDLLOVERRIDES"] = plan.WineDLLOverrides
+	return plan
 }
 
 func buildExtraEnvAndArgs(plan *Plan, cfg config.GameConfig) {

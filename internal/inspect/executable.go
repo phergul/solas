@@ -1,10 +1,14 @@
 package inspect
 
 import (
+	"cmp"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 )
+
+const maxExecutableCandidates = 16
 
 type exeCandidate struct {
 	path    string
@@ -62,6 +66,136 @@ var (
 		"crashhandler",
 	}
 )
+
+func resolveExecutableCandidates(
+	candidates []exeCandidate,
+	signals scanSignals,
+	cleanRoot string,
+	unityPlayerPaths map[string]string,
+	modFilesByDir map[string][]string,
+) []ExecutableCandidate {
+	unityAPICache := make(map[string][]GraphicsAPI)
+	resolveUnityAPIs := func(unityPath string) []GraphicsAPI {
+		if unityPath == "" {
+			return nil
+		}
+		if cached, ok := unityAPICache[unityPath]; ok {
+			return cached
+		}
+		var apis []GraphicsAPI
+		if upInfo, err := InspectPE(unityPath); err == nil {
+			apis = DetectAPIsFromImports(upInfo.ImportedDLLs)
+		}
+		unityAPICache[unityPath] = apis
+		return apis
+	}
+
+	buildPECandidate := func(c exeCandidate) ExecutableCandidate {
+		targetDir := filepath.Dir(c.path)
+		apis := maps.Clone(signals.apiHints)
+		if apis == nil {
+			apis = make(map[GraphicsAPI]bool, len(c.apis))
+		}
+		for _, api := range c.apis {
+			apis[api] = true
+		}
+
+		// Unity games link graphics APIs through UnityPlayer.dll rather than the tiny stub exe.
+		// Prefer UnityPlayer.dll located directly inside targetDir.
+		unityPath := unityPlayerPaths[targetDir]
+		if unityPath == "" {
+			unityPath = signals.unityPlayerPath
+		}
+		for _, api := range resolveUnityAPIs(unityPath) {
+			apis[api] = true
+		}
+
+		return ExecutableCandidate{
+			Path:             c.path,
+			RelPath:          c.relPath,
+			TargetDir:        targetDir,
+			Arch:             c.arch,
+			GraphicsAPIs:     orderedSet(apis, apiOrder),
+			ExistingModFiles: slices.Clone(modFilesByDir[targetDir]),
+			Score:            c.score,
+		}
+	}
+
+	buildELFCandidate := func() ExecutableCandidate {
+		targetDir := filepath.Dir(signals.elfCandidate)
+		return ExecutableCandidate{
+			Path:             signals.elfCandidate,
+			RelPath:          signals.elfRelPath,
+			TargetDir:        targetDir,
+			Arch:             ArchUnknown,
+			IsNativeLinux:    true,
+			GraphicsAPIs:     orderedSet(signals.apiHints, apiOrder),
+			ExistingModFiles: slices.Clone(modFilesByDir[targetDir]),
+		}
+	}
+
+	if len(candidates) == 0 {
+		if signals.elfCandidate != "" {
+			return []ExecutableCandidate{buildELFCandidate()}
+		}
+		return nil
+	}
+
+	for i := range candidates {
+		_, hasUnitySibling := unityPlayerPaths[filepath.Dir(candidates[i].path)]
+		candidates[i].score = scoreExeCandidate(candidates[i], cleanRoot, hasUnitySibling)
+	}
+	slices.SortFunc(candidates, func(a, b exeCandidate) int {
+		if c := cmp.Compare(b.score, a.score); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.size, a.size); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.relPath, b.relPath)
+	})
+
+	useELF := preferELFCandidate(candidates[0], signals, cleanRoot)
+
+	peLimit := maxExecutableCandidates
+	if signals.elfCandidate != "" {
+		peLimit = maxExecutableCandidates - 1
+	}
+	if len(candidates) > peLimit {
+		candidates = candidates[:peLimit]
+	}
+
+	resolved := make([]ExecutableCandidate, 0, len(candidates)+1)
+	if useELF {
+		resolved = append(resolved, buildELFCandidate())
+	}
+	for _, c := range candidates {
+		resolved = append(resolved, buildPECandidate(c))
+	}
+	if !useELF && signals.elfCandidate != "" {
+		resolved = append(resolved, buildELFCandidate())
+	}
+	return resolved
+}
+
+func preferELFCandidate(best exeCandidate, signals scanSignals, cleanRoot string) bool {
+	if signals.elfCandidate == "" {
+		return false
+	}
+	if best.score < 0 {
+		return true
+	}
+	if best.depth > 1 && strings.Count(signals.elfRelPath, "/") == 0 && cleanRoot != "" {
+		elfStem := cleanAlphaNum(strings.ToLower(strings.TrimSuffix(filepath.Base(signals.elfCandidate), filepath.Ext(signals.elfCandidate))))
+		peStem := cleanAlphaNum(strings.TrimSuffix(best.lower, ".exe"))
+		elfMatches := elfStem != "" && (strings.Contains(cleanRoot, elfStem) || strings.Contains(elfStem, cleanRoot))
+		peMatches := peStem != "" && (strings.Contains(cleanRoot, peStem) || strings.Contains(peStem, cleanRoot))
+		if elfMatches && !peMatches {
+			return true
+		}
+	}
+	return false
+}
 
 func scoreExeCandidate(c exeCandidate, cleanRoot string, hasUnitySibling bool) int {
 	score := 0
