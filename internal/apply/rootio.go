@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,16 +10,15 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // validateRelPath validates and canonicalizes a slash-separated relative path
 // inside a root directory, rejecting traversal, backslashes, and absolute paths.
 func validateRelPath(raw string) (string, error) {
-	norm := config.NormalizeRelPath(raw)
+	norm := safeio.NormalizeRelPath(raw)
 	if norm == "" {
 		return "", fmt.Errorf("invalid relative path %q", raw)
 	}
@@ -83,47 +83,11 @@ func rootCopyToHostAtomic(root *os.Root, relPath, dstPath string, perm os.FileMo
 	}
 	defer src.Close()
 
-	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("create directory %s: %w", dir, err)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".solas-copy-*.tmp")
+	sha, _, err := safeio.WriteReaderAtomic(dstPath, src, perm)
 	if err != nil {
-		return "", fmt.Errorf("create temp file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), src); err != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("copy %s to %s: %w", relPath, dstPath, err)
 	}
-	if perm == 0 {
-		perm = 0o644
-	}
-	if err := tmp.Chmod(perm); err != nil && !config.IsUnsupportedChmodErr(err) {
-		_ = tmp.Close()
-		return "", fmt.Errorf("chmod %s: %w", dstPath, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("sync %s: %w", dstPath, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close %s: %w", dstPath, err)
-	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
-		return "", fmt.Errorf("commit %s: %w", dstPath, err)
-	}
-	cleanup = false
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sha, nil
 }
 
 // rootCopyFromHostAtomic copies an external host source file atomically into relPath
@@ -141,41 +105,7 @@ func rootCopyFromHostAtomic(srcPath string, root *os.Root, relPath string, perm 
 // rootWriteBytesAtomic writes data atomically into relPath inside root, creating
 // confined parent directories as needed, and returns its hex SHA256 digest.
 func rootWriteBytesAtomic(root *os.Root, relPath string, data []byte, perm os.FileMode) (string, error) {
-	if perm == 0 {
-		perm = 0o644
-	}
-	tmp, tmpRel, err := createTempInRoot(root, relPath, perm)
-	if err != nil {
-		return "", err
-	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = root.Remove(tmpRel)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("write %s: %w", relPath, err)
-	}
-	if err := tmp.Chmod(perm); err != nil && !config.IsUnsupportedChmodErr(err) {
-		_ = tmp.Close()
-		return "", fmt.Errorf("chmod %s: %w", relPath, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("sync %s: %w", relPath, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close %s: %w", relPath, err)
-	}
-	if err := root.Rename(tmpRel, relPath); err != nil {
-		return "", fmt.Errorf("commit %s: %w", relPath, err)
-	}
-	cleanup = false
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	return rootWriteReaderAtomic(root, relPath, bytes.NewReader(data), perm)
 }
 
 func rootWriteReaderAtomic(root *os.Root, relPath string, src io.Reader, perm os.FileMode) (string, error) {
@@ -198,7 +128,7 @@ func rootWriteReaderAtomic(root *os.Root, relPath string, src io.Reader, perm os
 		_ = tmp.Close()
 		return "", fmt.Errorf("copy to %s: %w", relPath, err)
 	}
-	if err := tmp.Chmod(perm); err != nil && !config.IsUnsupportedChmodErr(err) {
+	if err := tmp.Chmod(perm); err != nil && !safeio.IsUnsupportedChmodErr(err) {
 		_ = tmp.Close()
 		return "", fmt.Errorf("chmod %s: %w", relPath, err)
 	}

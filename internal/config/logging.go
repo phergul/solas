@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const (
@@ -28,14 +30,11 @@ type LogOptions struct {
 
 // DefaultStateDir returns ~/.local/state/solas (respecting XDG_STATE_HOME).
 func DefaultStateDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdg != "" && filepath.IsAbs(xdg) {
-		return filepath.Join(xdg, "solas"), nil
+	base, err := safeio.XDGStateHome()
+	if err != nil {
+		return "", err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", fmt.Errorf("resolve user home directory: %w", err)
-	}
-	return filepath.Join(home, ".local", "state", "solas"), nil
+	return filepath.Join(base, "solas"), nil
 }
 
 // DefaultLogPath returns ~/.local/state/solas/solas.log (respecting XDG_STATE_HOME).

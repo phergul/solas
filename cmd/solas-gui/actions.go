@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/phergul/solas/internal/app"
@@ -15,7 +14,6 @@ import (
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/fetch"
-	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/steam"
 	"github.com/phergul/solas/internal/ui"
 )
@@ -40,6 +38,7 @@ func buildUIActions(logPath string) ui.Actions {
 		InspectCache:         inspectDownloadCache,
 		ClearCache:           clearDownloadCache,
 		ShadersDir:           resolveShadersDirForUI,
+		OpenShadersDir:       openShadersDir,
 		ListInstalledShaders: listInstalledShadersForUI,
 		InstallShaderPack:    installShaderPackForUI,
 		RemoveShaderPack:     removeShaderPackForUI,
@@ -84,23 +83,10 @@ func launchSteamGame(appID string) error {
 		return fmt.Errorf("invalid Steam AppID %q", appID)
 	}
 	uri := "steam://rungameid/" + id
-	var cmd *exec.Cmd
-	if path, err := exec.LookPath("xdg-open"); err == nil {
-		cmd = exec.Command(path, uri)
-	} else if path, err := exec.LookPath("steam"); err == nil {
-		cmd = exec.Command(path, uri)
-	} else {
-		return errors.New("neither xdg-open nor steam found in PATH")
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() {
-		if waitErr := cmd.Wait(); waitErr != nil {
-			slog.Warn("launch Steam URI helper exited with error", "app_id", id, "err", waitErr)
-		}
-	}()
-	return nil
+	return spawnDetached("launch Steam URI helper", "app_id", id,
+		detachedCmd{bin: "xdg-open", args: []string{uri}},
+		detachedCmd{bin: "steam", args: []string{uri}},
+	)
 }
 
 func isNumericAppID(id string) bool {
@@ -115,15 +101,21 @@ func isNumericAppID(id string) bool {
 	return true
 }
 
+func openShadersDir() error {
+	dir, err := fetch.DefaultShadersDir()
+	if err != nil {
+		return err
+	}
+	if _, layoutErr := fetch.EnsureShadersLayout(dir); layoutErr != nil {
+		slog.Warn("failed to initialize shared shaders layout", "dir", dir, "err", layoutErr)
+	}
+	return openPath(dir)
+}
+
 func openPath(target string) error {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return errors.New("no path available")
-	}
-	if dir, err := fetch.DefaultShadersDir(); err == nil && filepath.Clean(target) == filepath.Clean(dir) {
-		if _, layoutErr := fetch.EnsureShadersLayout(dir); layoutErr != nil {
-			slog.Warn("failed to initialize shared shaders layout", "dir", dir, "err", layoutErr)
-		}
 	}
 	if _, err := os.Stat(target); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -131,23 +123,37 @@ func openPath(target string) error {
 		}
 		return err
 	}
-	var cmd *exec.Cmd
-	if bin, err := exec.LookPath("xdg-open"); err == nil {
-		cmd = exec.Command(bin, target)
-	} else if bin, err := exec.LookPath("gio"); err == nil {
-		cmd = exec.Command(bin, "open", target)
-	} else {
-		return errors.New("neither xdg-open nor gio found in PATH")
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() {
-		if waitErr := cmd.Wait(); waitErr != nil {
-			slog.Warn("open path helper exited with error", "target", target, "err", waitErr)
+	return spawnDetached("open path helper", "target", target,
+		detachedCmd{bin: "xdg-open", args: []string{target}},
+		detachedCmd{bin: "gio", args: []string{"open", target}},
+	)
+}
+
+type detachedCmd struct {
+	bin  string
+	args []string
+}
+
+func spawnDetached(label, attrKey, attrVal string, candidates ...detachedCmd) error {
+	var names []string
+	for _, cand := range candidates {
+		names = append(names, cand.bin)
+		bin, err := exec.LookPath(cand.bin)
+		if err != nil {
+			continue
 		}
-	}()
-	return nil
+		cmd := exec.Command(bin, cand.args...)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() {
+			if waitErr := cmd.Wait(); waitErr != nil {
+				slog.Warn(label+" exited with error", attrKey, attrVal, "err", waitErr)
+			}
+		}()
+		return nil
+	}
+	return fmt.Errorf("none of %s found in PATH", strings.Join(names, ", "))
 }
 
 func loadCatalogIndex() (catalog.Index, error) {
@@ -271,46 +277,22 @@ func queryModStatus(appID string) (ui.ModStatus, error) {
 }
 
 func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfig, allowAntiCheat bool) (ui.ApplyOutcome, error) {
-	mgr, err := apply.OpenManager(apply.ManagerOptions{})
-	if err != nil {
-		return ui.ApplyOutcome{}, err
-	}
-	analysis := entry.Analysis
-	if cfg.TargetExe != "" {
-		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
-	}
-	prepared := app.PrepareGamePlan(ctx, cfg, entry.Game, analysis, entry.RenoDX, entry.Luma, false)
-	res, err := mgr.Apply(ctx, apply.Request{
-		AppID:          entry.Game.AppID,
-		GameName:       entry.Game.Name,
-		TargetDir:      analysis.TargetDir,
-		PrefixPath:     entry.Game.PrefixPath,
-		Arch:           analysis.Arch,
-		Analysis:       analysis,
-		Plan:           prepared.Plan,
-		RenoDXMatch:    prepared.RenoDX,
-		LumaMatch:      prepared.Luma,
-		AllowAntiCheat: allowAntiCheat,
+	out, err := app.ApplyGameMods(ctx, app.ApplyModsOptions{
+		Game:            entry.Game,
+		Analysis:        entry.Analysis,
+		Config:          cfg,
+		ExistingRenoDX:  entry.RenoDX,
+		ExistingLuma:    entry.Luma,
+		AllowAntiCheat:  allowAntiCheat,
+		RefreshAnalysis: true,
+		FetchStatus:     true,
 	})
 	if err != nil {
 		slog.Error("apply mods failed", "app_id", entry.Game.AppID, "game", entry.Game.Name, "err", err)
 		return ui.ApplyOutcome{}, err
 	}
 
-	var refreshed *inspect.Analysis
-	if entry.Game.InstallDir != "" {
-		if a, aErr := inspect.Analyze(entry.Game.InstallDir); aErr == nil {
-			if cfg.TargetExe != "" {
-				a, _ = a.ResolveTarget(cfg.TargetExe)
-			}
-			refreshed = &a
-		}
-	}
-
-	state, stateErr := mgr.Status(entry.Game.AppID)
-	if stateErr != nil {
-		slog.Warn("failed to refresh mod status after apply", "app_id", entry.Game.AppID, "err", stateErr)
-	}
+	res := out.Result
 	msg := fmt.Sprintf("Applied mods to %s", entry.Game.Name)
 	switch {
 	case res.Restored:
@@ -321,40 +303,39 @@ func applyGameMods(ctx context.Context, entry ui.GameEntry, cfg config.GameConfi
 		msg = fmt.Sprintf("Mod files already up to date for %s", entry.Game.Name)
 	}
 	return ui.ApplyOutcome{
-		Status:            modStatusFromState(state),
+		Status:            modStatusFromState(out.Status),
 		Message:           msg,
-		RefreshedAnalysis: refreshed,
+		RefreshedAnalysis: out.RefreshedAnalysis,
 	}, nil
 }
 
-func restoreGameMods(_ context.Context, entry ui.GameEntry) (ui.ApplyOutcome, error) {
-	mgr, err := app.OpenBackupManager("")
-	if err != nil {
-		return ui.ApplyOutcome{}, err
+func restoreGameMods(ctx context.Context, entry ui.GameEntry) (ui.ApplyOutcome, error) {
+	store, storeErr := config.DefaultStore()
+	if storeErr != nil {
+		slog.Warn("failed to open config store for post-restore update", "app_id", entry.Game.AppID, "err", storeErr)
 	}
-	_, err = mgr.Restore(entry.Game.AppID)
+	out, err := app.RestoreGameMods(ctx, app.RestoreModsOptions{
+		Game:            entry.Game,
+		Store:           store,
+		ClearConfigMods: true,
+		RefreshAnalysis: true,
+	})
 	if err != nil {
-		if errors.Is(err, apply.ErrNotApplied) {
-			return ui.ApplyOutcome{
-				Status:  ui.ModStatus{Applied: false},
-				Message: "No applied mods found to restore",
-			}, nil
-		}
 		slog.Error("restore mods failed", "app_id", entry.Game.AppID, "game", entry.Game.Name, "err", err)
 		return ui.ApplyOutcome{}, err
 	}
-
-	var refreshed *inspect.Analysis
-	if entry.Game.InstallDir != "" {
-		if a, aErr := inspect.Analyze(entry.Game.InstallDir); aErr == nil {
-			refreshed = &a
-		}
+	if out.NotApplied {
+		return ui.ApplyOutcome{
+			Status:  ui.ModStatus{Applied: false},
+			Message: "No applied mods found to restore",
+		}, nil
 	}
 
 	return ui.ApplyOutcome{
 		Status:            ui.ModStatus{Applied: false},
 		Message:           fmt.Sprintf("Restored original files for %s", entry.Game.Name),
-		RefreshedAnalysis: refreshed,
+		RefreshedAnalysis: out.RefreshedAnalysis,
+		UpdatedConfig:     out.UpdatedConfig,
 	}, nil
 }
 

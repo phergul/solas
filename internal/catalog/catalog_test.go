@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 func TestRefreshAndResolveReShadeVersion(t *testing.T) {
@@ -199,10 +201,10 @@ func TestOptiScalerReleaseParsesDigestAndRejectsInsecureHTTP(t *testing.T) {
 		t.Fatalf("expected OptiScaler release SHA256 %s, got %+v", wantSHA, rels)
 	}
 
-	if err := validateCatalogURL("http://example.com/catalog.json"); err == nil {
+	if err := safeio.ValidateHTTPSURL("http://example.com/catalog.json"); err == nil {
 		t.Fatalf("expected insecure non-loopback HTTP URL to be rejected")
 	}
-	if err := validateCatalogURL("file:///etc/passwd"); err == nil {
+	if err := safeio.ValidateHTTPSURL("file:///etc/passwd"); err == nil {
 		t.Fatalf("expected non-HTTP scheme URL to be rejected")
 	}
 }
@@ -385,7 +387,7 @@ func TestNoDowngradeHTTPClientWrapsCallerCheckRedirectAndStripsAuth(t *testing.T
 		},
 	}
 
-	wrapped := noDowngradeHTTPClient(baseClient)
+	wrapped := safeio.NoDowngradeClient(baseClient)
 
 	reqDown, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.github.com/downgrade", nil)
 	if resp, err := wrapped.Do(reqDown); err == nil {

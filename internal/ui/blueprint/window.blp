@@ -168,7 +168,7 @@ Adw.ApplicationWindow main_window {
         };
       };
 
-      content: Adw.NavigationPage detail_nav_page {
+      content: Adw.NavigationPage {
         title: "Overview";
         tag: "detail";
 
@@ -296,7 +296,7 @@ Adw.ApplicationWindow main_window {
                       orientation: vertical;
                       spacing: 20;
 
-                      Overlay hero_card {
+                      Overlay {
                         overflow: hidden;
                         styles ["hero-card"]
 
@@ -494,7 +494,7 @@ Adw.ApplicationWindow main_window {
                         orientation: vertical;
                         spacing: 20;
 
-                        Box detail_col_left {
+                        Box {
                           orientation: vertical;
                           spacing: 20;
                           hexpand: true;
@@ -760,7 +760,7 @@ Adw.ApplicationWindow main_window {
                             title: "Presets";
                           }
 
-                          Adw.PreferencesGroup group_custom_overrides {
+                          Adw.PreferencesGroup {
                             title: "Custom Overrides";
 
                             Adw.EntryRow row_extra_env {
@@ -777,7 +777,7 @@ Adw.ApplicationWindow main_window {
                           }
                         }
 
-                        Box detail_col_right {
+                        Box {
                           orientation: vertical;
                           spacing: 14;
                           hexpand: true;

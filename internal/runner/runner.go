@@ -13,6 +13,7 @@ import (
 
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // ErrUsage indicates invalid or incomplete arguments passed to `solas run`.
@@ -196,7 +197,7 @@ func MergeEnv(baseEnv []string, planEnv map[string]string) []string {
 
 func lookPathInEnv(file string, env []string) (string, error) {
 	if strings.ContainsRune(file, '/') {
-		if err := checkExecutable(file); err != nil {
+		if err := safeio.CheckExecutable(file); err != nil {
 			return "", &exec.Error{Name: file, Err: err}
 		}
 		return file, nil
@@ -212,23 +213,9 @@ func lookPathInEnv(file string, env []string) (string, error) {
 			dir = "."
 		}
 		cand := filepath.Join(dir, file)
-		if checkExecutable(cand) == nil {
+		if safeio.CheckExecutable(cand) == nil {
 			return cand, nil
 		}
 	}
 	return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
-}
-
-func checkExecutable(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if fi.IsDir() {
-		return syscall.EISDIR
-	}
-	if err := syscall.Access(path, 0x1); err != nil {
-		return err
-	}
-	return nil
 }

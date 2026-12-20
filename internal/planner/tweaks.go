@@ -16,19 +16,18 @@ import (
 
 // TweakState holds the pure evaluated runtime and presentation state for a single tweak ID.
 type TweakState struct {
-	ID                string
-	UserValue         any
-	EffectiveValue    any
-	Implied           bool
-	ImpliedBy         []string
-	Available         bool
-	UnavailableReason string
-	Subtitle          string
+	ID             string
+	UserValue      any
+	EffectiveValue any
+	Implied        bool
+	ImpliedBy      []string
+	Available      bool
+	Subtitle       string
 }
 
 // EvaluateTweaks computes the effective values, implication locks, host availability,
 // and resolved subtitles for every tweak in reg. It is pure and side-effect free.
-func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.Info, analysis inspect.Analysis) map[string]TweakState {
+func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.Info) map[string]TweakState {
 	if reg == nil {
 		reg = tweaks.Default()
 	}
@@ -118,7 +117,6 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 					avail, reason := hostInfo.CheckRequirement(opt.Requires)
 					if !avail {
 						st.Available = false
-						st.UnavailableReason = reason
 						if opt.Requires.Session != "" && !strings.EqualFold(string(hostInfo.Session), opt.Requires.Session) {
 							subtitle = fmt.Sprintf("Warning: %s, not %s", reason, opt.Requires.Session)
 						} else {
@@ -136,7 +134,6 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 				avail, reason := hostInfo.CheckRequirement(def.Requires)
 				if !avail {
 					st.Available = false
-					st.UnavailableReason = reason
 					subtitle = "Unavailable: " + reason
 				}
 			}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/safeio"
 	"github.com/phergul/solas/internal/tweaks"
 )
 
@@ -59,23 +60,24 @@ func (f PlannedFile) EffectiveProviderID() string {
 
 // ProviderIDFromName maps a provider display name or ID to its canonical lowercase provider ID.
 func ProviderIDFromName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case ProviderIDOptiScaler, strings.ToLower(ProviderOptiScaler):
+	norm := strings.ToLower(strings.TrimSpace(name))
+	switch norm {
+	case ProviderIDOptiScaler:
 		return ProviderIDOptiScaler
-	case ProviderIDReShade, strings.ToLower(ProviderReShade):
+	case ProviderIDReShade:
 		return ProviderIDReShade
-	case ProviderIDReShadeAddon, strings.ToLower(ProviderReShadeAddon):
+	case ProviderIDReShadeAddon, "reshade addon":
 		return ProviderIDReShadeAddon
-	case ProviderIDRenoDX, strings.ToLower(ProviderRenoDX):
+	case ProviderIDRenoDX:
 		return ProviderIDRenoDX
-	case ProviderIDLuma, strings.ToLower(ProviderLuma), "luma framework":
+	case ProviderIDLuma, "luma framework":
 		return ProviderIDLuma
-	case ProviderIDSpecialK, strings.ToLower(ProviderSpecialK):
+	case ProviderIDSpecialK, "special k":
 		return ProviderIDSpecialK
-	case ProviderIDD3DCompiler, strings.ToLower(ProviderD3DCompiler), "d3dcompiler_47.dll":
+	case ProviderIDD3DCompiler, "d3dcompiler_47.dll":
 		return ProviderIDD3DCompiler
 	default:
-		return strings.ToLower(strings.TrimSpace(name))
+		return norm
 	}
 }
 
@@ -120,7 +122,7 @@ func (o DLLOverride) String() string {
 type Plan struct {
 	AppID                 string            `json:"app_id"`
 	Arch                  inspect.Arch      `json:"arch,omitempty"`
-	PrimaryProxy          PlannedFile       `json:"primary_proxy"`
+	PrimaryProxy          PlannedFile       `json:"primary_proxy,omitzero"`
 	ChainedFiles          []PlannedFile     `json:"chained_files,omitempty"`
 	INIEdits              []INIEdit         `json:"ini_edits,omitempty"`
 	OptiScalerLoadReShade bool              `json:"optiscaler_load_reshade,omitempty"`
@@ -186,7 +188,7 @@ func resolvePrimaryProxy(cfg config.GameConfig, analysis inspect.Analysis) strin
 
 func normalizeProxyDLL(raw string) string {
 	p := strings.ToLower(strings.TrimSpace(raw))
-	if p == "" || !config.IsValidFilename(p) {
+	if p == "" || !safeio.IsValidFilename(p) {
 		return ""
 	}
 	if !strings.HasSuffix(p, ".dll") {
@@ -206,13 +208,6 @@ func proxyCollidesWithChain(proxyLower string, mods config.ModsConfig) bool {
 	default:
 		return false
 	}
-}
-
-// ResolvePersistedProxy preserves an explicit proxy override or returns a detected non-default
-// proxy (e.g. d3d9.dll / opengl32.dll) so `solas run` can skip disk inspection at launch time.
-func ResolvePersistedProxy(cfg config.GameConfig, prevProxy string, analysis inspect.Analysis) string {
-	proxy, _ := ResolvePersistedProxyState(cfg, config.ModsConfig{ProxyDLL: prevProxy}, analysis)
-	return proxy
 }
 
 // ResolvePersistedProxyState computes (ProxyDLL, ProxyDLLAuto) to persist on cfg.
@@ -270,12 +265,12 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	}
 
 	renodxAddon := strings.TrimSpace(mods.RenoDXAddon)
-	if !config.IsValidFilename(renodxAddon) {
+	if !safeio.IsValidFilename(renodxAddon) {
 		renodxAddon = renodxFallback
 	}
 
 	lumaMod := strings.TrimSpace(mods.LumaMod)
-	if !config.IsValidFilename(lumaMod) {
+	if !safeio.IsValidFilename(lumaMod) {
 		lumaMod = "luma-*.zip"
 	}
 

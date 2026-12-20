@@ -13,33 +13,16 @@ import (
 // LoadOrRefreshRenoDX returns a fresh cached Index containing RenoDX data, refreshes
 // only stale or missing RenoDX sources from upstream, and falls back to the cached Index when offline.
 func (c *Client) LoadOrRefreshRenoDX(ctx context.Context) (Index, error) {
-	idx, loadErr := c.Load()
-	now := time.Now().UTC()
-	ttl := c.freshnessTTL()
-	modsFresh := idx.IsSourceFresh(sourceRenoDXMods, now, ttl)
-	assetsFresh := idx.IsSourceFresh(sourceRenoDXAssets, now, ttl)
-	if idx.HasRenoDXData() && modsFresh && assetsFresh {
-		return idx, nil
-	}
-
-	var need SourceMask
-	if !idx.HasRenoDXData() || !modsFresh {
-		need |= SourceRenoDXMods
-	}
-	if !idx.HasRenoDXData() || !assetsFresh {
-		need |= SourceRenoDXAssets
-	}
-	refreshed, refreshErr := c.RefreshSources(ctx, need)
-	if refreshed.HasRenoDXData() {
-		return refreshed, nil
-	}
-	if idx.HasRenoDXData() {
-		return idx, nil
-	}
-	if refreshErr != nil {
-		return idx, refreshErr
-	}
-	return idx, loadErr
+	return c.loadOrRefreshSources(ctx, Index.HasRenoDXData, func(idx Index, now time.Time, ttl time.Duration) SourceMask {
+		var need SourceMask
+		if !idx.HasRenoDXData() || !idx.IsSourceFresh(sourceRenoDXMods, now, ttl) {
+			need |= SourceRenoDXMods
+		}
+		if !idx.HasRenoDXData() || !idx.IsSourceFresh(sourceRenoDXAssets, now, ttl) {
+			need |= SourceRenoDXAssets
+		}
+		return need
+	})
 }
 
 // ResolveReShadeVersion returns preferred when set, otherwise resolves the latest ReShade version
@@ -295,7 +278,7 @@ func (c *Client) fetchGitHubArchiveReleasesConditional(ctx context.Context, url,
 	return out, newETag, false, nil
 }
 
-func scoreOptiScalerAsset(name string) int {
+func scoreArchiveAsset(name, keyword string, extraPenalties ...string) int {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	var score int
 	switch {
@@ -306,39 +289,30 @@ func scoreOptiScalerAsset(name string) int {
 	default:
 		return -1
 	}
-	if strings.Contains(lower, "optiscaler") {
+	if strings.Contains(lower, keyword) {
 		score += 10
 	}
-	for _, penalty := range []string{"pdb", "debug", "symbol", "source", "src"} {
-		if strings.Contains(lower, penalty) {
-			score -= 25
-			break
+	penalize := func(penalties []string) bool {
+		for _, penalty := range penalties {
+			if strings.Contains(lower, penalty) {
+				score -= 25
+				return true
+			}
 		}
+		return false
+	}
+	if !penalize([]string{"pdb", "debug", "symbol", "source", "src"}) {
+		penalize(extraPenalties)
 	}
 	return score
 }
 
+func scoreOptiScalerAsset(name string) int {
+	return scoreArchiveAsset(name, "optiscaler")
+}
+
 func scoreSpecialKAsset(name string) int {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	var score int
-	switch {
-	case strings.HasSuffix(lower, ".7z"):
-		score = 20
-	case strings.HasSuffix(lower, ".zip"):
-		score = 10
-	default:
-		return -1
-	}
-	if strings.Contains(lower, "specialk") {
-		score += 10
-	}
-	for _, penalty := range []string{"pdb", "debug", "symbol", "source", "src", "skif"} {
-		if strings.Contains(lower, penalty) {
-			score -= 25
-			break
-		}
-	}
-	return score
+	return scoreArchiveAsset(name, "specialk", "skif")
 }
 
 // normalizeReShadeTag parses a crosire/reshade tag like "v6.4.1" into "6.4.1".
@@ -348,17 +322,18 @@ func normalizeReShadeTag(tag string) string {
 	if v == "" {
 		return ""
 	}
-	parts := strings.Split(v, ".")
-	if len(parts) < 2 || len(parts) > 4 {
-		return ""
-	}
-	for _, p := range parts {
-		if p == "" {
+	count := 0
+	for p := range strings.SplitSeq(v, ".") {
+		count++
+		if count > 4 || p == "" {
 			return ""
 		}
 		if _, err := strconv.Atoi(p); err != nil {
 			return ""
 		}
+	}
+	if count < 2 {
+		return ""
 	}
 	return v
 }
@@ -413,13 +388,9 @@ func splitVersionCoreAndPre(v string) (core, pre string) {
 		s = s[1:]
 	}
 	// Strip build metadata (+...)
-	if plusIdx := strings.IndexByte(s, '+'); plusIdx >= 0 {
-		s = s[:plusIdx]
-	}
-	if dashIdx := strings.IndexByte(s, '-'); dashIdx >= 0 {
-		return s[:dashIdx], s[dashIdx+1:]
-	}
-	return s, ""
+	s, _, _ = strings.Cut(s, "+")
+	core, pre, _ = strings.Cut(s, "-")
+	return core, pre
 }
 
 func compareNaturalDesc(a, b string) int {

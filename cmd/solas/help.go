@@ -149,9 +149,7 @@ func writeSubcommandRows(b *strings.Builder, cmds []*cobra.Command, st cliStyle)
 			label += ", " + strings.Join(sub.Aliases, ", ")
 		}
 		labels[i] = label
-		if n := utf8.RuneCountInString(label); n > maxWidth {
-			maxWidth = n
-		}
+		maxWidth = max(maxWidth, utf8.RuneCountInString(label))
 	}
 
 	for i, sub := range cmds {
@@ -210,9 +208,7 @@ func writeFlagList(b *strings.Builder, flags []*pflag.Flag, st cliStyle) {
 		}
 
 		specs[i] = spec.String()
-		if n := utf8.RuneCountInString(specs[i]); n > maxSpec {
-			maxSpec = n
-		}
+		maxSpec = max(maxSpec, utf8.RuneCountInString(specs[i]))
 
 		if shouldShowDefault(f) {
 			usage = fmt.Sprintf("%s (default %s)", usage, f.DefValue)

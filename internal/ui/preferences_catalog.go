@@ -91,7 +91,11 @@ func (p *PreferencesDialog) renderCache() {
 	if p.rowCacheSummary != nil {
 		dir := p.cacheDir
 		if dir == "" {
-			dir = "~/.cache/solas/downloads"
+			if p.openLoading {
+				dir = "Loading…"
+			} else {
+				dir = "Unavailable"
+			}
 		}
 		p.rowCacheSummary.SetSubtitle(dir)
 	}

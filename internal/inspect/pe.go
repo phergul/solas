@@ -342,7 +342,7 @@ func DetectAPIsFromImports(dlls []string) []GraphicsAPI {
 			found[APIOpenGL] = true
 		}
 	}
-	return orderedAPIs(found)
+	return orderedSet(found, apiOrder)
 }
 
 // isELFFile checks whether path begins with the Linux ELF magic header.

@@ -32,6 +32,13 @@ type ScannedGame struct {
 	Drift      *apply.DriftReport   `json:"drift,omitempty"`
 }
 
+// ScanOptions configures optional directory overrides for ScanLibraryWithOptions.
+type ScanOptions struct {
+	SteamRoot string
+	BackupDir string
+	ConfigDir string
+}
+
 // ScanGames discovers installed Steam games, optionally restricting to steamRoot.
 func ScanGames(steamRoot string) ([]steam.Game, error) {
 	if strings.TrimSpace(steamRoot) != "" {
@@ -40,16 +47,22 @@ func ScanGames(steamRoot string) ([]steam.Game, error) {
 	return steam.Scan()
 }
 
-// ScanLibrary scans Steam libraries, inspects installed binaries, matches RenoDX addons,
-// and checks deployed mod manifests for drift using the default backups directory.
+// ScanLibrary scans Steam libraries, inspects installed binaries, matches RenoDX/Luma mods,
+// and checks deployed mod manifests for drift using the default XDG directories.
 func ScanLibrary(ctx context.Context, steamRoot string) ([]ScannedGame, error) {
-	return ScanLibraryWithBackups(ctx, steamRoot, "")
+	return ScanLibraryWithOptions(ctx, ScanOptions{SteamRoot: steamRoot})
 }
 
-// ScanLibraryWithBackups scans Steam libraries, inspects installed binaries, matches RenoDX addons,
+// ScanLibraryWithBackups scans Steam libraries, inspects installed binaries, matches RenoDX/Luma mods,
 // and checks deployed mod manifests for drift under backupDir (or default XDG backups when empty).
 func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([]ScannedGame, error) {
-	games, err := ScanGames(steamRoot)
+	return ScanLibraryWithOptions(ctx, ScanOptions{SteamRoot: steamRoot, BackupDir: backupDir})
+}
+
+// ScanLibraryWithOptions scans Steam libraries, inspects installed binaries, matches RenoDX/Luma mods,
+// loads configured games, and checks deployed mod manifests for drift using the given overrides.
+func ScanLibraryWithOptions(ctx context.Context, opts ScanOptions) ([]ScannedGame, error) {
+	games, err := ScanGames(opts.SteamRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +99,7 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 	})
 
 	wg.Go(func() {
-		if mgr, mgrErr := OpenBackupManager(backupDir); mgrErr == nil {
+		if mgr, mgrErr := OpenBackupManager(opts.BackupDir); mgrErr == nil {
 			modStates = mgr.CheckAllStatus(ctx, appIDs)
 		} else {
 			slog.Warn("failed to open backup manager during scan", "err", mgrErr)
@@ -94,7 +107,8 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 	})
 
 	wg.Go(func() {
-		if store, storeErr := config.DefaultStore(); storeErr == nil {
+		store, storeErr := OpenConfigStore(opts.ConfigDir)
+		if storeErr == nil {
 			if cfgs, cfgErr := store.LoadConfigured(); cfgErr == nil {
 				configuredCfgs = cfgs
 			} else {
@@ -134,22 +148,39 @@ func ScanLibraryWithBackups(ctx context.Context, steamRoot, backupDir string) ([
 	return entries, nil
 }
 
-// FindInstalledGame locates an installed game by AppID and runs binary inspection on its directory.
-func FindInstalledGame(steamRoot, appID string) (steam.Game, inspect.Analysis, error) {
+// OpenConfigStore opens a config.Store rooted at configDir, or the default XDG config store when empty.
+func OpenConfigStore(configDir string) (*config.Store, error) {
+	if strings.TrimSpace(configDir) != "" {
+		return config.NewStore(configDir), nil
+	}
+	return config.DefaultStore()
+}
+
+// FindGameByAppID locates an installed Steam game by AppID without running binary inspection.
+func FindGameByAppID(steamRoot, appID string) (steam.Game, error) {
 	games, err := ScanGames(steamRoot)
 	if err != nil {
-		return steam.Game{}, inspect.Analysis{}, err
+		return steam.Game{}, err
 	}
 	for i := range games {
 		if games[i].AppID == appID {
-			analysis, aErr := inspect.Analyze(games[i].InstallDir)
-			if aErr != nil {
-				return steam.Game{}, inspect.Analysis{}, fmt.Errorf("inspect %s: %w", games[i].InstallDir, aErr)
-			}
-			return games[i], analysis, nil
+			return games[i], nil
 		}
 	}
-	return steam.Game{}, inspect.Analysis{}, fmt.Errorf("app %s %w", appID, ErrGameNotFound)
+	return steam.Game{}, fmt.Errorf("app %s %w", appID, ErrGameNotFound)
+}
+
+// FindInstalledGame locates an installed game by AppID and runs binary inspection on its directory.
+func FindInstalledGame(steamRoot, appID string) (steam.Game, inspect.Analysis, error) {
+	game, err := FindGameByAppID(steamRoot, appID)
+	if err != nil {
+		return steam.Game{}, inspect.Analysis{}, err
+	}
+	analysis, aErr := inspect.Analyze(game.InstallDir)
+	if aErr != nil {
+		return steam.Game{}, inspect.Analysis{}, fmt.Errorf("inspect %s: %w", game.InstallDir, aErr)
+	}
+	return game, analysis, nil
 }
 
 // LoadRenoDXCatalog loads or refreshes the RenoDX catalog index with a bounded timeout.
@@ -184,16 +215,18 @@ func LoadLumaCatalog(ctx context.Context) catalog.Index {
 	return idx
 }
 
-// PreparedPlan holds the resolved config, pure planner.Plan, and catalog matches for a game.
+// PreparedPlan holds the resolved config, target-resolved analysis, pure planner.Plan,
+// and catalog matches for a game.
 type PreparedPlan struct {
-	Config config.GameConfig
-	Plan   planner.Plan
-	RenoDX *catalog.RenoDXMatch
-	Luma   *catalog.LumaMatch
+	Config   config.GameConfig
+	Analysis inspect.Analysis
+	Plan     planner.Plan
+	RenoDX   *catalog.RenoDXMatch
+	Luma     *catalog.LumaMatch
 }
 
-// PrepareGamePlan resolves catalog matches (when enabled or requested), applies fallback
-// mod names onto cfg, and builds the shared planner.Plan used by CLI preview/apply and GUI apply.
+// PrepareGamePlan resolves TargetExe and catalog matches (when enabled or requested),
+// applies fallback mod names onto cfg, and builds the shared planner.Plan used by CLI preview/apply and GUI apply.
 func PrepareGamePlan(
 	ctx context.Context,
 	cfg config.GameConfig,
@@ -229,10 +262,11 @@ func PrepareGamePlan(
 		cfg = cfg.WithLumaFallback(lumaMatch.AssetName)
 	}
 	return PreparedPlan{
-		Config: cfg,
-		Plan:   planner.Build(cfg, analysis),
-		RenoDX: renodxMatch,
-		Luma:   lumaMatch,
+		Config:   cfg,
+		Analysis: analysis,
+		Plan:     planner.Build(cfg, analysis),
+		RenoDX:   renodxMatch,
+		Luma:     lumaMatch,
 	}
 }
 

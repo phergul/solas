@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/phergul/solas/internal/inspect"
@@ -72,33 +71,7 @@ func SpecialKDLLName(arch inspect.Arch) string {
 // FindCachedSpecialK looks for an already-cached Special K archive in CacheDir matching version
 // (case-insensitive, ignoring optional leading "v").
 func (c *Client) FindCachedSpecialK(version string) (string, bool) {
-	want := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(version), "v"))
-	if want == "" || c.CacheDir == "" {
-		return "", false
-	}
-
-	entries, err := os.ReadDir(c.CacheDir)
-	if err != nil {
-		return "", false
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
-			continue
-		}
-		kind, ver := classifyCachedArtifact(name)
-		if kind != "Special K" {
-			continue
-		}
-		got := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ver), "v"))
-		if got == want {
-			return filepath.Join(c.CacheDir, name), true
-		}
-	}
-	return "", false
+	return c.findCachedByKind("Special K", version)
 }
 
 // EnsureSpecialK downloads/caches a verified Special K .7z (or .zip) release into CacheDir
@@ -116,10 +89,7 @@ func (c *Client) EnsureSpecialK(ctx context.Context, spec ArtifactSpec, arch ins
 	// Allow callers to pass an already-extracted SpecialK DLL directly via LocalPath.
 	if strings.HasSuffix(strings.ToLower(archiveRes.Path), ".dll") {
 		if err := verifyPEArchFile(archiveRes.Path, arch); err != nil {
-			if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-				_ = os.Remove(archiveRes.Path)
-				_ = os.Remove(sidecarPath(archiveRes.Path))
-			}
+			evictFreshDownload(archiveRes, spec, err, true)
 			return Result{}, err
 		}
 		return archiveRes, nil
@@ -129,10 +99,7 @@ func (c *Client) EnsureSpecialK(ctx context.Context, spec ArtifactSpec, arch ins
 		return ExtractSpecialKDLL(archiveRes.Path, arch, destPath)
 	})
 	if err != nil {
-		if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-			_ = os.Remove(archiveRes.Path)
-			_ = os.Remove(sidecarPath(archiveRes.Path))
-		}
+		evictFreshDownload(archiveRes, spec, err, true)
 		return Result{}, err
 	}
 	return res, nil

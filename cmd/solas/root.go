@@ -14,6 +14,7 @@ import (
 
 	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const (
@@ -134,7 +135,7 @@ func newRootCmd(opts *cliOptions, stdout, stderr io.Writer) *cobra.Command {
 }
 
 func parseAppIDArg(raw string) (string, error) {
-	appID, err := config.ValidateAppID(raw)
+	appID, err := safeio.ValidateAppID(raw)
 	if err != nil {
 		return "", usageErr("%v", err)
 	}
@@ -142,10 +143,7 @@ func parseAppIDArg(raw string) (string, error) {
 }
 
 func openConfigStore(configDir string) (*config.Store, error) {
-	if strings.TrimSpace(configDir) != "" {
-		return config.NewStore(configDir), nil
-	}
-	return config.DefaultStore()
+	return app.OpenConfigStore(configDir)
 }
 
 func emitJSON(w io.Writer, v any) error {

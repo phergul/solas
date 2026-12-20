@@ -3,6 +3,7 @@ package fetch
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"debug/pe"
 	"encoding/hex"
@@ -13,12 +14,15 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bodgit/sevenzip"
-	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/safeio"
 )
+
+var sevenZipSignature = []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c}
 
 type archiveEntry struct {
 	index int
@@ -37,11 +41,10 @@ func openArchiveEntries(label, archivePath string) ([]archiveEntry, io.Closer, e
 			if f.FileInfo().IsDir() {
 				continue
 			}
-			file := f
 			entries = append(entries, archiveEntry{
 				index: i,
-				name:  file.Name,
-				open:  file.Open,
+				name:  f.Name,
+				open:  f.Open,
 			})
 		}
 		return entries, zr, nil
@@ -52,11 +55,10 @@ func openArchiveEntries(label, archivePath string) ([]archiveEntry, io.Closer, e
 			if f.FileInfo().IsDir() {
 				continue
 			}
-			file := f
 			entries = append(entries, archiveEntry{
 				index: i,
-				name:  file.Name,
-				open:  file.Open,
+				name:  f.Name,
+				open:  f.Open,
 			})
 		}
 		return entries, zr, nil
@@ -124,7 +126,7 @@ func extractReaderAtomic(r io.Reader, entryName, destPath string, limit int64, v
 		}
 	}
 
-	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
+	if err := tmp.Chmod(0o644); err != nil && !safeio.IsUnsupportedChmodErr(err) {
 		_ = tmp.Close()
 		return "", err
 	}
@@ -218,7 +220,7 @@ func (c *Client) ensureExtractedDLL(archiveRes Result, cacheName string, arch in
 	extractedPath := filepath.Join(c.CacheDir, "extracted", prefix+"-"+cacheName)
 
 	lockPath := extractedPath + ".lock"
-	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
 	} else {
 		slog.Warn("failed to acquire extracted DLL lock; continuing unlocked", "path", lockPath, "err", lockErr)
@@ -251,4 +253,64 @@ func (c *Client) ensureExtractedDLL(archiveRes Result, cacheName string, arch in
 		SHA256:    dllSHA,
 		FromCache: archiveRes.FromCache,
 	}, nil
+}
+
+func sortArchCandidates(entries []archiveEntry, arch inspect.Arch) []archiveEntry {
+	if len(entries) <= 1 {
+		return entries
+	}
+	out := slices.Clone(entries)
+	slices.SortFunc(out, func(a, b archiveEntry) int {
+		if c := cmp.Compare(archPathPreference(a.name, arch), archPathPreference(b.name, arch)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(entryDepth(a.name), entryDepth(b.name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.index, b.index)
+	})
+	return out
+}
+
+// archPathPreference returns 0 for paths matching arch, 1 for arch-neutral paths, and 2 for conflicting arch paths.
+func archPathPreference(entryName string, arch inspect.Arch) int {
+	var hasX64, hasX86 bool
+	rest := entryName
+	for {
+		idx := strings.IndexAny(rest, `/\`)
+		if idx < 0 {
+			break
+		}
+		seg := rest[:idx]
+		rest = rest[idx+1:]
+		switch {
+		case strings.EqualFold(seg, "x64"),
+			strings.EqualFold(seg, "win64"),
+			strings.EqualFold(seg, "amd64"),
+			seg == "64",
+			strings.EqualFold(seg, "x86_64"):
+			hasX64 = true
+		case strings.EqualFold(seg, "x86"),
+			strings.EqualFold(seg, "win32"),
+			strings.EqualFold(seg, "i386"),
+			seg == "32":
+			hasX86 = true
+		}
+	}
+	if arch == inspect.ArchX86 {
+		if hasX86 && !hasX64 {
+			return 0
+		}
+		if hasX64 && !hasX86 {
+			return 2
+		}
+		return 1
+	}
+	if hasX64 && !hasX86 {
+		return 0
+	}
+	if hasX86 && !hasX64 {
+		return 2
+	}
+	return 1
 }

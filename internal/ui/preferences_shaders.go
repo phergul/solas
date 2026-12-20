@@ -26,7 +26,6 @@ type shaderOpResult struct {
 	hasInstalled  bool
 	listErr       error
 	installRes    []fetch.ShaderInstallResult
-	removedFiles  int
 	updateSummary fetch.ShaderUpdateSummary
 	err           error
 }
@@ -43,11 +42,10 @@ type shaderRowAction struct {
 }
 
 type shaderRowWidget struct {
-	packID  string
-	row     *adw.ActionRow
-	stack   *gtk.Stack
-	btn     *gtk.Button
-	spinner *adw.Spinner
+	packID string
+	row    *adw.ActionRow
+	stack  *gtk.Stack
+	btn    *gtk.Button
 }
 
 func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
@@ -55,21 +53,11 @@ func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 	p.btnOpenShadersDir = getButton(builder, "btn_open_shaders_dir")
 	p.btnUpdateShaders = getButton(builder, "btn_update_shaders")
 	p.btnRefreshShaders = getButton(builder, "btn_refresh_shaders")
-	if obj := builder.GetObject("refresh_shaders_stack"); obj != nil {
-		p.refreshShadersStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("shaders_search"); obj != nil {
-		p.shadersSearch = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("shaders_stack"); obj != nil {
-		p.shadersStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("shaders_list"); obj != nil {
-		p.shadersList = gtk.ListBoxNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("shaders_empty"); obj != nil {
-		p.shadersEmpty = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
-	}
+	p.refreshShadersStack = getWidget(builder, "refresh_shaders_stack", gtk.StackNewFromInternalPtr)
+	p.shadersSearch = getWidget(builder, "shaders_search", gtk.SearchEntryNewFromInternalPtr)
+	p.shadersStack = getWidget(builder, "shaders_stack", gtk.StackNewFromInternalPtr)
+	p.shadersList = getWidget(builder, "shaders_list", gtk.ListBoxNewFromInternalPtr)
+	p.shadersEmpty = getWidget(builder, "shaders_empty", adw.StatusPageNewFromInternalPtr)
 	p.shaderProgress = newProgressView(builder, "shaders_progress_revealer", "shaders_progress_bar", "shaders_progress_label")
 
 	p.shaderRowActions = make(map[uintptr]shaderRowAction)
@@ -93,10 +81,15 @@ func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
 func (p *PreferencesDialog) wireShaderSignals() {
 	if p.btnOpenShadersDir != nil {
 		p.cbOpenShadersClicked = func(_ gtk.Button) {
-			if p.actions.OpenPath == nil || p.shadersDir == "" {
+			var err error
+			if p.actions.OpenShadersDir != nil {
+				err = p.actions.OpenShadersDir()
+			} else if p.actions.OpenPath != nil && p.shadersDir != "" {
+				err = p.actions.OpenPath(p.shadersDir)
+			} else {
 				return
 			}
-			if err := p.actions.OpenPath(p.shadersDir); err != nil {
+			if err != nil {
 				p.toast("Failed to open folder: " + err.Error())
 			}
 		}
@@ -149,12 +142,7 @@ func (p *PreferencesDialog) confirmRemoveRequiredShader(pack catalog.ShaderPack)
 		"%s provides core headers required by other ReShade shader packs. Removing it may cause other installed shaders to fail to compile. Remove anyway?",
 		pack.Name,
 	)
-	dlg := adw.NewAlertDialog("Remove Required Shader Pack?", body)
-	dlg.AddResponse("cancel", "Cancel")
-	dlg.AddResponse("remove", "Remove")
-	dlg.SetResponseAppearance("remove", adw.ResponseDestructiveValue)
-	dlg.SetDefaultResponse("cancel")
-	dlg.SetCloseResponse("cancel")
+	dlg := newConfirmDialog("Remove Required Shader Pack?", body, "remove", "Remove", adw.ResponseDestructiveValue, nil)
 
 	p.removeRequiredDialog = dlg
 	p.pendingRemoveRequiredPack = pack
@@ -165,13 +153,18 @@ func (p *PreferencesDialog) confirmRemoveRequiredShader(pack catalog.ShaderPack)
 func (p *PreferencesDialog) renderShaders() {
 	dir := p.shadersDir
 	if dir == "" {
-		dir = "~/.local/share/solas/shaders"
+		if p.openLoading {
+			dir = "Loading…"
+		} else {
+			dir = "Unavailable"
+		}
 	}
 	if p.rowShadersLocation != nil {
 		p.rowShadersLocation.SetSubtitle(dir)
 	}
 	if p.btnOpenShadersDir != nil {
-		p.btnOpenShadersDir.SetSensitive(p.actions.OpenPath != nil && p.shadersDir != "")
+		canOpen := p.actions.OpenShadersDir != nil || (p.actions.OpenPath != nil && p.shadersDir != "")
+		p.btnOpenShadersDir.SetSensitive(canOpen)
 	}
 	if p.btnUpdateShaders != nil {
 		canUpdate := !p.shaderBusy && len(p.installedShaders) > 0 && p.actions.UpdateShaderPacks != nil
@@ -261,11 +254,10 @@ func (p *PreferencesDialog) buildShaderRow(item shaderDisplayItem) shaderRowWidg
 	row.SetActivatableWidget(&btn.Widget)
 
 	rw := shaderRowWidget{
-		packID:  item.pack.ID,
-		row:     row,
-		stack:   stack,
-		btn:     btn,
-		spinner: spinner,
+		packID: item.pack.ID,
+		row:    row,
+		stack:  stack,
+		btn:    btn,
 	}
 	p.updateShaderRow(&rw, item)
 	return rw

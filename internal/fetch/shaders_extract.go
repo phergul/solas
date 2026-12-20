@@ -2,6 +2,7 @@ package fetch
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,10 +13,10 @@ import (
 	"strings"
 
 	"github.com/phergul/solas/internal/catalog"
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
-func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.ShaderPack) (files []string, rollback func(), cleanup func(), err error) {
+func (s *ShaderStore) extractShaderZipAtomic(ctx context.Context, zipPath string, pack catalog.ShaderPack) (files []string, rollback func(), cleanup func(), err error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%w: open zip: %w", ErrInvalidShaderArchive, err)
@@ -123,6 +124,9 @@ func (s *ShaderStore) extractShaderZipAtomic(zipPath string, pack catalog.Shader
 
 	var totalWritten int64
 	for _, item := range planned {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, nil, ctxErr
+		}
 		stagePath := filepath.Join(stageDir, filepath.FromSlash(item.relPath))
 		rc, openErr := item.file.Open()
 		if openErr != nil {
@@ -414,46 +418,8 @@ func toLowerNameSet(items []string) map[string]bool {
 }
 
 func writeFileStreamAtomic(r io.Reader, destPath string, limit int64) (int64, error) {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-		return 0, err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".solas-sh-*.tmp")
-	if err != nil {
-		return 0, err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	n, err := io.Copy(tmp, io.LimitReader(r, limit+1))
-	if err != nil {
-		_ = tmp.Close()
-		return 0, err
-	}
-	if n > limit {
-		_ = tmp.Close()
-		return 0, fmt.Errorf("file exceeds size limit of %d bytes", limit)
-	}
-	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
-		_ = tmp.Close()
-		return 0, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return 0, err
-	}
-	if err := tmp.Close(); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tmpName, destPath); err != nil {
-		return 0, err
-	}
-	cleanup = false
-	return n, nil
+	_, n, err := safeio.WriteReaderAtomicLimit(destPath, r, 0o644, limit)
+	return n, err
 }
 
 func pruneEmptyParents(dir string, stopAt ...string) {

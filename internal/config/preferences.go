@@ -1,12 +1,11 @@
 package config
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // Preferences holds global Solas preferences in ~/.config/solas/config.json.
@@ -33,17 +32,13 @@ func (s *Store) PreferencesPath() string {
 // When no file exists, it returns zero-value Preferences (defaults to latest versions).
 func (s *Store) LoadPreferences() (Preferences, error) {
 	path := s.PreferencesPath()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Preferences{}, nil
-		}
-		return Preferences{}, fmt.Errorf("read app preferences %s: %w", path, err)
-	}
-
 	var cfg Preferences
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return Preferences{}, fmt.Errorf("parse app preferences %s: %w", path, err)
+	exists, err := safeio.ReadJSON(path, &cfg)
+	if err != nil {
+		return Preferences{}, fmt.Errorf("load app preferences %s: %w", path, err)
+	}
+	if !exists {
+		return Preferences{}, nil
 	}
 	cfg.Normalize()
 	return cfg, nil
@@ -52,18 +47,10 @@ func (s *Store) LoadPreferences() (Preferences, error) {
 // SavePreferences atomically writes global Solas preferences to <BaseDir>/config.json.
 func (s *Store) SavePreferences(cfg Preferences) error {
 	cfg.Normalize()
-	path := s.PreferencesPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create config directory %s: %w", filepath.Dir(path), err)
+	if err := safeio.WriteJSONAtomic(s.PreferencesPath(), cfg, 0o644); err != nil {
+		return fmt.Errorf("save app preferences: %w", err)
 	}
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal app preferences: %w", err)
-	}
-	data = append(data, '\n')
-
-	return WriteFileAtomic(path, data, 0o644)
+	return nil
 }
 
 // LoadPreferences reads global preferences from the default XDG store.

@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/phergul/solas/internal/catalog"
@@ -93,63 +94,23 @@ func (p *SpecialKProvider) Resolve(ctx context.Context, rctx ResolveContext, fil
 }
 
 func (p *SpecialKProvider) resolveSpec(ctx context.Context) (fetch.ArtifactSpec, error) {
-	if p.Spec != nil {
-		return *p.Spec, nil
-	}
-
-	// Honor explicit environment overrides even when catalog is unavailable.
-	if envSpec, err := fetch.SpecialKSpec(p.Version, "", ""); err == nil &&
-		(envSpec.LocalPath != "" || envSpec.URL != "") {
-		return envSpec, nil
-	}
-
-	var cachedVersions []string
-	if summary, err := p.Client.InspectCache(); err == nil {
-		cachedVersions = summary.SpecialKVersions
-	}
-
-	preferred := strings.TrimSpace(p.Version)
-	var rel catalog.Release
-	if p.Catalog != nil {
-		resolved, err := p.Catalog.ResolveSpecialKRelease(ctx, preferred, cachedVersions)
-		if err != nil {
-			return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
-		}
-		rel = resolved
-	} else {
-		ver := preferred
-		if ver == "" && len(cachedVersions) > 0 {
-			ver = cachedVersions[0]
-		}
-		if ver == "" {
-			return fetch.ArtifactSpec{}, fmt.Errorf("%w: no Special K release catalog or cached archive available", ErrArtifactUnavailable)
-		}
-		rel = catalog.Release{Version: ver}
-	}
-
-	if rel.AssetURL == "" {
-		if cachedPath, ok := p.Client.FindCachedSpecialK(rel.Version); ok {
-			return fetch.ArtifactSpec{
-				Name:      rel.Version,
-				LocalPath: cachedPath,
-			}, nil
-		}
-		return fetch.ArtifactSpec{}, fmt.Errorf("%w: Special K release %s has no download URL and is not cached", ErrArtifactUnavailable, rel.Version)
-	}
-
-	spec, err := fetch.SpecialKSpec(rel.Version, rel.AssetURL, rel.SHA256)
-	if err != nil {
-		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
-	}
-	return spec, nil
+	return resolveArchiveReleaseSpec(ctx, archiveReleaseSpecParams{
+		label:          "Special K",
+		spec:           p.Spec,
+		version:        p.Version,
+		client:         p.Client,
+		catalog:        p.Catalog,
+		buildSpec:      fetch.SpecialKSpec,
+		cachedVersions: func(s fetch.CacheSummary) []string { return s.SpecialKVersions },
+		resolveRelease: func(ctx context.Context, preferred string, cached []string) (catalog.Release, error) {
+			return p.Catalog.ResolveSpecialKRelease(ctx, preferred, cached)
+		},
+		findCached: p.Client.FindCachedSpecialK,
+	})
 }
 
 func planHasSpecialKReShadePlugin(plan planner.Plan) bool {
-	for _, f := range plan.ChainedFiles {
-		lower := strings.ToLower(f.Filename)
-		if strings.HasPrefix(lower, "plugins/thirdparty/reshade/") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(plan.ChainedFiles, func(f planner.PlannedFile) bool {
+		return strings.HasPrefix(strings.ToLower(f.Filename), "plugins/thirdparty/reshade/")
+	})
 }

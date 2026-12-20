@@ -2,17 +2,16 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 
+	"github.com/phergul/solas/internal/safeio"
 	"github.com/phergul/solas/internal/tweaks"
 )
 
 // ErrInvalidAppID indicates a malformed or empty Steam AppID.
-var ErrInvalidAppID = errors.New("invalid app ID")
+var ErrInvalidAppID = safeio.ErrInvalidAppID
 
 // ReShadeMode selects whether ReShade is disabled, standard, or built with addon support.
 type ReShadeMode string
@@ -46,6 +45,19 @@ func (m ModsConfig) ReShadeEnabled() bool {
 // AnyEnabled reports whether any DLL-injecting graphics mod is enabled.
 func (m ModsConfig) AnyEnabled() bool {
 	return m.ReShadeEnabled() || m.RenoDX || m.Luma || m.OptiScaler || m.SpecialK
+}
+
+// ClearMods disables all DLL-injecting graphics mods and clears proxy selection while
+// preserving tweaks, target executable, extra env/args, and addon/mod overrides.
+func (c *GameConfig) ClearMods() {
+	c.Mods.ReShade = ReShadeOff
+	c.Mods.RenoDX = false
+	c.Mods.Luma = false
+	c.Mods.OptiScaler = false
+	c.Mods.SpecialK = false
+	c.Mods.ProxyDLL = ""
+	c.Mods.ProxyDLLAuto = false
+	c.Normalize()
 }
 
 // GameConfig is the persisted per-game desired state in ~/.config/solas/games/<appid>.json.
@@ -218,7 +230,7 @@ func (c GameConfig) TweakString(id string) string {
 // Normalize canonicalizes field values in-place.
 func (c *GameConfig) Normalize() {
 	c.AppID = strings.TrimSpace(c.AppID)
-	c.TargetExe = NormalizeRelPath(c.TargetExe)
+	c.TargetExe = safeio.NormalizeRelPath(c.TargetExe)
 
 	if len(c.Tweaks) > 0 {
 		reg := tweaks.Default()
@@ -280,7 +292,7 @@ func (c *GameConfig) Normalize() {
 	}
 
 	c.Mods.ProxyDLL = strings.ToLower(strings.TrimSpace(c.Mods.ProxyDLL))
-	if c.Mods.ProxyDLL != "" && !IsValidFilename(c.Mods.ProxyDLL) {
+	if c.Mods.ProxyDLL != "" && !safeio.IsValidFilename(c.Mods.ProxyDLL) {
 		c.Mods.ProxyDLL = ""
 		c.Mods.ProxyDLLAuto = false
 	}
@@ -288,11 +300,11 @@ func (c *GameConfig) Normalize() {
 		c.Mods.ProxyDLLAuto = false
 	}
 	c.Mods.RenoDXAddon = strings.TrimSpace(c.Mods.RenoDXAddon)
-	if c.Mods.RenoDXAddon != "" && !IsValidFilename(c.Mods.RenoDXAddon) {
+	if c.Mods.RenoDXAddon != "" && !safeio.IsValidFilename(c.Mods.RenoDXAddon) {
 		c.Mods.RenoDXAddon = ""
 	}
 	c.Mods.LumaMod = strings.TrimSpace(c.Mods.LumaMod)
-	if c.Mods.LumaMod != "" && !IsValidFilename(c.Mods.LumaMod) {
+	if c.Mods.LumaMod != "" && !safeio.IsValidFilename(c.Mods.LumaMod) {
 		c.Mods.LumaMod = ""
 	}
 
@@ -343,7 +355,7 @@ func (c *GameConfig) Normalize() {
 // when RenoDX is enabled and no explicit addon override is configured.
 func (c GameConfig) WithRenoDXFallback(fallbackAddon string) GameConfig {
 	fallbackAddon = strings.TrimSpace(fallbackAddon)
-	if c.Mods.RenoDX && strings.TrimSpace(c.Mods.RenoDXAddon) == "" && IsValidFilename(fallbackAddon) {
+	if c.Mods.RenoDX && strings.TrimSpace(c.Mods.RenoDXAddon) == "" && safeio.IsValidFilename(fallbackAddon) {
 		c.Mods.RenoDXAddon = fallbackAddon
 	}
 	return c
@@ -353,53 +365,10 @@ func (c GameConfig) WithRenoDXFallback(fallbackAddon string) GameConfig {
 // when Luma is enabled and no explicit mod archive override is configured.
 func (c GameConfig) WithLumaFallback(fallbackMod string) GameConfig {
 	fallbackMod = strings.TrimSpace(fallbackMod)
-	if c.Mods.Luma && strings.TrimSpace(c.Mods.LumaMod) == "" && IsValidFilename(fallbackMod) {
+	if c.Mods.Luma && strings.TrimSpace(c.Mods.LumaMod) == "" && safeio.IsValidFilename(fallbackMod) {
 		c.Mods.LumaMod = fallbackMod
 	}
 	return c
-}
-
-// NormalizeRelPath validates and canonicalizes a slash-separated relative path
-// (such as a target executable override), returning "" if invalid or unsafe.
-func NormalizeRelPath(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	for i := range len(s) {
-		c := s[i]
-		if c == '\\' || c < 0x20 || c == 0x7f {
-			return ""
-		}
-	}
-	if strings.HasPrefix(s, "/") {
-		return ""
-	}
-	for seg := range strings.SplitSeq(s, "/") {
-		if seg == ".." {
-			return ""
-		}
-	}
-	cleaned := path.Clean(s)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-		return ""
-	}
-	return cleaned
-}
-
-// IsValidFilename reports whether name is a safe single base filename with no path
-// separators, traversal segments, or control characters.
-func IsValidFilename(name string) bool {
-	if name == "" || name == "." || name == ".." {
-		return false
-	}
-	for i := range len(name) {
-		c := name[i]
-		if c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 func isValidEnvKey(k string) bool {

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const guiBinaryName = "solas-gui"
@@ -67,24 +69,16 @@ func resolveGUIBinaryWithLibexec(exePath, libexecDir string, lookPath func(strin
 			continue
 		}
 		seen[clean] = true
-		if isExecutableFile(clean) {
+		if safeio.IsExecutableFile(clean) {
 			return clean, nil
 		}
 	}
 
 	if lookPath != nil {
-		if path, err := lookPath(guiBinaryName); err == nil && isExecutableFile(path) {
+		if path, err := lookPath(guiBinaryName); err == nil && safeio.IsExecutableFile(path) {
 			return path, nil
 		}
 	}
 
 	return "", fmt.Errorf("GUI binary %q not found next to solas, in ../libexec, or in PATH", guiBinaryName)
-}
-
-func isExecutableFile(path string) bool {
-	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
-		return false
-	}
-	return fi.Mode().Perm()&0o111 != 0
 }

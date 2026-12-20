@@ -44,6 +44,7 @@ type ApplyOutcome struct {
 	Status            ModStatus
 	Message           string
 	RefreshedAnalysis *inspect.Analysis
+	UpdatedConfig     *config.GameConfig
 }
 
 // Actions injects domain operations so internal/ui remains presentation-only.
@@ -66,6 +67,7 @@ type Actions struct {
 	InspectCache         func() (fetch.CacheSummary, error)
 	ClearCache           func() (int, error)
 	ShadersDir           func() string
+	OpenShadersDir       func() error
 	ListInstalledShaders func() ([]fetch.InstalledShaderPack, error)
 	InstallShaderPack    func(ctx context.Context, pack catalog.ShaderPack, allPacks []catalog.ShaderPack) ([]fetch.ShaderInstallResult, error)
 	RemoveShaderPack     func(packID string) (int, error)

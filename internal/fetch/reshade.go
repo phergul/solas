@@ -3,7 +3,6 @@ package fetch
 import (
 	"archive/zip"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -85,10 +84,7 @@ func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch insp
 	// Allow callers to pass an already-extracted ReShade DLL directly via LocalPath.
 	if strings.HasSuffix(strings.ToLower(archiveRes.Path), ".dll") {
 		if err := verifyPEArchFile(archiveRes.Path, arch); err != nil {
-			if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-				_ = os.Remove(archiveRes.Path)
-				_ = os.Remove(sidecarPath(archiveRes.Path))
-			}
+			evictFreshDownload(archiveRes, spec, err, true)
 			return Result{}, err
 		}
 		return archiveRes, nil
@@ -98,10 +94,7 @@ func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch insp
 		return ExtractReShadeDLL(archiveRes.Path, arch, destPath)
 	})
 	if err != nil {
-		if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-			_ = os.Remove(archiveRes.Path)
-			_ = os.Remove(sidecarPath(archiveRes.Path))
-		}
+		evictFreshDownload(archiveRes, spec, err, true)
 		return Result{}, err
 	}
 	return res, nil

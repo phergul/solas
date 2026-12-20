@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 var (
@@ -262,10 +264,10 @@ func parseModsBulletLine(line string, inGenericSection bool) (RenoDXMod, bool) {
 
 	// Derive title from prefix before the first download link or separator.
 	candidate := line
-	if idx := strings.Index(candidate, " - "); idx > 0 {
-		candidate = candidate[:idx]
-	} else if idx := strings.Index(candidate, ": "); idx > 0 {
-		candidate = candidate[:idx]
+	if before, _, ok := strings.Cut(candidate, " - "); ok && before != "" {
+		candidate = before
+	} else if before, _, ok := strings.Cut(candidate, ": "); ok && before != "" {
+		candidate = before
 	}
 	name := cleanMarkdownText(candidate)
 	if name == "" || isAddonFilename(name) {
@@ -303,7 +305,7 @@ func extractRowLinksAndAddons(text string, mod *RenoDXMod) {
 		}
 
 		addonName := extractAddonNameFromParsedURL(u)
-		if addonName == "" || validateParsedCatalogURL(u, cleanURL) != nil {
+		if addonName == "" || safeio.ValidateParsedHTTPSURL(u, cleanURL) != nil {
 			return
 		}
 		lower := strings.ToLower(addonName)

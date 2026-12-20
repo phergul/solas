@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -855,7 +856,7 @@ func TestNoDowngradeHTTPClientWrapsCallerCheckRedirectAndCacheValidation(t *test
 		},
 	}
 
-	wrapped := noDowngradeHTTPClient(baseClient)
+	wrapped := safeio.NoDowngradeClient(baseClient)
 	reqDown, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/downgrade", nil)
 	if resp, err := wrapped.Do(reqDown); err == nil {
 		resp.Body.Close()

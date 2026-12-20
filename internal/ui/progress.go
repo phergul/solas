@@ -20,15 +20,10 @@ type progressView struct {
 }
 
 func newProgressView(builder *gtk.Builder, revealerID, barID, labelID string) *progressView {
-	pv := &progressView{}
-	if obj := builder.GetObject(revealerID); obj != nil {
-		pv.revealer = gtk.RevealerNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject(barID); obj != nil {
-		pv.bar = gtk.ProgressBarNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject(labelID); obj != nil {
-		pv.label = gtk.LabelNewFromInternalPtr(obj.GoPointer())
+	pv := &progressView{
+		revealer: getWidget(builder, revealerID, gtk.RevealerNewFromInternalPtr),
+		bar:      getWidget(builder, barID, gtk.ProgressBarNewFromInternalPtr),
+		label:    getWidget(builder, labelID, gtk.LabelNewFromInternalPtr),
 	}
 	pv.onPulse = func(_ uintptr) bool {
 		if pv.bar != nil {

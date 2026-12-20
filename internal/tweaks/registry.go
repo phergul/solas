@@ -3,6 +3,7 @@ package tweaks
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -24,10 +25,11 @@ type Registry struct {
 	Groups  []GroupDef `json:"groups"`
 	Tweaks  []TweakDef `json:"tweaks"`
 
-	byID      map[string]*TweakDef
-	parentOf  map[string]string
-	all       []*TweakDef
-	groupByID map[string]*GroupDef
+	byID            map[string]*TweakDef
+	parentOf        map[string]string
+	all             []*TweakDef
+	groupByID       map[string]*GroupDef
+	wrapperBinaries map[string]bool
 }
 
 // Default returns the compiled-in tweak registry, parsed once and cached.
@@ -127,6 +129,14 @@ func (r *Registry) IsDefaultValue(id string, val any) bool {
 	return norm == def.Default
 }
 
+// IsKnownWrapper reports whether binary matches a WrapperDef registered in the schema.
+func (r *Registry) IsKnownWrapper(binary string) bool {
+	if r == nil {
+		return false
+	}
+	return r.wrapperBinaries[binary]
+}
+
 // HostRequirements collects all HostRequirement declarations referenced by tweaks and enum options.
 func (r *Registry) HostRequirements() []*HostRequirement {
 	if r == nil {
@@ -170,6 +180,7 @@ func (r *Registry) initAndValidate() error {
 
 	r.byID = make(map[string]*TweakDef, len(r.Tweaks)*2)
 	r.parentOf = make(map[string]string)
+	r.wrapperBinaries = make(map[string]bool)
 	r.all = nil
 
 	for i := range r.Tweaks {
@@ -239,7 +250,7 @@ func (r *Registry) registerTweak(t *TweakDef, parentID string) error {
 	t.ID = strings.TrimSpace(t.ID)
 	t.Title = strings.TrimSpace(t.Title)
 	if t.ID == "" {
-		return fmt.Errorf("tweak has empty id")
+		return errors.New("tweak has empty id")
 	}
 	if t.Title == "" {
 		return fmt.Errorf("tweak %q has empty title", t.ID)
@@ -335,6 +346,9 @@ func (r *Registry) registerTweak(t *TweakDef, parentID string) error {
 	r.byID[t.ID] = t
 	if parentID != "" {
 		r.parentOf[t.ID] = parentID
+	}
+	if t.Wrapper != nil && strings.TrimSpace(t.Wrapper.Binary) != "" {
+		r.wrapperBinaries[strings.TrimSpace(t.Wrapper.Binary)] = true
 	}
 	r.all = append(r.all, t)
 	return nil

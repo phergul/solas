@@ -155,45 +155,23 @@ func newDetail(
 	d.hookSlot.init(d.handlePendingAutoHook)
 
 	d.titleButton = getButton(builder, "detail_title_button")
-	if obj := builder.GetObject("detail_title_label"); obj != nil {
-		d.titleLabel = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("detail_header_actions"); obj != nil {
-		d.headerActions = gtk.BoxNewFromInternalPtr(obj.GoPointer())
-	}
+	d.titleLabel = getWidget(builder, "detail_title_label", gtk.LabelNewFromInternalPtr)
+	d.headerActions = getWidget(builder, "detail_header_actions", gtk.BoxNewFromInternalPtr)
 	d.btnPlay = getButton(builder, "btn_play")
 	d.btnReset = getButton(builder, "btn_reset")
 	d.btnCopyHook = getButton(builder, "btn_copy_hook")
 	d.btnAutoHook = getButton(builder, "btn_auto_hook")
 	d.btnUnhook = getButton(builder, "btn_unhook")
-	if obj := builder.GetObject("detail_stack"); obj != nil {
-		d.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("detail_empty"); obj != nil {
-		d.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
-	}
+	d.stack = getWidget(builder, "detail_stack", gtk.StackNewFromInternalPtr)
+	d.emptyPage = getWidget(builder, "detail_empty", adw.StatusPageNewFromInternalPtr)
 	d.btnEmptyRescan = getButton(builder, "btn_empty_rescan")
-	if obj := builder.GetObject("detail_scroll"); obj != nil {
-		d.scroll = gtk.ScrolledWindowNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("hero_picture"); obj != nil {
-		d.heroPicture = gtk.PictureNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("hero_logo_wrap"); obj != nil {
-		d.heroLogoWrap = gtk.OverlayNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("hero_logo_spacer"); obj != nil {
-		d.heroLogoSpacer = gtk.BoxNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("hero_logo"); obj != nil {
-		d.heroLogo = gtk.PictureNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("hero_title"); obj != nil {
-		d.heroTitle = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("hero_badges_box"); obj != nil {
-		d.heroBadges = adw.WrapBoxNewFromInternalPtr(obj.GoPointer())
-	}
+	d.scroll = getWidget(builder, "detail_scroll", gtk.ScrolledWindowNewFromInternalPtr)
+	d.heroPicture = getWidget(builder, "hero_picture", gtk.PictureNewFromInternalPtr)
+	d.heroLogoWrap = getWidget(builder, "hero_logo_wrap", gtk.OverlayNewFromInternalPtr)
+	d.heroLogoSpacer = getWidget(builder, "hero_logo_spacer", gtk.BoxNewFromInternalPtr)
+	d.heroLogo = getWidget(builder, "hero_logo", gtk.PictureNewFromInternalPtr)
+	d.heroTitle = getWidget(builder, "hero_title", gtk.LabelNewFromInternalPtr)
+	d.heroBadges = getWidget(builder, "hero_badges_box", adw.WrapBoxNewFromInternalPtr)
 
 	d.controls = newDetailControls(builder, parentWindow, hostInfo, d.handleControlsChanged, onOpenShaders)
 	d.preview = newDetailPreview(builder, actions.OpenPath, notifyToast)
@@ -341,6 +319,16 @@ func (d *Detail) ShowGame(entry GameEntry) {
 	}
 }
 
+func (d *Detail) rematchCurrentCatalog() {
+	g := d.current.Game
+	if d.catalogIdx.HasRenoDXData() {
+		d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis)
+	}
+	if d.catalogIdx.HasLumaData() {
+		d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis)
+	}
+}
+
 func (d *Detail) resolveCurrentTargetExe(targetExe string) bool {
 	analysis := d.current.Analysis
 	resolved, _ := analysis.ResolveTarget(targetExe)
@@ -348,13 +336,7 @@ func (d *Detail) resolveCurrentTargetExe(targetExe string) bool {
 		return false
 	}
 	d.current.Analysis = resolved
-	g := d.current.Game
-	if d.catalogIdx.HasRenoDXData() {
-		d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
-	}
-	if d.catalogIdx.HasLumaData() {
-		d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, resolved)
-	}
+	d.rematchCurrentCatalog()
 	return true
 }
 
@@ -396,14 +378,7 @@ func (d *Detail) handleControlsChanged() {
 	if cfg.TargetExe != d.currentCfg.TargetExe {
 		resolved, _ := d.current.Analysis.ResolveTarget(cfg.TargetExe)
 		d.current.Analysis = resolved
-		if d.catalogIdx.HasRenoDXData() {
-			g := d.current.Game
-			d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
-		}
-		if d.catalogIdx.HasLumaData() {
-			g := d.current.Game
-			d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, resolved)
-		}
+		d.rematchCurrentCatalog()
 		d.controls.updateAnalysis(d.current.Analysis, cfg.TargetExe, d.current.RenoDX, cfg.Mods.RenoDX, d.current.Luma, cfg.Mods.Luma)
 		cfg = d.controls.readConfig(d.current.Game.AppID, d.currentCfg, d.current.Analysis, d.current.RenoDX, d.current.Luma)
 		d.populateHeroBadges(d.current)
@@ -526,17 +501,6 @@ func (d *Detail) SetInstalledShaders(packs []fetch.InstalledShaderPack) {
 	}
 }
 
-func (d *Detail) RefreshCatalogMatch(idx catalog.Index) {
-	if !d.hasCurrent {
-		return
-	}
-	g := d.current.Game
-	d.UpdateCatalogMatches(
-		idx.MatchGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis),
-		idx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, d.current.Analysis),
-	)
-}
-
 func (d *Detail) UpdateCatalogMatches(renodx *catalog.RenoDXMatch, luma *catalog.LumaMatch) {
 	if !d.hasCurrent {
 		return
@@ -585,19 +549,13 @@ func (d *Detail) handleModBusyChanged(_ bool) {
 	d.syncPlayButtonEmphasis()
 }
 
-func (d *Detail) handleModsRestored(appID string) {
-	clearMods := func(cfg *config.GameConfig) {
-		cfg.Mods.ReShade = config.ReShadeOff
-		cfg.Mods.RenoDX = false
-		cfg.Mods.Luma = false
-		cfg.Mods.OptiScaler = false
-		cfg.Mods.SpecialK = false
-		cfg.Mods.ProxyDLL = ""
-		cfg.Mods.ProxyDLLAuto = false
-		cfg.Normalize()
-	}
+func (d *Detail) handleModsRestored(appID string, updatedCfg *config.GameConfig) {
 	if d.hasCurrent && d.current.Game.AppID == appID {
-		clearMods(&d.currentCfg)
+		if updatedCfg != nil {
+			d.currentCfg = *updatedCfg
+		} else {
+			d.currentCfg.ClearMods()
+		}
 		if d.cfgCache == nil {
 			d.cfgCache = make(map[string]config.GameConfig)
 		}
@@ -610,25 +568,24 @@ func (d *Detail) handleModsRestored(appID string) {
 				d.onConfiguredUpdated(appID, configured)
 			}
 		}
-		d.scheduleSave(d.currentCfg)
-		d.FlushPendingSave()
+		if updatedCfg == nil {
+			d.scheduleSave(d.currentCfg)
+			d.FlushPendingSave()
+		}
 		d.refreshPreview()
 		return
 	}
-	delete(d.cfgCache, appID)
-	if d.actions.LoadConfig != nil && d.actions.SaveConfig != nil {
-		if cfg, exists, err := d.actions.LoadConfig(appID); err == nil && exists {
-			clearMods(&cfg)
-			_ = d.actions.SaveConfig(cfg)
-			if d.cfgCache == nil {
-				d.cfgCache = make(map[string]config.GameConfig)
-			}
-			d.cfgCache[appID] = cfg
-			if d.onConfiguredUpdated != nil {
-				d.onConfiguredUpdated(appID, !cfg.IsDefault())
-			}
+	if updatedCfg != nil {
+		if d.cfgCache == nil {
+			d.cfgCache = make(map[string]config.GameConfig)
 		}
+		d.cfgCache[appID] = *updatedCfg
+		if d.onConfiguredUpdated != nil {
+			d.onConfiguredUpdated(appID, !updatedCfg.IsDefault())
+		}
+		return
 	}
+	delete(d.cfgCache, appID)
 }
 
 func (d *Detail) currentState() (GameEntry, config.GameConfig, bool) {
@@ -656,14 +613,7 @@ func (d *Detail) handleAnalysisRefreshed(appID string, analysis inspect.Analysis
 		return
 	}
 	d.current.Analysis = analysis
-	if d.catalogIdx.HasRenoDXData() {
-		g := d.current.Game
-		d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, analysis)
-	}
-	if d.catalogIdx.HasLumaData() {
-		g := d.current.Game
-		d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, analysis)
-	}
+	d.rematchCurrentCatalog()
 	if d.controls != nil {
 		d.controls.populateTargetExe(d.currentCfg.TargetExe, analysis, true)
 		d.controls.updateAnalysis(analysis, d.currentCfg.TargetExe, d.current.RenoDX, d.currentCfg.Mods.RenoDX, d.current.Luma, d.currentCfg.Mods.Luma)

@@ -73,10 +73,7 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 			return extractD3DCompiler47FromZipReader(zr, res.Path, arch, destPath)
 		})
 		if err != nil {
-			if !res.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-				_ = os.Remove(res.Path)
-				_ = os.Remove(sidecarPath(res.Path))
-			}
+			evictFreshDownload(res, spec, err, true)
 			return Result{}, err
 		}
 		return out, nil
@@ -84,30 +81,11 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 
 	// Direct PE DLL: verify architecture matches requested arch.
 	if err := verifyPEArchFile(res.Path, arch); err != nil {
-		if !res.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-			_ = os.Remove(res.Path)
-			_ = os.Remove(sidecarPath(res.Path))
-		}
+		evictFreshDownload(res, spec, err, true)
 		return Result{}, fmt.Errorf("validate d3dcompiler_47.dll (%s): %w", res.Path, err)
 	}
 
 	return res, nil
-}
-
-// ExtractD3DCompiler47FromZip extracts a d3dcompiler_47.dll entry matching arch from archivePath
-// and writes it atomically to destPath, returning its SHA256 hex digest.
-func ExtractD3DCompiler47FromZip(archivePath string, arch inspect.Arch, destPath string) (string, error) {
-	if arch == "" || arch == inspect.ArchUnknown {
-		arch = inspect.ArchX64
-	}
-
-	zr, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return "", fmt.Errorf("open archive %s as zip: %w", archivePath, err)
-	}
-	defer zr.Close()
-
-	return extractD3DCompiler47FromZipReader(zr, archivePath, arch, destPath)
 }
 
 func extractD3DCompiler47FromZipReader(zr *zip.ReadCloser, archivePath string, arch inspect.Arch, destPath string) (string, error) {

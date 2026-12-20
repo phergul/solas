@@ -17,11 +17,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const (
-	defaultUserAgent             = "Solas/0.1"
 	defaultReShadeTagsURL        = "https://api.github.com/repos/crosire/reshade/tags?per_page=30"
 	defaultOptiScalerReleasesURL = "https://api.github.com/repos/optiscaler/OptiScaler/releases?per_page=30"
 	defaultSpecialKReleasesURL   = "https://api.github.com/repos/SpecialKO/SpecialK/releases?per_page=30"
@@ -132,14 +131,11 @@ type Client struct {
 
 // DefaultCachePath returns ~/.cache/solas/catalog.json (respecting XDG_CACHE_HOME).
 func DefaultCachePath() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" && filepath.IsAbs(xdg) {
-		return filepath.Join(xdg, "solas", "catalog.json"), nil
+	base, err := safeio.XDGCacheHome()
+	if err != nil {
+		return "", err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", fmt.Errorf("resolve user home directory: %w", err)
-	}
-	return filepath.Join(home, ".cache", "solas", "catalog.json"), nil
+	return filepath.Join(base, "solas", "catalog.json"), nil
 }
 
 // NewClient constructs a catalog Client backed by cachePath.
@@ -147,7 +143,7 @@ func NewClient(cachePath string) *Client {
 	return &Client{
 		CachePath:             filepath.Clean(cachePath),
 		HTTPClient:            &http.Client{Timeout: 20 * time.Second},
-		UserAgent:             defaultUserAgent,
+		UserAgent:             safeio.UserAgent,
 		ReShadeTagsURL:        defaultReShadeTagsURL,
 		OptiScalerReleasesURL: defaultOptiScalerReleasesURL,
 		SpecialKReleasesURL:   defaultSpecialKReleasesURL,
@@ -170,29 +166,20 @@ func DefaultClient() (*Client, error) {
 
 // Load reads the cached catalog index from disk. Returns an empty Index when not yet created.
 func (c *Client) Load() (Index, error) {
-	raw, err := os.ReadFile(c.CachePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Index{}, nil
-		}
-		return Index{}, fmt.Errorf("read catalog %s: %w", c.CachePath, err)
-	}
-
 	var idx Index
-	if err := json.Unmarshal(raw, &idx); err != nil {
-		return Index{}, fmt.Errorf("parse catalog %s: %w", c.CachePath, err)
+	exists, err := safeio.ReadJSON(c.CachePath, &idx)
+	if err != nil {
+		return Index{}, fmt.Errorf("load catalog %s: %w", c.CachePath, err)
+	}
+	if !exists {
+		return Index{}, nil
 	}
 	return idx, nil
 }
 
 // Save writes idx atomically to c.CachePath.
 func (c *Client) Save(idx Index) error {
-	data, err := json.MarshalIndent(idx, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal catalog: %w", err)
-	}
-	data = append(data, '\n')
-	if err := config.WriteFileAtomic(c.CachePath, data, 0o644); err != nil {
+	if err := safeio.WriteJSONAtomic(c.CachePath, idx, 0o644); err != nil {
 		return fmt.Errorf("commit catalog: %w", err)
 	}
 	return nil
@@ -216,7 +203,7 @@ func (c *Client) RefreshSources(ctx context.Context, sources SourceMask) (Index,
 	defer c.mu.Unlock()
 
 	lockPath := c.CachePath + ".lock"
-	unlock, lockErr := config.AcquireFileLock(lockPath)
+	unlock, lockErr := safeio.AcquireFileLock(lockPath)
 	if lockErr == nil {
 		defer unlock()
 	} else {
@@ -427,9 +414,41 @@ func (c *Client) freshnessTTL() time.Duration {
 	return defaultFreshnessTTL
 }
 
-func (c *Client) getJSON(ctx context.Context, url string, dst any) error {
-	_, _, err := c.getJSONConditional(ctx, url, "", dst)
-	return err
+// loadOrRefreshSources returns a fresh cached Index when hasData(idx) is true and staleMask(idx, now, ttl) == 0;
+// otherwise it refreshes the stale sources and falls back to the cached Index when offline.
+func (c *Client) loadOrRefreshSources(
+	ctx context.Context,
+	hasData func(Index) bool,
+	staleMask func(Index, time.Time, time.Duration) SourceMask,
+) (Index, error) {
+	idx, loadErr := c.Load()
+	need := staleMask(idx, time.Now().UTC(), c.freshnessTTL())
+	if hasData(idx) && need == 0 {
+		return idx, nil
+	}
+
+	refreshed, refreshErr := c.RefreshSources(ctx, need)
+	if hasData(refreshed) {
+		return refreshed, nil
+	}
+	if hasData(idx) {
+		return idx, nil
+	}
+	if refreshErr != nil {
+		return idx, refreshErr
+	}
+	return idx, loadErr
+}
+
+func appendUniqueIdx(dst map[string][]int, key string, idxVal int) {
+	if key == "" {
+		return
+	}
+	cur := dst[key]
+	if len(cur) > 0 && cur[len(cur)-1] == idxVal {
+		return
+	}
+	dst[key] = append(cur, idxVal)
 }
 
 func (c *Client) getJSONConditional(ctx context.Context, rawURL, etag string, dst any) (newETag string, notModified bool, err error) {
@@ -469,7 +488,7 @@ func isGitHubAPIURL(rawURL string) bool {
 }
 
 func (c *Client) doGetConditional(ctx context.Context, rawURL, accept, etag string) ([]byte, string, bool, error) {
-	if err := validateCatalogURL(rawURL); err != nil {
+	if err := safeio.ValidateHTTPSURL(rawURL); err != nil {
 		return nil, "", false, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -478,7 +497,7 @@ func (c *Client) doGetConditional(ctx context.Context, rawURL, accept, etag stri
 	}
 	ua := c.UserAgent
 	if ua == "" {
-		ua = defaultUserAgent
+		ua = safeio.UserAgent
 	}
 	req.Header.Set("User-Agent", ua)
 	if accept != "" {
@@ -495,7 +514,7 @@ func (c *Client) doGetConditional(ctx context.Context, rawURL, accept, etag stri
 	if hc == nil {
 		hc = defaultCatalogHTTPClient
 	}
-	hc = noDowngradeHTTPClient(hc)
+	hc = safeio.NoDowngradeClient(hc)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("GET %s: %w", rawURL, err)
@@ -533,54 +552,4 @@ func (c *Client) doGetConditional(ctx context.Context, rawURL, accept, etag stri
 		return nil, "", false, fmt.Errorf("GET %s: response exceeded %d bytes", rawURL, maxCatalogResponseBytes)
 	}
 	return data, respETag, false, nil
-}
-
-func validateCatalogURL(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return fmt.Errorf("invalid URL %q", rawURL)
-	}
-	return validateParsedCatalogURL(u, rawURL)
-}
-
-func validateParsedCatalogURL(u *url.URL, rawURL string) error {
-	if u == nil || u.Host == "" {
-		return fmt.Errorf("invalid URL %q", rawURL)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		host := strings.ToLower(u.Hostname())
-		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-			return nil
-		}
-		return fmt.Errorf("insecure HTTP URL rejected: %s", rawURL)
-	default:
-		return fmt.Errorf("unsupported URL scheme %q in %s", u.Scheme, rawURL)
-	}
-}
-
-func noDowngradeHTTPClient(hc *http.Client) *http.Client {
-	origCheckRedirect := hc.CheckRedirect
-	clone := *hc
-	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return fmt.Errorf("refusing HTTPS downgrade redirect to %s", req.URL)
-		}
-		if len(via) > 0 && !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
-			req.Header.Del("Authorization")
-		}
-		if err := validateParsedCatalogURL(req.URL, req.URL.String()); err != nil {
-			return err
-		}
-		if origCheckRedirect != nil {
-			return origCheckRedirect(req, via)
-		}
-		return nil
-	}
-	return &clone
 }

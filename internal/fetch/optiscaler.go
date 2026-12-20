@@ -3,20 +3,17 @@ package fetch
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const maxExtractedINICap = 2 << 20 // 2 MiB cap for extracted INI templates
-
-var sevenZipSignature = []byte{'7', 'z', 0xbc, 0xaf, 0x27, 0x1c}
 
 // OptiScalerBundle describes the extracted OptiScaler main DLL, bundled companion upscaler
 // backend DLLs, optional default OptiScaler.ini template, and optional bundled fakenvapi files.
@@ -93,33 +90,7 @@ func OptiScalerSpec(version, assetURL, expectedSHA256 string) (ArtifactSpec, err
 // FindCachedOptiScaler looks for an already-cached OptiScaler archive in CacheDir matching version
 // (case-insensitive, ignoring optional leading "v").
 func (c *Client) FindCachedOptiScaler(version string) (string, bool) {
-	want := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(version), "v"))
-	if want == "" || c.CacheDir == "" {
-		return "", false
-	}
-
-	entries, err := os.ReadDir(c.CacheDir)
-	if err != nil {
-		return "", false
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
-			continue
-		}
-		kind, ver := classifyCachedArtifact(name)
-		if kind != "OptiScaler" {
-			continue
-		}
-		got := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ver), "v"))
-		if got == want {
-			return filepath.Join(c.CacheDir, name), true
-		}
-	}
-	return "", false
+	return c.findCachedByKind("OptiScaler", version)
 }
 
 // EnsureOptiScaler downloads/caches a verified OptiScaler .7z (or .zip) release into CacheDir
@@ -148,10 +119,7 @@ func (c *Client) EnsureOptiScalerBundle(ctx context.Context, spec ArtifactSpec, 
 	// Allow callers to pass an already-extracted OptiScaler DLL directly via LocalPath.
 	if strings.HasSuffix(strings.ToLower(archiveRes.Path), ".dll") {
 		if err := verifyPEArchFile(archiveRes.Path, arch); err != nil {
-			if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-				_ = os.Remove(archiveRes.Path)
-				_ = os.Remove(sidecarPath(archiveRes.Path))
-			}
+			evictFreshDownload(archiveRes, spec, err, true)
 			return OptiScalerBundle{}, err
 		}
 		return OptiScalerBundle{MainDLL: archiveRes}, nil
@@ -164,7 +132,7 @@ func (c *Client) EnsureOptiScalerBundle(ctx context.Context, spec ArtifactSpec, 
 	bundleDir := filepath.Join(c.CacheDir, "extracted", fmt.Sprintf("%s-optiscaler-%s", prefix, arch))
 
 	lockPath := filepath.Join(c.CacheDir, ".locks", fmt.Sprintf("bundle-%s-%s.lock", prefix, arch))
-	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
 	} else {
 		slog.Warn("failed to acquire OptiScaler bundle lock; continuing unlocked", "path", lockPath, "err", lockErr)
@@ -174,14 +142,9 @@ func (c *Client) EnsureOptiScalerBundle(ctx context.Context, spec ArtifactSpec, 
 		return cached, nil
 	}
 
-	bundle, err := ExtractOptiScalerBundle(archiveRes.Path, arch, bundleDir)
+	bundle, err := extractOptiScalerBundleContext(ctx, archiveRes.Path, arch, bundleDir)
 	if err != nil {
-		// Evict freshly downloaded corrupt/invalid archives so the cache is never poisoned.
-		// Keep valid archives when the only failure is an arch mismatch (e.g. x86 game vs x64 OptiScaler).
-		if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-			_ = os.Remove(archiveRes.Path)
-			_ = os.Remove(sidecarPath(archiveRes.Path))
-		}
+		evictFreshDownload(archiveRes, spec, err, true)
 		return OptiScalerBundle{}, err
 	}
 	bundle.MainDLL.FromCache = archiveRes.FromCache

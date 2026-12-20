@@ -121,18 +121,18 @@ type launchOptLocation struct {
 	launchOptValue    string
 }
 
-func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
+func walkVDFBlocks(
+	src string,
+	onBlockClose func(stack []vdfBlock, closed vdfBlock),
+	onKV func(stack []vdfBlock, keyTok, valTok vdfToken),
+) error {
 	lex := newVDFLexer(src)
-
-	var (
-		stack []vdfBlock
-		loc   launchOptLocation
-	)
+	var stack []vdfBlock
 
 	for {
 		tok, ok, err := lex.next()
 		if err != nil {
-			return launchOptLocation{}, err
+			return err
 		}
 		if !ok {
 			break
@@ -140,29 +140,23 @@ func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
 
 		switch tok.kind {
 		case tokLBrace:
-			return launchOptLocation{}, errors.New("unexpected opening brace in localconfig.vdf")
+			return errors.New("unexpected opening brace in localconfig.vdf")
 
 		case tokRBrace:
 			if len(stack) == 0 {
-				return launchOptLocation{}, errors.New("unexpected closing brace in localconfig.vdf")
+				return errors.New("unexpected closing brace in localconfig.vdf")
 			}
 			top := stack[len(stack)-1]
 			top.rbraceOff = tok.start
-
-			if isAppsPath(stack) {
-				loc.foundAppsBlock = true
-				loc.appsBlock = top
-			} else if isTargetAppPath(stack, appID) {
-				loc.foundAppBlock = true
-				loc.appBlock = top
+			if onBlockClose != nil {
+				onBlockClose(stack, top)
 			}
-
 			stack = stack[:len(stack)-1]
 
 		case tokString:
 			nextTok, hasNext, err := lex.peek()
 			if err != nil {
-				return launchOptLocation{}, err
+				return err
 			}
 			if hasNext && nextTok.kind == tokLBrace {
 				_, _, _ = lex.next()
@@ -183,84 +177,64 @@ func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
 				if len(stack) > 0 && stack[len(stack)-1].firstChild < 0 {
 					stack[len(stack)-1].firstChild = tok.start
 				}
-				if isTargetAppPath(stack, appID) && strings.EqualFold(tok.value, "LaunchOptions") {
-					loc.foundLaunchOpt = true
-					loc.launchOptValStart = nextTok.start
-					loc.launchOptValEnd = nextTok.end
-					loc.launchOptValue = nextTok.value
+				if onKV != nil {
+					onKV(stack, tok, nextTok)
 				}
 				continue
 			}
 
-			return launchOptLocation{}, errors.New("unexpected token after key in localconfig.vdf")
+			return errors.New("unexpected token after key in localconfig.vdf")
 		}
 	}
 
 	if len(stack) != 0 {
-		return launchOptLocation{}, errors.New("unclosed block in localconfig.vdf")
+		return errors.New("unclosed block in localconfig.vdf")
 	}
+	return nil
+}
 
+func locateAppLaunchOptions(src, appID string) (launchOptLocation, error) {
+	var loc launchOptLocation
+	err := walkVDFBlocks(src,
+		func(stack []vdfBlock, closed vdfBlock) {
+			if isAppsPath(stack) {
+				loc.foundAppsBlock = true
+				loc.appsBlock = closed
+			} else if isTargetAppPath(stack, appID) {
+				loc.foundAppBlock = true
+				loc.appBlock = closed
+			}
+		},
+		func(stack []vdfBlock, keyTok, valTok vdfToken) {
+			if isTargetAppPath(stack, appID) && strings.EqualFold(keyTok.value, "LaunchOptions") {
+				loc.foundLaunchOpt = true
+				loc.launchOptValStart = valTok.start
+				loc.launchOptValEnd = valTok.end
+				loc.launchOptValue = valTok.value
+			}
+		},
+	)
+	if err != nil {
+		return launchOptLocation{}, err
+	}
 	return loc, nil
 }
 
 // readAllLaunchOptionsContent collects Software/Valve/Steam/apps/<appID>/LaunchOptions
 // for all apps in a single streaming pass over localconfig.vdf content.
 func readAllLaunchOptionsContent(src string) (map[string]string, error) {
-	lex := newVDFLexer(src)
-
-	var (
-		stack []string
-		out   map[string]string
-	)
-
-	for {
-		tok, ok, err := lex.next()
-		if err != nil {
-			return nil, err
+	var out map[string]string
+	err := walkVDFBlocks(src, nil, func(stack []vdfBlock, keyTok, valTok vdfToken) {
+		if len(stack) == 6 && isAppsPath(stack[:5]) && strings.EqualFold(keyTok.value, "LaunchOptions") {
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[stack[5].key] = valTok.value
 		}
-		if !ok {
-			break
-		}
-
-		switch tok.kind {
-		case tokLBrace:
-			return nil, errors.New("unexpected opening brace in localconfig.vdf")
-
-		case tokRBrace:
-			if len(stack) == 0 {
-				return nil, errors.New("unexpected closing brace in localconfig.vdf")
-			}
-			stack = stack[:len(stack)-1]
-
-		case tokString:
-			nextTok, hasNext, err := lex.peek()
-			if err != nil {
-				return nil, err
-			}
-			if hasNext && nextTok.kind == tokLBrace {
-				_, _, _ = lex.next()
-				stack = append(stack, tok.value)
-				continue
-			}
-			if hasNext && nextTok.kind == tokString {
-				_, _, _ = lex.next()
-				if isAnyAppKeyPath(stack) && strings.EqualFold(tok.value, "LaunchOptions") {
-					if out == nil {
-						out = make(map[string]string)
-					}
-					out[stack[5]] = nextTok.value
-				}
-				continue
-			}
-
-			return nil, errors.New("unexpected token after key in localconfig.vdf")
-		}
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	if len(stack) != 0 {
-		return nil, errors.New("unclosed block in localconfig.vdf")
-	}
-
 	return out, nil
 }
 
@@ -277,17 +251,6 @@ func isAppsPath(stack []vdfBlock) bool {
 
 func isTargetAppPath(stack []vdfBlock, appID string) bool {
 	return len(stack) == 6 && isAppsPath(stack[:5]) && stack[5].key == appID
-}
-
-func isAnyAppKeyPath(stack []string) bool {
-	if len(stack) != 6 {
-		return false
-	}
-	return strings.EqualFold(stack[0], "UserLocalConfigStore") &&
-		strings.EqualFold(stack[1], "Software") &&
-		strings.EqualFold(stack[2], "Valve") &&
-		strings.EqualFold(stack[3], "Steam") &&
-		strings.EqualFold(stack[4], "apps")
 }
 
 type vdfLexer struct {

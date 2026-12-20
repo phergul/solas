@@ -1,28 +1,12 @@
 package main
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
-	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/phergul/solas/internal/catalog"
-	"github.com/phergul/solas/internal/fetch"
+	"github.com/phergul/solas/internal/app"
 )
-
-type shaderPackListItem struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	Description   string    `json:"description,omitempty"`
-	RepositoryURL string    `json:"repository_url,omitempty"`
-	Required      bool      `json:"required,omitempty"`
-	Installed     bool      `json:"installed"`
-	FileCount     int       `json:"file_count,omitempty"`
-	InstalledAt   time.Time `json:"installed_at,omitzero"`
-}
 
 func newShadersCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
@@ -61,80 +45,17 @@ func newShadersListCmd(opts *cliOptions) *cobra.Command {
 			ctx, stop := cliContext()
 			defer stop()
 
-			store, err := openShaderStore(shadersDir)
+			dir, items, err := app.ListShaderPacks(ctx, shadersDir, installedOnly, refresh)
 			if err != nil {
 				return runtimeErr("%v", err)
-			}
-			installed, err := store.ListInstalled()
-			if err != nil {
-				return runtimeErr("%v", err)
-			}
-			installedByID := make(map[string]fetch.InstalledShaderPack, len(installed))
-			for _, p := range installed {
-				installedByID[strings.ToLower(p.ID)] = p
-			}
-
-			var catalogPacks []catalog.ShaderPack
-			if installedOnly {
-				if refresh {
-					if idx, catErr := loadShaderCatalog(ctx, true); catErr == nil || idx.HasShaderPacksData() {
-						catalogPacks = idx.ShaderPacks
-					} else {
-						slog.Warn("failed to refresh shader catalog for --installed", "err", catErr)
-					}
-				} else if catClient, catErr := catalog.DefaultClient(); catErr == nil {
-					if idx, loadErr := catClient.Load(); loadErr == nil {
-						catalogPacks = idx.ShaderPacks
-					}
-				}
-			} else {
-				idx, err := loadShaderCatalog(ctx, refresh)
-				if err != nil && !idx.HasShaderPacksData() {
-					return runtimeErr("load shader catalog: %v", err)
-				}
-				catalogPacks = idx.ShaderPacks
-			}
-
-			items := make([]shaderPackListItem, 0, len(catalogPacks))
-			seen := make(map[string]bool)
-			for _, cp := range catalogPacks {
-				key := strings.ToLower(cp.ID)
-				inst, ok := installedByID[key]
-				if installedOnly && !ok {
-					continue
-				}
-				seen[key] = true
-				items = append(items, shaderPackListItem{
-					ID:            cp.ID,
-					Name:          cp.Name,
-					Description:   cp.Description,
-					RepositoryURL: cp.RepositoryURL,
-					Required:      cp.Required,
-					Installed:     ok,
-					FileCount:     len(inst.Files),
-					InstalledAt:   inst.InstalledAt,
-				})
-			}
-			for _, inst := range installed {
-				key := strings.ToLower(inst.ID)
-				if seen[key] {
-					continue
-				}
-				items = append(items, shaderPackListItem{
-					ID:          inst.ID,
-					Name:        inst.Name,
-					Installed:   true,
-					FileCount:   len(inst.Files),
-					InstalledAt: inst.InstalledAt,
-				})
 			}
 
 			if asJSON {
 				payload := struct {
 					ShadersDir string               `json:"shaders_dir"`
-					Packs      []shaderPackListItem `json:"packs"`
+					Packs      []app.ShaderPackItem `json:"packs"`
 				}{
-					ShadersDir: store.Dir,
+					ShadersDir: dir,
 					Packs:      items,
 				}
 				return emitJSON(out, payload)
@@ -177,22 +98,4 @@ func newShadersListCmd(opts *cliOptions) *cobra.Command {
 	addShadersDirFlag(cmd, &shadersDir)
 
 	return cmd
-}
-
-func openShaderStore(shadersDir string) (*fetch.ShaderStore, error) {
-	if d := strings.TrimSpace(shadersDir); d != "" {
-		return fetch.NewShaderStore(d), nil
-	}
-	return fetch.DefaultShaderStore()
-}
-
-func loadShaderCatalog(ctx context.Context, forceRefresh bool) (catalog.Index, error) {
-	c, err := catalog.DefaultClient()
-	if err != nil {
-		return catalog.Index{}, err
-	}
-	if forceRefresh {
-		return c.Refresh(ctx)
-	}
-	return c.LoadOrRefreshShaderPacks(ctx)
 }

@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"os"
@@ -8,12 +9,15 @@ import (
 	"strings"
 )
 
-func scanDirForAntiCheat(root string, maxRelDepth int, out map[AntiCheat]bool) {
-	if maxRelDepth <= 0 {
+func scanDirForAntiCheat(ctx context.Context, root string, maxRelDepth int, out map[AntiCheat]bool) {
+	if maxRelDepth <= 0 || ctx.Err() != nil {
 		return
 	}
 	rootClean := filepath.Clean(root)
 	_ = filepath.WalkDir(rootClean, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil || path == rootClean {
 			return nil
 		}

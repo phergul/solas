@@ -79,7 +79,7 @@ func (p *PreferencesDialog) startShaderRemove(packID, packName string) {
 	}
 
 	go func() {
-		removedFiles, err := p.actions.RemoveShaderPack(packID)
+		_, err := p.actions.RemoveShaderPack(packID)
 		if ctx.Err() != nil {
 			return
 		}
@@ -99,7 +99,6 @@ func (p *PreferencesDialog) startShaderRemove(packID, packName string) {
 			installed:    installed,
 			hasInstalled: hasInstalled,
 			listErr:      listErr,
-			removedFiles: removedFiles,
 			err:          err,
 		})
 	}()

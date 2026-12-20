@@ -294,14 +294,15 @@ func RevertUserRegContent(content string, backups []UserRegEntryBackup) (string,
 }
 
 func parseWineRegSectionHeader(trimmed string) (string, bool) {
-	if !strings.HasPrefix(trimmed, "[") {
+	afterOpen, ok := strings.CutPrefix(trimmed, "[")
+	if !ok {
 		return "", false
 	}
-	closeIdx := strings.IndexByte(trimmed, ']')
-	if closeIdx <= 1 {
+	sec, _, ok := strings.Cut(afterOpen, "]")
+	if !ok || sec == "" {
 		return "", false
 	}
-	return trimmed[1:closeIdx], true
+	return sec, true
 }
 
 func parseRegStringEntry(trimmed string) (key, val string, ok bool) {

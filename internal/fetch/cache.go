@@ -9,17 +9,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const (
-	defaultUserAgent   = "Solas/0.1"
 	defaultMaxBytes    = 512 << 20 // 512 MiB cap for downloaded archives/DLLs
 	maxExtractedDLLCap = 256 << 20 // 256 MiB cap for a single extracted DLL
 )
@@ -69,14 +67,11 @@ type Client struct {
 
 // DefaultCacheDir returns ~/.cache/solas (respecting XDG_CACHE_HOME).
 func DefaultCacheDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" && filepath.IsAbs(xdg) {
-		return filepath.Join(xdg, "solas"), nil
+	base, err := safeio.XDGCacheHome()
+	if err != nil {
+		return "", err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", fmt.Errorf("resolve user home directory: %w", err)
-	}
-	return filepath.Join(home, ".cache", "solas"), nil
+	return filepath.Join(base, "solas"), nil
 }
 
 // DefaultDownloadsDir returns ~/.cache/solas/downloads.
@@ -90,14 +85,11 @@ func DefaultDownloadsDir() (string, error) {
 
 // DefaultShadersDir returns ~/.local/share/solas/shaders (respecting XDG_DATA_HOME).
 func DefaultShadersDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
-		return filepath.Join(xdg, "solas", "shaders"), nil
+	base, err := safeio.XDGDataHome()
+	if err != nil {
+		return "", err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", fmt.Errorf("resolve user home directory: %w", err)
-	}
-	return filepath.Join(home, ".local", "share", "solas", "shaders"), nil
+	return filepath.Join(base, "solas", "shaders"), nil
 }
 
 // EnsureShadersLayout ensures <root>/Shaders and <root>/Textures exist on disk.
@@ -127,7 +119,7 @@ func NewClient(cacheDir string) *Client {
 		HTTPClient: &http.Client{
 			Timeout: 2 * time.Minute,
 		},
-		UserAgent: defaultUserAgent,
+		UserAgent: safeio.UserAgent,
 		MaxBytes:  defaultMaxBytes,
 	}
 }
@@ -171,7 +163,7 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 	}
 
 	lockPath := filepath.Join(c.CacheDir, ".locks", filepath.Base(cachedPath)+".lock")
-	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
 	} else {
 		slog.Warn("failed to acquire cache lock; continuing unlocked", "path", lockPath, "err", lockErr)
@@ -263,7 +255,7 @@ func streamDownloadToTemp(
 	expectedSHA string,
 	progressStage string,
 ) (string, string, int64, error) {
-	if err := validateDownloadURL(rawURL); err != nil {
+	if err := safeio.ValidateHTTPSURL(rawURL); err != nil {
 		return "", "", 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -271,14 +263,14 @@ func streamDownloadToTemp(
 		return "", "", 0, fmt.Errorf("build request for %s: %w", rawURL, err)
 	}
 	if userAgent == "" {
-		userAgent = defaultUserAgent
+		userAgent = safeio.UserAgent
 	}
 	req.Header.Set("User-Agent", userAgent)
 
 	if httpClient == nil {
 		httpClient = defaultFetchHTTPClient
 	}
-	httpClient = noDowngradeHTTPClient(httpClient)
+	httpClient = safeio.NoDowngradeClient(httpClient)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -330,7 +322,7 @@ func streamDownloadToTemp(
 		return "", "", 0, fmt.Errorf("%w: %s got %s want %s", ErrChecksumMismatch, rawURL, actual, expectedSHA)
 	}
 
-	if err := tmp.Chmod(0o644); err != nil && !config.IsUnsupportedChmodErr(err) {
+	if err := tmp.Chmod(0o644); err != nil && !safeio.IsUnsupportedChmodErr(err) {
 		_ = tmp.Close()
 		return "", "", 0, fmt.Errorf("chmod temp download: %w", err)
 	}
@@ -408,59 +400,15 @@ func parseExpectedSHA256(s string) (string, error) {
 	if len(norm) != 64 {
 		return "", fmt.Errorf("%w: invalid sha256 length (%d)", ErrChecksumMismatch, len(norm))
 	}
-	for i := range len(norm) {
-		c := norm[i]
-		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
-		if !isHex {
-			return "", fmt.Errorf("%w: invalid sha256 character %q", ErrChecksumMismatch, c)
-		}
+	if _, err := hex.DecodeString(norm); err != nil {
+		return "", fmt.Errorf("%w: invalid sha256: %w", ErrChecksumMismatch, err)
 	}
 	return norm, nil
 }
 
-func validateDownloadURL(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("invalid download URL %q", rawURL)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		host := strings.ToLower(u.Hostname())
-		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-			return nil
-		}
-		return fmt.Errorf("insecure HTTP download URL rejected: %s", rawURL)
-	default:
-		return fmt.Errorf("unsupported download URL scheme %q in %s", u.Scheme, rawURL)
-	}
-}
-
-func noDowngradeHTTPClient(hc *http.Client) *http.Client {
-	origCheckRedirect := hc.CheckRedirect
-	clone := *hc
-	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return fmt.Errorf("refusing HTTPS downgrade redirect to %s", req.URL)
-		}
-		if err := validateDownloadURL(req.URL.String()); err != nil {
-			return err
-		}
-		if origCheckRedirect != nil {
-			return origCheckRedirect(req, via)
-		}
-		return nil
-	}
-	return &clone
-}
-
 func validateCacheFilename(name string) (string, error) {
 	trimmed := strings.TrimSpace(name)
-	if !config.IsValidFilename(trimmed) {
+	if !safeio.IsValidFilename(trimmed) {
 		return "", fmt.Errorf("invalid artifact cache name %q", name)
 	}
 	return trimmed, nil
@@ -500,5 +448,49 @@ func readSidecarSHA256(path string) (string, bool) {
 }
 
 func writeSidecarSHA256(path, digest string) error {
-	return config.WriteFileAtomic(sidecarPath(path), []byte(digest+"\n"), 0o644)
+	return safeio.WriteFileAtomic(sidecarPath(path), []byte(digest+"\n"), 0o644)
+}
+
+// evictFreshDownload removes a newly downloaded artifact and its sidecar when validation
+// or extraction fails, preventing cache poisoning while preserving user LocalPath files and
+// (optionally) valid archives that only failed an arch mismatch.
+func evictFreshDownload(res Result, spec ArtifactSpec, err error, keepOnArchMismatch bool) {
+	if res.FromCache || strings.TrimSpace(spec.LocalPath) != "" {
+		return
+	}
+	if keepOnArchMismatch && errors.Is(err, ErrArchMismatch) {
+		return
+	}
+	_ = os.Remove(res.Path)
+	_ = os.Remove(sidecarPath(res.Path))
+}
+
+func (c *Client) findCachedByKind(wantKind, version string) (string, bool) {
+	want := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(version), "v"))
+	if want == "" || c.CacheDir == "" {
+		return "", false
+	}
+
+	entries, err := os.ReadDir(c.CacheDir)
+	if err != nil {
+		return "", false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
+			continue
+		}
+		kind, ver := classifyCachedArtifact(name)
+		if kind != wantKind {
+			continue
+		}
+		got := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ver), "v"))
+		if got == want {
+			return filepath.Join(c.CacheDir, name), true
+		}
+	}
+	return "", false
 }

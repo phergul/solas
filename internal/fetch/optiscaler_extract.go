@@ -2,7 +2,7 @@ package fetch
 
 import (
 	"cmp"
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,55 +11,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/safeio"
 )
-
-// ExtractOptiScalerDLL extracts OptiScaler.dll (or legacy nvngx.dll) from a .7z or .zip release
-// archive, validates its PE architecture against arch, and writes it atomically to destPath.
-func ExtractOptiScalerDLL(archivePath string, arch inspect.Arch, destPath string) (string, error) {
-	if arch == "" || arch == inspect.ArchUnknown {
-		arch = inspect.ArchX64
-	}
-
-	entries, closer, err := openArchiveEntries("OptiScaler", archivePath)
-	if err != nil {
-		return "", err
-	}
-	defer closer.Close()
-
-	var primary, fallback []archiveEntry
-	for _, e := range entries {
-		base := zipEntryBaseName(e.name)
-		switch {
-		case strings.EqualFold(base, "OptiScaler.dll"):
-			primary = append(primary, e)
-		case strings.EqualFold(base, "nvngx.dll"):
-			fallback = append(fallback, e)
-		}
-	}
-	candidates := append(sortArchCandidates(primary, arch), sortArchCandidates(fallback, arch)...)
-	if len(candidates) == 0 {
-		return "", fmt.Errorf("%w: OptiScaler.dll in %s", ErrNotFoundInArchive, archivePath)
-	}
-
-	var lastErr error
-	for _, cand := range candidates {
-		sha, extErr := extractArchiveEntryAtomic(cand, archivePath, destPath, maxExtractedDLLCap, &arch)
-		if extErr == nil {
-			return sha, nil
-		}
-		lastErr = extErr
-		if !errors.Is(extErr, ErrArchMismatch) && !errors.Is(extErr, ErrInvalidPE) {
-			return "", extErr
-		}
-	}
-	return "", lastErr
-}
 
 // ExtractOptiScalerBundle extracts OptiScaler.dll, bundled companion backend DLLs, the default
 // OptiScaler.ini template, and optional bundled fakenvapi files from a .7z or .zip archive into bundleDir.
 func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir string) (OptiScalerBundle, error) {
+	return extractOptiScalerBundleContext(context.Background(), archivePath, arch, bundleDir)
+}
+
+func extractOptiScalerBundleContext(ctx context.Context, archivePath string, arch inspect.Arch, bundleDir string) (OptiScalerBundle, error) {
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
@@ -95,13 +57,11 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 			mainFallbacks = append(mainFallbacks, e)
 		case lower == "optiscaler.ini":
 			if iniEntry == nil || entryDepth(e.name) < entryDepth(iniEntry.name) {
-				cp := e
-				iniEntry = &cp
+				iniEntry = new(e)
 			}
 		case lower == "nvngx.ini":
 			if iniFallback == nil || entryDepth(e.name) < entryDepth(iniFallback.name) {
-				cp := e
-				iniFallback = &cp
+				iniFallback = new(e)
 			}
 		case lower == "nvapi64.dll":
 			fakeNVAPIList = append(fakeNVAPIList, e)
@@ -109,8 +69,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 			fakeNVAPIFall = append(fakeNVAPIFall, e)
 		case lower == "fakenvapi.ini":
 			if fakeNVAPIINI == nil || entryDepth(e.name) < entryDepth(fakeNVAPIINI.name) {
-				cp := e
-				fakeNVAPIINI = &cp
+				fakeNVAPIINI = new(e)
 			}
 		case isOptiScalerCompanionDLL(lower):
 			companionByName[lower] = append(companionByName[lower], e)
@@ -196,6 +155,9 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 	)
 
 	for _, item := range plan {
+		if err := ctx.Err(); err != nil {
+			return OptiScalerBundle{}, err
+		}
 		dst := filepath.Join(bundleDir, item.base)
 		switch item.kind {
 		case kindMain:
@@ -291,12 +253,7 @@ func ExtractOptiScalerBundle(archivePath string, arch inspect.Arch, bundleDir st
 		}
 	}
 
-	metaBytes, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return OptiScalerBundle{}, fmt.Errorf("marshal OptiScaler bundle metadata: %w", err)
-	}
-	metaBytes = append(metaBytes, '\n')
-	if err := config.WriteFileAtomic(filepath.Join(bundleDir, ".bundle.json"), metaBytes, 0o644); err != nil {
+	if err := safeio.WriteJSONAtomic(filepath.Join(bundleDir, ".bundle.json"), meta, 0o644); err != nil {
 		return OptiScalerBundle{}, err
 	}
 
@@ -313,64 +270,4 @@ func isOptiScalerCompanionDLL(lowerBase string) bool {
 		return true
 	}
 	return strings.HasPrefix(lowerBase, "amd_fidelityfx_")
-}
-
-func sortArchCandidates(entries []archiveEntry, arch inspect.Arch) []archiveEntry {
-	if len(entries) <= 1 {
-		return slices.Clone(entries)
-	}
-	out := slices.Clone(entries)
-	slices.SortFunc(out, func(a, b archiveEntry) int {
-		if c := cmp.Compare(archPathPreference(a.name, arch), archPathPreference(b.name, arch)); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(entryDepth(a.name), entryDepth(b.name)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.index, b.index)
-	})
-	return out
-}
-
-// archPathPreference returns 0 for paths matching arch, 1 for arch-neutral paths, and 2 for conflicting arch paths.
-func archPathPreference(entryName string, arch inspect.Arch) int {
-	var hasX64, hasX86 bool
-	rest := entryName
-	for {
-		idx := strings.IndexAny(rest, `/\`)
-		if idx < 0 {
-			break
-		}
-		seg := rest[:idx]
-		rest = rest[idx+1:]
-		switch {
-		case strings.EqualFold(seg, "x64"),
-			strings.EqualFold(seg, "win64"),
-			strings.EqualFold(seg, "amd64"),
-			seg == "64",
-			strings.EqualFold(seg, "x86_64"):
-			hasX64 = true
-		case strings.EqualFold(seg, "x86"),
-			strings.EqualFold(seg, "win32"),
-			strings.EqualFold(seg, "i386"),
-			seg == "32":
-			hasX86 = true
-		}
-	}
-	if arch == inspect.ArchX86 {
-		if hasX86 && !hasX64 {
-			return 0
-		}
-		if hasX64 && !hasX86 {
-			return 2
-		}
-		return 1
-	}
-	if hasX64 && !hasX86 {
-		return 0
-	}
-	if hasX86 && !hasX64 {
-		return 2
-	}
-	return 1
 }

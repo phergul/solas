@@ -11,7 +11,6 @@ import (
 
 	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/apply"
-	"github.com/phergul/solas/internal/planner"
 )
 
 const applyLong = `Download required mod artifacts, record an atomic backup manifest, apply
@@ -65,43 +64,30 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return runtimeErr("%v", err)
 			}
-			if cfg.TargetExe != "" {
-				analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
-			}
 
 			ctx, stop := cliContext()
 			defer stop()
 
-			savedCfg := cfg
 			prepared := app.PrepareGamePlan(ctx, cfg, game, analysis, nil, nil, false)
-			plan := prepared.Plan
 			if !asJSON {
-				for _, w := range plan.Warnings {
+				for _, w := range prepared.Plan.Warnings {
 					fmt.Fprintf(errOut, "%s %s\n", formatSeverityTag(string(w.Severity), errStyle), w.Message)
 				}
 			}
 
-			mgr, err := apply.OpenManager(apply.ManagerOptions{
-				BackupsDir: backupDir,
-				CacheDir:   cacheDir,
-				ShadersDir: shadersDir,
-				Store:      store,
-			})
-			if err != nil {
-				return runtimeErr("%v", err)
-			}
-
-			res, err := mgr.Apply(ctx, apply.Request{
-				AppID:          appID,
-				GameName:       game.Name,
-				TargetDir:      analysis.TargetDir,
-				PrefixPath:     game.PrefixPath,
-				Arch:           analysis.Arch,
+			applyOut, err := app.ApplyGameMods(ctx, app.ApplyModsOptions{
+				Game:           game,
 				Analysis:       analysis,
-				Plan:           plan,
-				RenoDXMatch:    prepared.RenoDX,
-				LumaMatch:      prepared.Luma,
+				Config:         cfg,
+				Prepared:       &prepared,
 				AllowAntiCheat: force,
+				ManagerOpts: apply.ManagerOptions{
+					BackupsDir: backupDir,
+					CacheDir:   cacheDir,
+					ShadersDir: shadersDir,
+					Store:      store,
+				},
+				PersistProxy: true,
 			})
 			if err != nil {
 				slog.Error("CLI apply failed", "app_id", appID, "game", game.Name, "err", err)
@@ -111,25 +97,18 @@ func newApplyCmd(opts *cliOptions) *cobra.Command {
 				return runtimeErr("%v", err)
 			}
 
-			// Persist detected non-default proxy DLL (e.g. d3d9.dll / opengl32.dll) so `solas run`
-			// emits matching WINEDLLOVERRIDES without re-scanning the game directory at launch time.
-			persistedProxy, persistedAuto := planner.ResolvePersistedProxyState(savedCfg, savedCfg.Mods, analysis)
-			if persistedProxy != savedCfg.Mods.ProxyDLL || persistedAuto != savedCfg.Mods.ProxyDLLAuto {
-				savedCfg.Mods.ProxyDLL = persistedProxy
-				savedCfg.Mods.ProxyDLLAuto = persistedAuto
-				if saveErr := store.Save(savedCfg); saveErr != nil {
-					slog.Warn("failed to persist detected proxy DLL", "app_id", appID, "proxy_dll", persistedProxy, "err", saveErr)
-					if !asJSON {
-						printWarning(errOut, cmd.CommandPath(), errStyle, "failed to persist detected proxy DLL %q: %v", persistedProxy, saveErr)
-					}
+			if applyOut.ProxySaveErr != nil {
+				slog.Warn("failed to persist detected proxy DLL", "app_id", appID, "proxy_dll", applyOut.PersistedProxy, "err", applyOut.ProxySaveErr)
+				if !asJSON {
+					printWarning(errOut, cmd.CommandPath(), errStyle, "failed to persist detected proxy DLL %q: %v", applyOut.PersistedProxy, applyOut.ProxySaveErr)
 				}
 			}
 
 			if asJSON {
-				return emitJSON(out, res)
+				return emitJSON(out, applyOut.Result)
 			}
 
-			printApplyResult(out, game.Name, res, opts.style(out))
+			printApplyResult(out, game.Name, applyOut.Result, opts.style(out))
 			return nil
 		},
 	}

@@ -14,14 +14,6 @@ import (
 	"github.com/phergul/solas/internal/planner"
 )
 
-// FileRoot identifies the base directory anchoring a ResolvedFile's RelPath.
-type FileRoot string
-
-const (
-	// RootTarget anchors RelPath to Request.TargetDir (the default).
-	RootTarget FileRoot = ""
-)
-
 // ConfigFormat selects how a ResolvedFile's ConfigPatch is applied on disk.
 type ConfigFormat string
 
@@ -41,7 +33,6 @@ type ConfigPatch struct {
 
 // ResolvedFile is one concrete file produced by a ModProvider for atomic staging and deployment.
 type ResolvedFile struct {
-	Root     FileRoot
 	RelPath  string
 	SrcPath  string       // verified local artifact path; empty for config-only or inline content
 	Content  []byte       // optional inline bytes when SrcPath == "" and Config == nil
@@ -176,9 +167,6 @@ func (r *Registry) ResolvePlan(ctx context.Context, rctx ResolveContext) ([]Reso
 		}
 
 		for _, rf := range items {
-			if rf.Root != RootTarget {
-				return nil, nil, fmt.Errorf("unsupported file root %q for %s", rf.Root, rf.RelPath)
-			}
 			normRel, err := validateRelPath(rf.RelPath)
 			if err != nil {
 				return nil, nil, fmt.Errorf("provider %s emitted invalid path: %w", prov.ID(), err)

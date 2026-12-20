@@ -200,25 +200,18 @@ func (a *App) activate() {
 		}
 	}
 
-	winObj := builder.GetObject("main_window")
-	if winObj == nil {
+	a.window = getWidget(builder, "main_window", adw.ApplicationWindowNewFromInternalPtr)
+	if a.window == nil {
 		fmt.Fprintln(os.Stderr, "solas: missing main_window object in UI blueprint")
 		a.adwApp.Quit()
 		return
 	}
 
-	a.window = adw.ApplicationWindowNewFromInternalPtr(winObj.GoPointer())
-	if toastObj := builder.GetObject("toast_overlay"); toastObj != nil {
-		a.toastOverlay = adw.ToastOverlayNewFromInternalPtr(toastObj.GoPointer())
-	}
-	if splitObj := builder.GetObject("split_view"); splitObj != nil {
-		a.splitView = adw.NavigationSplitViewNewFromInternalPtr(splitObj.GoPointer())
-	}
+	a.toastOverlay = getWidget(builder, "toast_overlay", adw.ToastOverlayNewFromInternalPtr)
+	a.splitView = getWidget(builder, "split_view", adw.NavigationSplitViewNewFromInternalPtr)
 	a.sidebarHeaderBar = getHeaderBar(builder, "sidebar_header_bar")
 	a.detailHeaderBar = getHeaderBar(builder, "detail_header_bar")
-	if menuObj := builder.GetObject("sidebar_menu_button"); menuObj != nil {
-		a.sidebarMenuButton = gtk.MenuButtonNewFromInternalPtr(menuObj.GoPointer())
-	}
+	a.sidebarMenuButton = getWidget(builder, "sidebar_menu_button", gtk.MenuButtonNewFromInternalPtr)
 
 	detailActions := a.actions
 	if a.smokeExit {

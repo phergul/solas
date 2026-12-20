@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/phergul/solas/internal/app"
 	"github.com/phergul/solas/internal/catalog"
-	"github.com/phergul/solas/internal/steam"
 )
 
 type completionItem struct {
@@ -64,15 +64,11 @@ func completeAppID(cmd *cobra.Command, args []string, toComplete string) ([]stri
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
-	var (
-		games []steam.Game
-		err   error
-	)
-	if f := cmd.Flags().Lookup("steam-root"); f != nil && strings.TrimSpace(f.Value.String()) != "" {
-		games, err = steam.ScanRoot(f.Value.String())
-	} else {
-		games, err = steam.Scan()
+	var steamRoot string
+	if f := cmd.Flags().Lookup("steam-root"); f != nil {
+		steamRoot = f.Value.String()
 	}
+	games, err := app.ScanGames(steamRoot)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -106,7 +102,7 @@ func completeInstalledShaderPack(cmd *cobra.Command, args []string, toComplete s
 	if f := cmd.Flags().Lookup("shaders-dir"); f != nil {
 		shadersDir = f.Value.String()
 	}
-	store, err := openShaderStore(shadersDir)
+	store, err := app.OpenShaderStore(shadersDir)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}

@@ -65,60 +65,15 @@ func (idx Index) ResolveLumaAsset(assetName string) (LumaAsset, bool) {
 	return LumaAsset{}, false
 }
 
-// ListLumaAssets returns all compatible Luma .zip assets in idx for arch,
-// ordered with generic engine packs first followed by game-specific packs alphabetically.
-func (idx Index) ListLumaAssets(arch inspect.Arch) []LumaAsset {
-	if len(idx.Luma) == 0 {
-		return nil
-	}
-	var out []LumaAsset
-	for _, a := range idx.Luma {
-		if a.Arch != "" && !archCompatible(arch, a.Arch) {
-			continue
-		}
-		out = append(out, a)
-	}
-	slices.SortFunc(out, func(a, b LumaAsset) int {
-		if a.Generic != b.Generic {
-			if a.Generic {
-				return -1
-			}
-			return 1
-		}
-		la := strings.ToLower(a.GameName)
-		if la == "" {
-			la = strings.ToLower(a.Name)
-		}
-		lb := strings.ToLower(b.GameName)
-		if lb == "" {
-			lb = strings.ToLower(b.Name)
-		}
-		if c := cmp.Compare(la, lb); c != 0 {
-			return c
-		}
-		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
-	return out
-}
-
 // LoadOrRefreshLuma returns a fresh cached Index containing Luma data, refreshes only the Luma
 // source from upstream when stale or missing, and falls back to the cached Index when offline.
 func (c *Client) LoadOrRefreshLuma(ctx context.Context) (Index, error) {
-	idx, loadErr := c.Load()
-	if idx.HasLumaData() && idx.IsSourceFresh(sourceLuma, time.Now().UTC(), c.freshnessTTL()) {
-		return idx, nil
-	}
-	refreshed, refreshErr := c.RefreshSources(ctx, SourceLuma)
-	if refreshed.HasLumaData() {
-		return refreshed, nil
-	}
-	if idx.HasLumaData() {
-		return idx, nil
-	}
-	if refreshErr != nil {
-		return idx, refreshErr
-	}
-	return idx, loadErr
+	return c.loadOrRefreshSources(ctx, Index.HasLumaData, func(idx Index, now time.Time, ttl time.Duration) SourceMask {
+		if idx.HasLumaData() && idx.IsSourceFresh(sourceLuma, now, ttl) {
+			return 0
+		}
+		return SourceLuma
+	})
 }
 
 func (c *Client) fetchLumaAssetsConditional(ctx context.Context, etag string) ([]LumaAsset, string, bool, error) {
@@ -280,17 +235,6 @@ func (idx Index) NewLumaMatcher() *LumaMatcher {
 	m.bySlug = make(map[string][]int, len(idx.Luma)*2)
 	m.byGeneric = make(map[inspect.Engine][]int, 2)
 
-	appendIdx := func(dst map[string][]int, key string, idxVal int) {
-		if key == "" {
-			return
-		}
-		cur := dst[key]
-		if len(cur) > 0 && cur[len(cur)-1] == idxVal {
-			return
-		}
-		dst[key] = append(cur, idxVal)
-	}
-
 	for i, asset := range idx.Luma {
 		if asset.Generic {
 			slug := compactSlug(normalizeStrictTitle(asset.GameName))
@@ -309,12 +253,12 @@ func (idx Index) NewLumaMatcher() *LumaMatcher {
 		strict := normalizeStrictTitle(title)
 		canon := normalizeCanonicalFromStrict(strict)
 		edition := normalizeEditionStrippedFromCanon(title, canon)
-		appendIdx(m.byStrict, strict, i)
-		appendIdx(m.byCanonical, canon, i)
-		appendIdx(m.byEdition, edition, i)
-		appendIdx(m.bySlug, compactSlug(strict), i)
-		appendIdx(m.bySlug, compactSlug(canon), i)
-		appendIdx(m.bySlug, compactSlug(edition), i)
+		appendUniqueIdx(m.byStrict, strict, i)
+		appendUniqueIdx(m.byCanonical, canon, i)
+		appendUniqueIdx(m.byEdition, edition, i)
+		appendUniqueIdx(m.bySlug, compactSlug(strict), i)
+		appendUniqueIdx(m.bySlug, compactSlug(canon), i)
+		appendUniqueIdx(m.bySlug, compactSlug(edition), i)
 	}
 	return m
 }

@@ -11,7 +11,6 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/config"
-	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 	"github.com/phergul/solas/internal/tweaks"
 )
@@ -41,7 +40,6 @@ type tweakRowEntry struct {
 }
 
 type tweakGroupSection struct {
-	id        string
 	container *gtk.Box
 	listBox   *gtk.ListBox
 	rows      []tweakRowEntry
@@ -88,24 +86,12 @@ func newTweakBindings(owner *detailControls, builder *gtk.Builder, registry *twe
 }
 
 func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
-	if obj := builder.GetObject("group_presets"); obj != nil {
-		tb.groupPresets = adw.PreferencesGroupNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("tweaks_search"); obj != nil {
-		tb.searchEntry = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("tweaks_filter_tabs"); obj != nil {
-		tb.filterTabs = adw.ToggleGroupNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("tweaks_stack"); obj != nil {
-		tb.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("tweaks_groups_box"); obj != nil {
-		tb.groupsBox = gtk.BoxNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("tweaks_empty"); obj != nil {
-		tb.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
-	}
+	tb.groupPresets = getWidget(builder, "group_presets", adw.PreferencesGroupNewFromInternalPtr)
+	tb.searchEntry = getWidget(builder, "tweaks_search", gtk.SearchEntryNewFromInternalPtr)
+	tb.filterTabs = getWidget(builder, "tweaks_filter_tabs", adw.ToggleGroupNewFromInternalPtr)
+	tb.stack = getWidget(builder, "tweaks_stack", gtk.StackNewFromInternalPtr)
+	tb.groupsBox = getWidget(builder, "tweaks_groups_box", gtk.BoxNewFromInternalPtr)
+	tb.emptyPage = getWidget(builder, "tweaks_empty", adw.StatusPageNewFromInternalPtr)
 
 	tb.initFilterControls()
 
@@ -116,7 +102,7 @@ func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
 			if g.Preset {
 				continue
 			}
-			section := newTweakGroupSection(g.ID, g.Title)
+			section := newTweakGroupSection(g.Title)
 			tb.groupsBox.Append(&section.container.Widget)
 			tb.groups = append(tb.groups, section)
 			groupMap[g.ID] = section
@@ -151,7 +137,7 @@ func (tb *tweakBindings) buildWidgets(builder *gtk.Builder) {
 	tb.applyFilter()
 }
 
-func newTweakGroupSection(id, title string) *tweakGroupSection {
+func newTweakGroupSection(title string) *tweakGroupSection {
 	container := gtk.NewBox(gtk.OrientationVerticalValue, 6)
 	container.SetValign(gtk.AlignStartValue)
 
@@ -168,7 +154,6 @@ func newTweakGroupSection(id, title string) *tweakGroupSection {
 	container.Append(&listBox.Widget)
 
 	return &tweakGroupSection{
-		id:        id,
 		container: container,
 		listBox:   listBox,
 	}
@@ -365,12 +350,12 @@ func (tb *tweakBindings) setUserValue(id string, val any) {
 	}
 }
 
-func (tb *tweakBindings) populate(cfg config.GameConfig, analysis inspect.Analysis) {
+func (tb *tweakBindings) populate(cfg config.GameConfig) {
 	clear(tb.userValues)
 	maps.Copy(tb.userValues, cfg.Tweaks)
 	clear(tb.wasImplied)
 
-	tb.sync(analysis)
+	tb.sync()
 
 	// Set initial disclosure states for expanders.
 	for _, def := range tb.registry.All() {
@@ -387,9 +372,9 @@ func (tb *tweakBindings) populate(cfg config.GameConfig, analysis inspect.Analys
 	}
 }
 
-func (tb *tweakBindings) sync(analysis inspect.Analysis) {
+func (tb *tweakBindings) sync() {
 	cfg := config.GameConfig{Tweaks: tb.userValues}
-	states := planner.EvaluateTweaks(tb.registry, cfg, tb.owner.hostInfo, analysis)
+	states := planner.EvaluateTweaks(tb.registry, cfg, tb.owner.hostInfo)
 	tb.lastStates = states
 
 	for _, def := range tb.registry.All() {

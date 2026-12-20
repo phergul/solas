@@ -88,9 +88,6 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 			)
 			if g, a, findErr := app.FindInstalledGame(steamRoot, appID); findErr == nil {
 				foundGame = &g
-				if cfg.TargetExe != "" {
-					a, _ = a.ResolveTarget(cfg.TargetExe)
-				}
 				analysis = a
 			} else if !errors.Is(findErr, app.ErrGameNotFound) && !asJSON {
 				printWarning(errOut, cmd.CommandPath(), errStyle, "failed to inspect installed game %s: %v", appID, findErr)
@@ -104,6 +101,7 @@ func newPreviewCmd(opts *cliOptions) *cobra.Command {
 			if foundGame != nil {
 				prepared := app.PrepareGamePlan(ctx, cfg, *foundGame, analysis, nil, nil, true)
 				cfg = prepared.Config
+				analysis = prepared.Analysis
 				plan = prepared.Plan
 				renodxMatch = prepared.RenoDX
 				lumaMatch = prepared.Luma

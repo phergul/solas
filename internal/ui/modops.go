@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -39,7 +38,7 @@ type detailModOps struct {
 	getState       func() (GameEntry, config.GameConfig, bool)
 	onAnalysis     func(appID string, analysis inspect.Analysis)
 	onBusyChanged     func(busy bool)
-	onRestored        func(appID string)
+	onRestored        func(appID string, updatedCfg *config.GameConfig)
 	onModStateChanged func(appID string, applied, drifted bool, summary string)
 
 	btnApply        *gtk.Button
@@ -89,7 +88,7 @@ func newDetailModOps(
 	getState func() (GameEntry, config.GameConfig, bool),
 	onAnalysis func(appID string, analysis inspect.Analysis),
 	onBusyChanged func(busy bool),
-	onRestored func(appID string),
+	onRestored func(appID string, updatedCfg *config.GameConfig),
 	onModStateChanged func(appID string, applied, drifted bool, summary string),
 ) *detailModOps {
 	m := &detailModOps{
@@ -108,22 +107,12 @@ func newDetailModOps(
 
 	m.btnApply = getButton(builder, "btn_apply_mods")
 	m.btnRestore = getButton(builder, "btn_restore_mods")
-	if obj := builder.GetObject("lbl_mod_status"); obj != nil {
-		m.lblModStatus = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("btn_drift_details"); obj != nil {
-		m.btnDriftDetails = gtk.MenuButtonNewFromInternalPtr(obj.GoPointer())
-	}
+	m.lblModStatus = getWidget(builder, "lbl_mod_status", gtk.LabelNewFromInternalPtr)
+	m.btnDriftDetails = getWidget(builder, "btn_drift_details", gtk.MenuButtonNewFromInternalPtr)
 	m.btnCopyDrift = getButton(builder, "btn_copy_mod_drift")
-	if obj := builder.GetObject("lbl_mod_drift_details"); obj != nil {
-		m.lblDriftDetails = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("lbl_mod_drift_hint"); obj != nil {
-		m.lblDriftHint = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("spinner_mod_status"); obj != nil {
-		m.spinnerStatus = adw.SpinnerNewFromInternalPtr(obj.GoPointer())
-	}
+	m.lblDriftDetails = getWidget(builder, "lbl_mod_drift_details", gtk.LabelNewFromInternalPtr)
+	m.lblDriftHint = getWidget(builder, "lbl_mod_drift_hint", gtk.LabelNewFromInternalPtr)
+	m.spinnerStatus = getWidget(builder, "spinner_mod_status", adw.SpinnerNewFromInternalPtr)
 	m.progress = newProgressView(builder, "mod_progress_revealer", "mod_progress_bar", "mod_progress_label")
 
 	m.statusSlot.init(m.handlePendingStatus)
@@ -223,12 +212,7 @@ func (m *detailModOps) confirmAntiCheatApply(entry GameEntry, cfg config.GameCon
 		acNames,
 	)
 
-	dlg := adw.NewAlertDialog("Anti-Cheat Detected", body)
-	dlg.AddResponse("cancel", "Cancel")
-	dlg.AddResponse("apply", "Apply")
-	dlg.SetResponseAppearance("apply", adw.ResponseDestructiveValue)
-	dlg.SetDefaultResponse("cancel")
-	dlg.SetCloseResponse("cancel")
+	dlg := newConfirmDialog("Anti-Cheat Detected", body, "apply", "Apply", adw.ResponseDestructiveValue, nil)
 
 	m.antiCheatDialog = dlg
 	m.pendingACEntry = entry
@@ -334,23 +318,11 @@ func (m *detailModOps) setProviderVersions(versions map[string]string) {
 	m.providerVersions = versions
 }
 
-func (m *detailModOps) targetDirMoved() bool {
-	if !m.currentStatus.Applied || !m.lastPlan.HasFileMods() {
-		return false
-	}
-	appliedDir := strings.TrimSpace(m.currentStatus.TargetDir)
-	plannedDir := strings.TrimSpace(m.targetDir)
-	if appliedDir == "" || plannedDir == "" {
-		return false
-	}
-	return filepath.Clean(appliedDir) != filepath.Clean(plannedDir)
-}
-
 func (m *detailModOps) hasPendingChanges() bool {
 	if m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary, m.providerVersions) {
 		return true
 	}
-	return m.targetDirMoved()
+	return m.lastPlan.HasTargetDirChanged(m.currentStatus.Applied, m.currentStatus.TargetDir, m.targetDir)
 }
 
 func (m *detailModOps) hasDrift() bool {
@@ -503,7 +475,7 @@ func (m *detailModOps) renderStatus() {
 	if m.hasPendingChanges() {
 		m.lblModStatus.SetText("Pending")
 		m.lblModStatus.AddCssClass("status-pill-pending")
-		if m.targetDirMoved() {
+		if m.lastPlan.HasTargetDirChanged(m.currentStatus.Applied, m.currentStatus.TargetDir, m.targetDir) {
 			m.lblModStatus.SetTooltipText("Selected target executable is in a different directory than currently applied mods")
 		} else if m.currentStatus.Applied {
 			m.lblModStatus.SetTooltipText("Selected mods differ from currently applied files")
@@ -645,7 +617,7 @@ func (m *detailModOps) handlePendingOp(res modOpResult) {
 		m.onAnalysis(res.appID, *res.outcome.RefreshedAnalysis)
 	}
 	if res.wasRestore && m.onRestored != nil {
-		m.onRestored(res.appID)
+		m.onRestored(res.appID, res.outcome.UpdatedConfig)
 	}
 	if m.syncSeq == beforeSync {
 		m.syncStateAndNotify()

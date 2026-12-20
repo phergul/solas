@@ -17,6 +17,7 @@ func newScanCmd(opts *cliOptions) *cobra.Command {
 	var (
 		asJSON    bool
 		steamRoot string
+		configDir string
 		backupDir string
 	)
 
@@ -32,7 +33,11 @@ func newScanCmd(opts *cliOptions) *cobra.Command {
 			ctx, stop := cliContext()
 			defer stop()
 
-			entries, err := app.ScanLibraryWithBackups(ctx, steamRoot, backupDir)
+			entries, err := app.ScanLibraryWithOptions(ctx, app.ScanOptions{
+				SteamRoot: steamRoot,
+				BackupDir: backupDir,
+				ConfigDir: configDir,
+			})
 			if err != nil {
 				return runtimeErr("%v", err)
 			}
@@ -57,6 +62,7 @@ func newScanCmd(opts *cliOptions) *cobra.Command {
 
 	addJSONFlag(cmd, &asJSON, "output scan results as JSON")
 	addSteamRootFlag(cmd, &steamRoot)
+	addConfigDirFlag(cmd, &configDir)
 	addBackupDirFlag(cmd, &backupDir)
 
 	return cmd

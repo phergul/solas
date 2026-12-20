@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 	"github.com/phergul/solas/internal/steam"
 )
 
@@ -35,7 +35,7 @@ func ResolveSolasBin() string {
 			filepath.Join(dir, "..", "..", "bin", "solas"),
 		} {
 			clean := filepath.Clean(cand)
-			if fi, sErr := os.Stat(clean); sErr == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+			if safeio.IsExecutableFile(clean) {
 				return clean
 			}
 		}
@@ -115,18 +115,4 @@ func UnhookLocalConfigForGame(store *config.Store, game steam.Game, clearSaved b
 		}
 	}
 	return res, nil
-}
-
-// FindGameByAppID locates an installed Steam game by AppID without running binary inspection.
-func FindGameByAppID(steamRoot, appID string) (steam.Game, error) {
-	games, err := ScanGames(steamRoot)
-	if err != nil {
-		return steam.Game{}, err
-	}
-	for i := range games {
-		if games[i].AppID == appID {
-			return games[i], nil
-		}
-	}
-	return steam.Game{}, fmt.Errorf("app %s %w", appID, ErrGameNotFound)
 }

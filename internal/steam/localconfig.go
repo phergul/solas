@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // ErrSteamRunning is returned when refusing to patch localconfig.vdf while Steam is active.
@@ -114,37 +114,6 @@ func readAllLaunchOptions(steamRoot string) (map[string]launchOptEntry, string) 
 	return nil, firstPath
 }
 
-// ReadLaunchOptions finds the active localconfig.vdf under steamRoot and reads LaunchOptions for appID.
-// Returns (launchOptions, vdfPath, err). If no localconfig.vdf exists, returns ("", "", nil).
-func ReadLaunchOptions(steamRoot, appID string) (string, string, error) {
-	paths, err := FindLocalConfigPaths(steamRoot)
-	if err != nil || len(paths) == 0 {
-		return "", "", err
-	}
-
-	firstPath := paths[0]
-	for _, p := range paths {
-		opts, found, readErr := ReadLaunchOptionsFromFile(p, appID)
-		if readErr != nil {
-			continue
-		}
-		if found {
-			return opts, p, nil
-		}
-		return "", p, nil
-	}
-	return "", firstPath, nil
-}
-
-// ReadLaunchOptionsFromFile reads LaunchOptions for appID directly from a localconfig.vdf file.
-func ReadLaunchOptionsFromFile(vdfPath, appID string) (string, bool, error) {
-	raw, err := os.ReadFile(vdfPath)
-	if err != nil {
-		return "", false, err
-	}
-	return ReadLaunchOptionsContent(string(raw), appID)
-}
-
 // ReadLaunchOptionsContent reads LaunchOptions for appID from localconfig.vdf content.
 func ReadLaunchOptionsContent(content, appID string) (string, bool, error) {
 	loc, err := locateAppLaunchOptions(content, appID)
@@ -163,7 +132,7 @@ func FormatHookPrefix(solasBin string) string {
 	if bin == "" {
 		bin = "solas"
 	}
-	return config.QuoteShellWord(bin) + " run --"
+	return safeio.QuoteShellWord(bin) + " run --"
 }
 
 // HookCommand returns the standalone Steam Launch Options hook command (`solas run -- %command%`).
@@ -173,7 +142,7 @@ func HookCommand(solasBin string) string {
 
 // IsHooked reports whether a Steam LaunchOptions string is cleanly set to `<solas> run -- %command%`.
 func IsHooked(launchOptions string) bool {
-	words := config.SplitShellWords(launchOptions)
+	words := safeio.SplitShellWords(launchOptions)
 	return len(words) == 4 &&
 		strings.EqualFold(filepath.Base(words[0]), "solas") &&
 		words[1] == "run" &&
@@ -291,7 +260,7 @@ func mutateLocalConfigWithOptions(
 		return HookResult{}, ErrSteamRunning
 	}
 
-	if err := config.WriteFileAtomic(targetPath, []byte(patched), perm); err != nil {
+	if err := safeio.WriteFileAtomic(targetPath, []byte(patched), perm); err != nil {
 		return HookResult{}, err
 	}
 

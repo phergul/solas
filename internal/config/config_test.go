@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 func TestStoreAtomicRoundTripAndDelete(t *testing.T) {
@@ -136,7 +138,7 @@ func TestLegacyJSONMigration(t *testing.T) {
   "ntsync": true,
   "fsr4_upgrade": true
 }`
-	if err := WriteFileAtomic(p, []byte(legacy), 0o644); err != nil {
+	if err := safeio.WriteFileAtomic(p, []byte(legacy), 0o644); err != nil {
 		t.Fatalf("WriteFileAtomic failed: %v", err)
 	}
 
@@ -340,8 +342,8 @@ func TestNormalizeStripsTraversalModFilenames(t *testing.T) {
 
 func TestQuoteShellWordAndConfigP2Invariants(t *testing.T) {
 	for _, tok := range []string{"plain", "$HOME/dir", "`id`", "line1\nline2", "a 'b' $c\nnext"} {
-		q := QuoteShellWord(tok)
-		words := SplitShellWords(q)
+		q := safeio.QuoteShellWord(tok)
+		words := safeio.SplitShellWords(q)
 		if len(words) != 1 || words[0] != tok {
 			t.Errorf("QuoteShellWord(%q) = %q -> SplitShellWords = %q", tok, q, words)
 		}
@@ -401,7 +403,7 @@ func TestQuoteShellWordAndConfigP2Invariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GamePath failed: %v", err)
 	}
-	if err := WriteFileAtomic(p, []byte(`{"app_id":"999999","mangohud":true}`), 0o644); err != nil {
+	if err := safeio.WriteFileAtomic(p, []byte(`{"app_id":"999999","mangohud":true}`), 0o644); err != nil {
 		t.Fatalf("WriteFileAtomic failed: %v", err)
 	}
 	loaded, exists, err := store.Load("1091500")
@@ -426,10 +428,10 @@ func TestConfigHelpersAndSplitShellWordsEdgeCases(t *testing.T) {
 	}
 
 	// SplitShellWords edge cases: quotes, escapes, whitespace, empty input.
-	if got := SplitShellWords("   \t  "); len(got) != 0 {
+	if got := safeio.SplitShellWords("   \t  "); len(got) != 0 {
 		t.Errorf("SplitShellWords whitespace = %q, want empty", got)
 	}
-	words := SplitShellWords(`--flag "two words" 'single $quoted' escaped\ space "a\"b"`)
+	words := safeio.SplitShellWords(`--flag "two words" 'single $quoted' escaped\ space "a\"b"`)
 	want := []string{"--flag", "two words", "single $quoted", "escaped space", `a"b`}
 	if len(words) != len(want) {
 		t.Fatalf("SplitShellWords len = %d (%q), want %d (%q)", len(words), words, len(want), want)
@@ -536,7 +538,7 @@ func TestTargetExeValidationAndPersistence(t *testing.T) {
 		"..",
 		"bin/bad\x00.exe",
 	} {
-		if got := NormalizeRelPath(bad); got != "" {
+		if got := safeio.NormalizeRelPath(bad); got != "" {
 			t.Errorf("NormalizeRelPath(%q) = %q, want empty", bad, got)
 		}
 	}

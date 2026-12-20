@@ -78,41 +78,35 @@ func (s *asyncSlot[T]) take() (T, bool) {
 	return *res, true
 }
 
-func getButton(builder *gtk.Builder, id string) *gtk.Button {
+func getWidget[T any](builder *gtk.Builder, id string, wrap func(uintptr) *T) *T {
 	if obj := builder.GetObject(id); obj != nil {
-		return gtk.ButtonNewFromInternalPtr(obj.GoPointer())
+		return wrap(obj.GoPointer())
 	}
 	return nil
+}
+
+func getButton(builder *gtk.Builder, id string) *gtk.Button {
+	return getWidget(builder, id, gtk.ButtonNewFromInternalPtr)
 }
 
 func getHeaderBar(builder *gtk.Builder, id string) *adw.HeaderBar {
-	if obj := builder.GetObject(id); obj != nil {
-		return adw.HeaderBarNewFromInternalPtr(obj.GoPointer())
-	}
-	return nil
+	return getWidget(builder, id, adw.HeaderBarNewFromInternalPtr)
 }
 
 func getActionRow(builder *gtk.Builder, id string) *adw.ActionRow {
-	if obj := builder.GetObject(id); obj != nil {
-		return adw.ActionRowNewFromInternalPtr(obj.GoPointer())
-	}
-	return nil
+	return getWidget(builder, id, adw.ActionRowNewFromInternalPtr)
 }
 
 func getSwitchRow(builder *gtk.Builder, id string) *adw.SwitchRow {
-	if obj := builder.GetObject(id); obj != nil {
-		return adw.SwitchRowNewFromInternalPtr(obj.GoPointer())
-	}
-	return nil
+	return getWidget(builder, id, adw.SwitchRowNewFromInternalPtr)
 }
 
 func getComboRow(builder *gtk.Builder, id string) *adw.ComboRow {
-	if obj := builder.GetObject(id); obj != nil {
-		row := adw.ComboRowNewFromInternalPtr(obj.GoPointer())
+	row := getWidget(builder, id, adw.ComboRowNewFromInternalPtr)
+	if row != nil {
 		configureDescendantPopovers(&row.Widget, gtk.AlignEndValue)
-		return row
 	}
-	return nil
+	return row
 }
 
 func configureDescendantPopovers(root *gtk.Widget, align gtk.Align) {
@@ -145,17 +139,26 @@ func setComboStringList(row *adw.ComboRow, labels []string) {
 }
 
 func getExpanderRow(builder *gtk.Builder, id string) *adw.ExpanderRow {
-	if obj := builder.GetObject(id); obj != nil {
-		return adw.ExpanderRowNewFromInternalPtr(obj.GoPointer())
-	}
-	return nil
+	return getWidget(builder, id, adw.ExpanderRowNewFromInternalPtr)
 }
 
 func getEntryRow(builder *gtk.Builder, id string) *adw.EntryRow {
-	if obj := builder.GetObject(id); obj != nil {
-		return adw.EntryRowNewFromInternalPtr(obj.GoPointer())
+	return getWidget(builder, id, adw.EntryRowNewFromInternalPtr)
+}
+
+func newConfirmDialog(heading, body, confirmID, confirmLabel string, appearance adw.ResponseAppearance, extraChild *gtk.Widget) *adw.AlertDialog {
+	dlg := adw.NewAlertDialog(heading, body)
+	if extraChild != nil {
+		dlg.SetExtraChild(extraChild)
 	}
-	return nil
+	dlg.AddResponse("cancel", "Cancel")
+	dlg.AddResponse(confirmID, confirmLabel)
+	if appearance != adw.ResponseDefaultValue {
+		dlg.SetResponseAppearance(confirmID, appearance)
+	}
+	dlg.SetDefaultResponse("cancel")
+	dlg.SetCloseResponse("cancel")
+	return dlg
 }
 
 func isDialogPresented(w *gtk.Widget) bool {

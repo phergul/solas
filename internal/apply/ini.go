@@ -20,7 +20,7 @@ type INISetting struct {
 // ToWinePath converts an absolute Linux path into a Wine Z:\ drive path.
 func ToWinePath(linuxPath string) string {
 	clean := filepath.Clean(strings.TrimSpace(linuxPath))
-	if clean == "" || clean == "." {
+	if clean == "." {
 		return `.\`
 	}
 	if strings.HasPrefix(clean, "/") {
@@ -246,18 +246,19 @@ func PatchINIContent(content string, updates []INISetting) (string, bool) {
 }
 
 func parseINISectionHeader(trimmed string) (string, bool) {
-	if !strings.HasPrefix(trimmed, "[") {
+	afterOpen, ok := strings.CutPrefix(trimmed, "[")
+	if !ok {
 		return "", false
 	}
-	closeIdx := strings.IndexByte(trimmed, ']')
-	if closeIdx <= 1 {
+	rawSec, rest, ok := strings.Cut(afterOpen, "]")
+	if !ok {
 		return "", false
 	}
-	rest := strings.TrimSpace(trimmed[closeIdx+1:])
+	rest = strings.TrimSpace(rest)
 	if rest != "" && !strings.HasPrefix(rest, ";") && !strings.HasPrefix(rest, "#") {
 		return "", false
 	}
-	sec := strings.TrimSpace(trimmed[1:closeIdx])
+	sec := strings.TrimSpace(rawSec)
 	if sec == "" {
 		return "", false
 	}
@@ -267,15 +268,10 @@ func parseINISectionHeader(trimmed string) (string, bool) {
 // parseINIKeyValue splits "Key = Value ; comment" preserving exact key text,
 // separator spacing, and any inline ';' comment suffix.
 func parseINIKeyValue(line string) (keyRaw, sep, valRaw, commentSuffix string, ok bool) {
-	eq := strings.IndexByte(line, '=')
-	if eq <= 0 {
+	keyRaw, afterEq, found := strings.Cut(line, "=")
+	if !found || keyRaw == "" || strings.TrimSpace(keyRaw) == "" {
 		return "", "", "", "", false
 	}
-	keyRaw = line[:eq]
-	if strings.TrimSpace(keyRaw) == "" {
-		return "", "", "", "", false
-	}
-	afterEq := line[eq+1:]
 	// Preserve leading horizontal whitespace immediately after '='.
 	wsEnd := 0
 	for wsEnd < len(afterEq) && (afterEq[wsEnd] == ' ' || afterEq[wsEnd] == '\t') {

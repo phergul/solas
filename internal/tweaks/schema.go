@@ -131,7 +131,6 @@ type TweakDef struct {
 	Requires             *HostRequirement    `json:"requires,omitempty"`
 	PreferredGPU         string              `json:"preferred_gpu,omitempty"`
 	APIHint              *APIHint            `json:"api_hint,omitempty"`
-	AppliesToNative      *bool               `json:"applies_to_native,omitempty"`
 	Env                  map[string]string   `json:"env,omitempty"`
 	EnvMerge             map[string]EnvMerge `json:"env_merge,omitempty"`
 	Wrapper              *WrapperDef         `json:"wrapper,omitempty"`

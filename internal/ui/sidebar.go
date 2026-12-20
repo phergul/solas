@@ -128,27 +128,13 @@ func newSidebar(builder *gtk.Builder, appCtx context.Context, onSelect func(Game
 		onRescan:     onRescan,
 	}
 
-	if obj := builder.GetObject("rescan_button"); obj != nil {
-		s.rescanButton = gtk.ButtonNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("rescan_button_stack"); obj != nil {
-		s.rescanStack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("sidebar_search"); obj != nil {
-		s.searchEntry = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("sidebar_filter_tabs"); obj != nil {
-		s.filterTabs = adw.ToggleGroupNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("sidebar_stack"); obj != nil {
-		s.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("sidebar_empty"); obj != nil {
-		s.emptyPage = adw.StatusPageNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("game_list"); obj != nil {
-		s.listView = gtk.ListViewNewFromInternalPtr(obj.GoPointer())
-	}
+	s.rescanButton = getButton(builder, "rescan_button")
+	s.rescanStack = getWidget(builder, "rescan_button_stack", gtk.StackNewFromInternalPtr)
+	s.searchEntry = getWidget(builder, "sidebar_search", gtk.SearchEntryNewFromInternalPtr)
+	s.filterTabs = getWidget(builder, "sidebar_filter_tabs", adw.ToggleGroupNewFromInternalPtr)
+	s.stack = getWidget(builder, "sidebar_stack", gtk.StackNewFromInternalPtr)
+	s.emptyPage = getWidget(builder, "sidebar_empty", adw.StatusPageNewFromInternalPtr)
+	s.listView = getWidget(builder, "game_list", gtk.ListViewNewFromInternalPtr)
 
 	s.onThumbReady = func(_ uintptr) bool {
 		s.applyPendingCapsules()

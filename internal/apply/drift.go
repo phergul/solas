@@ -81,7 +81,7 @@ func CheckDrift(m *Manifest) (DriftReport, error) {
 	}
 
 	targetDir := filepath.Clean(strings.TrimSpace(m.TargetDir))
-	if targetDir == "" || targetDir == "." {
+	if targetDir == "." {
 		return DriftReport{Drifted: true, TargetDirMissing: true}, nil
 	}
 
@@ -167,12 +167,15 @@ func (m *Manager) CheckAllStatus(ctx context.Context, appIDs []string) []State {
 	}
 
 	limit := min(max(runtime.NumCPU(), 2), 8)
-	g, gctx := errgroup.WithContext(ctx)
+	var g errgroup.Group
 	g.SetLimit(limit)
 
 	for i, appID := range appIDs {
+		if ctx.Err() != nil {
+			break
+		}
 		g.Go(func() error {
-			if gctx.Err() != nil {
+			if ctx.Err() != nil {
 				return nil
 			}
 			st, err := m.Status(appID)

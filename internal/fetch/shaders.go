@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/phergul/solas/internal/catalog"
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const (
@@ -84,7 +84,7 @@ func NewShaderStore(dir string) *ShaderStore {
 	return &ShaderStore{
 		Dir:        filepath.Clean(dir),
 		HTTPClient: &http.Client{Timeout: 2 * time.Minute},
-		UserAgent:  defaultUserAgent,
+		UserAgent:  safeio.UserAgent,
 		MaxBytes:   maxShaderArchiveBytes,
 		Now:        time.Now,
 	}
@@ -161,7 +161,7 @@ func (s *ShaderStore) Install(ctx context.Context, pack catalog.ShaderPack) (Sha
 
 func (s *ShaderStore) lockStore() func() {
 	lockPath := filepath.Join(s.Dir, ".solas-shaders.lock")
-	unlock, lockErr := config.AcquireFileLock(lockPath)
+	unlock, lockErr := safeio.AcquireFileLock(lockPath)
 	if lockErr != nil {
 		slog.Warn("failed to acquire shader store lock; continuing unlocked", "path", lockPath, "err", lockErr)
 		return func() {}
@@ -210,7 +210,7 @@ func (s *ShaderStore) installFromArchiveLocked(ctx context.Context, pack catalog
 		Stage:         "Extracting " + packName,
 		Indeterminate: true,
 	})
-	extractedFiles, rollbackCommit, cleanupBackup, err := s.extractShaderZipAtomic(tmpZip, pack)
+	extractedFiles, rollbackCommit, cleanupBackup, err := s.extractShaderZipAtomic(ctx, tmpZip, pack)
 	if err != nil {
 		return ShaderInstallResult{}, err
 	}
@@ -428,12 +428,7 @@ func (s *ShaderStore) loadManifestLocked() (ShaderManifest, error) {
 
 func (s *ShaderStore) saveManifestLocked(m ShaderManifest) error {
 	m.Version = shaderManifestVersion
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal shader manifest: %w", err)
-	}
-	data = append(data, '\n')
-	if err := config.WriteFileAtomic(s.ManifestPath(), data, 0o644); err != nil {
+	if err := safeio.WriteJSONAtomic(s.ManifestPath(), m, 0o644); err != nil {
 		return fmt.Errorf("write shader manifest: %w", err)
 	}
 	return nil

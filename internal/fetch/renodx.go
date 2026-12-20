@@ -64,11 +64,7 @@ func (c *Client) EnsureRenoDX(ctx context.Context, spec ArtifactSpec, arch inspe
 	}
 
 	if err := verifyPEArchFile(res.Path, arch); err != nil {
-		// Evict freshly downloaded invalid/wrong-arch files so the cache is never poisoned.
-		if !res.FromCache && strings.TrimSpace(spec.LocalPath) == "" {
-			_ = os.Remove(res.Path)
-			_ = os.Remove(sidecarPath(res.Path))
-		}
+		evictFreshDownload(res, spec, err, false)
 		return Result{}, fmt.Errorf("validate RenoDX addon (%s): %w", res.Path, err)
 	}
 

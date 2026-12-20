@@ -125,10 +125,8 @@ func writeTable(w io.Writer, headers []string, rows [][]tableCell, st cliStyle) 
 		widths[i] = utf8.RuneCountInString(h)
 	}
 	for _, row := range rows {
-		for i := 0; i < len(row) && i < len(widths); i++ {
-			if n := utf8.RuneCountInString(row[i].text); n > widths[i] {
-				widths[i] = n
-			}
+		for i := range min(len(row), len(widths)) {
+			widths[i] = max(widths[i], utf8.RuneCountInString(row[i].text))
 		}
 	}
 
@@ -179,9 +177,7 @@ type kvPair struct {
 func writeKV(w io.Writer, pairs []kvPair, st cliStyle) {
 	maxKey := 0
 	for _, p := range pairs {
-		if n := utf8.RuneCountInString(p.key); n > maxKey {
-			maxKey = n
-		}
+		maxKey = max(maxKey, utf8.RuneCountInString(p.key))
 	}
 	for _, p := range pairs {
 		label := p.key + ":"

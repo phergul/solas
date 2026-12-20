@@ -67,22 +67,12 @@ func (idx Index) RequiredShaderPacks() []ShaderPack {
 // refreshes only the shader packs source from upstream when stale or missing, and falls back
 // to the cached Index when offline.
 func (c *Client) LoadOrRefreshShaderPacks(ctx context.Context) (Index, error) {
-	idx, loadErr := c.Load()
-	if idx.HasShaderPacksData() && idx.IsSourceFresh(sourceShaderPacks, time.Now().UTC(), c.freshnessTTL()) {
-		return idx, nil
-	}
-
-	refreshed, refreshErr := c.RefreshSources(ctx, SourceShaderPacks)
-	if refreshed.HasShaderPacksData() {
-		return refreshed, nil
-	}
-	if idx.HasShaderPacksData() {
-		return idx, nil
-	}
-	if refreshErr != nil {
-		return idx, refreshErr
-	}
-	return idx, loadErr
+	return c.loadOrRefreshSources(ctx, Index.HasShaderPacksData, func(idx Index, now time.Time, ttl time.Duration) SourceMask {
+		if idx.HasShaderPacksData() && idx.IsSourceFresh(sourceShaderPacks, now, ttl) {
+			return 0
+		}
+		return SourceShaderPacks
+	})
 }
 
 func (c *Client) fetchShaderPacksConditional(ctx context.Context, etag string) ([]ShaderPack, string, bool, error) {

@@ -69,25 +69,13 @@ func newDetailPreview(builder *gtk.Builder, openPath func(string) error, notifyT
 		notifyToast: notifyToast,
 	}
 
-	if obj := builder.GetObject("info_dialog"); obj != nil {
-		p.infoDialog = adw.PreferencesDialogNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("plan_warnings_bar"); obj != nil {
-		p.warningsBar = gtk.BoxNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("plan_warnings_box"); obj != nil {
-		p.warningsBox = gtk.BoxNewFromInternalPtr(obj.GoPointer())
-	}
+	p.infoDialog = getWidget(builder, "info_dialog", adw.PreferencesDialogNewFromInternalPtr)
+	p.warningsBar = getWidget(builder, "plan_warnings_bar", gtk.BoxNewFromInternalPtr)
+	p.warningsBox = getWidget(builder, "plan_warnings_box", gtk.BoxNewFromInternalPtr)
 
-	if obj := builder.GetObject("lbl_hook_badge"); obj != nil {
-		p.lblHookBadge = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("btn_existing_launch_opts"); obj != nil {
-		p.btnExistingOpts = gtk.MenuButtonNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("lbl_existing_launch_opts"); obj != nil {
-		p.lblExistingOpts = gtk.LabelNewFromInternalPtr(obj.GoPointer())
-	}
+	p.lblHookBadge = getWidget(builder, "lbl_hook_badge", gtk.LabelNewFromInternalPtr)
+	p.btnExistingOpts = getWidget(builder, "btn_existing_launch_opts", gtk.MenuButtonNewFromInternalPtr)
+	p.lblExistingOpts = getWidget(builder, "lbl_existing_launch_opts", gtk.LabelNewFromInternalPtr)
 	p.btnCopyExistingOpts = getButton(builder, "btn_copy_existing_launch_opts")
 	p.rowLaunchPreview = getExpanderRow(builder, "row_launch_preview")
 	p.rowPreviewDLLChain = getActionRow(builder, "row_preview_dll_chain")

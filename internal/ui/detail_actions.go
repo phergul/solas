@@ -184,7 +184,6 @@ func (d *Detail) confirmReplaceHook(existingOpts string) {
 		"%s currently has custom Steam launch options. A backup of localconfig.vdf will be created first.",
 		d.current.Game.Name,
 	)
-	dlg := adw.NewAlertDialog("Replace Steam Launch Options?", body)
 
 	extraBox := gtk.NewBox(gtk.OrientationVerticalValue, 8)
 	addCmdBlock := func(heading, cmd string) {
@@ -208,13 +207,8 @@ func (d *Detail) confirmReplaceHook(existingOpts string) {
 	}
 	addCmdBlock("Current Options", existingOpts)
 	addCmdBlock("Replacement", hookCmd)
-	dlg.SetExtraChild(&extraBox.Widget)
 
-	dlg.AddResponse("cancel", "Cancel")
-	dlg.AddResponse("replace", "Replace")
-	dlg.SetResponseAppearance("replace", adw.ResponseDestructiveValue)
-	dlg.SetDefaultResponse("cancel")
-	dlg.SetCloseResponse("cancel")
+	dlg := newConfirmDialog("Replace Steam Launch Options?", body, "replace", "Replace", adw.ResponseDestructiveValue, &extraBox.Widget)
 
 	d.replaceHookDialog = dlg
 	dlg.ConnectResponse(&d.cbReplaceHookResponse)
@@ -328,11 +322,7 @@ func (d *Detail) confirmPlayWithWarnings(hasPendingMods, hasDrift, needsSteamLin
 		)
 	}
 
-	dlg := adw.NewAlertDialog(heading, body)
-	dlg.AddResponse("cancel", "Cancel")
-	dlg.AddResponse("launch", "Launch Anyway")
-	dlg.SetDefaultResponse("cancel")
-	dlg.SetCloseResponse("cancel")
+	dlg := newConfirmDialog(heading, body, "launch", "Launch Anyway", adw.ResponseDefaultValue, nil)
 
 	d.playWarnDialog = dlg
 	dlg.ConnectResponse(&d.cbPlayWarnResponse)
@@ -350,12 +340,7 @@ func (d *Detail) confirmReset() {
 			d.current.Game.Name,
 		)
 	}
-	dlg := adw.NewAlertDialog("Reset Preferences?", body)
-	dlg.AddResponse("cancel", "Cancel")
-	dlg.AddResponse("reset", "Reset")
-	dlg.SetResponseAppearance("reset", adw.ResponseDestructiveValue)
-	dlg.SetDefaultResponse("cancel")
-	dlg.SetCloseResponse("cancel")
+	dlg := newConfirmDialog("Reset Preferences?", body, "reset", "Reset", adw.ResponseDestructiveValue, nil)
 
 	d.resetDialog = dlg
 	dlg.ConnectResponse(&d.cbResetResponse)
@@ -379,19 +364,9 @@ func (d *Detail) performReset() {
 		d.cfgCache = make(map[string]config.GameConfig)
 	}
 	d.cfgCache[d.current.Game.AppID] = d.currentCfg
-	resolved, _ := d.current.Analysis.ResolveTarget("")
-	if resolved.PrimaryRelExe != d.current.Analysis.PrimaryRelExe || resolved.Arch != d.current.Analysis.Arch {
-		d.current.Analysis = resolved
-		if d.catalogIdx.HasRenoDXData() {
-			g := d.current.Game
-			d.current.RenoDX = d.catalogIdx.MatchGame(g.AppID, g.Name, g.InstallDir, resolved)
-		}
-		if d.catalogIdx.HasLumaData() {
-			g := d.current.Game
-			d.current.Luma = d.catalogIdx.MatchLumaGame(g.AppID, g.Name, g.InstallDir, resolved)
-		}
+	if d.resolveCurrentTargetExe("") {
 		if d.onAnalysisUpdated != nil {
-			d.onAnalysisUpdated(d.current.Game.AppID, resolved)
+			d.onAnalysisUpdated(d.current.Game.AppID, d.current.Analysis)
 		}
 		d.populateHeroBadges(d.current)
 	}

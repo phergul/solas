@@ -3,12 +3,10 @@ package main
 import (
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/phergul/solas/internal/catalog"
-	"github.com/phergul/solas/internal/fetch"
+	"github.com/phergul/solas/internal/app"
 )
 
 const shadersInstallExample = `solas shaders install SweetFX
@@ -32,51 +30,12 @@ func newShadersInstallCmd(opts *cliOptions) *cobra.Command {
 			out := cmd.OutOrStdout()
 			defer initCLILogging()()
 
-			store, err := openShaderStore(shadersDir)
-			if err != nil {
-				return runtimeErr("%v", err)
-			}
-
 			ctx, stop := cliContext()
 			defer stop()
-			idx, err := loadShaderCatalog(ctx, refresh)
-			if err != nil && !idx.HasShaderPacksData() {
-				return runtimeErr("load shader catalog: %v", err)
-			}
 
-			packs := make([]catalog.ShaderPack, 0, len(args))
-			seenPacks := make(map[string]bool, len(args))
-			for _, query := range args {
-				pack, ok := idx.FindShaderPack(query)
-				if !ok {
-					return runtimeErr("unknown shader pack %q (run 'solas shaders list' to see available packs)", query)
-				}
-				packKey := strings.ToLower(pack.ID)
-				if seenPacks[packKey] {
-					continue
-				}
-				seenPacks[packKey] = true
-				packs = append(packs, pack)
-			}
-
-			allResults := make([]fetch.ShaderInstallResult, 0, len(packs))
-			resIdxByID := make(map[string]int, len(packs))
-			for _, pack := range packs {
-				results, err := store.InstallWithRequired(ctx, pack, idx.ShaderPacks)
-				if err != nil {
-					return runtimeErr("%s: %v", pack.Name, err)
-				}
-				for _, r := range results {
-					rk := strings.ToLower(r.Pack.ID)
-					if existingIdx, dup := resIdxByID[rk]; dup {
-						if r.Changed {
-							allResults[existingIdx] = r
-						}
-						continue
-					}
-					resIdxByID[rk] = len(allResults)
-					allResults = append(allResults, r)
-				}
+			allResults, err := app.InstallShaderPacks(ctx, shadersDir, args, refresh)
+			if err != nil {
+				return runtimeErr("%v", err)
 			}
 
 			if asJSON {
@@ -119,61 +78,9 @@ func newShadersRemoveCmd(opts *cliOptions) *cobra.Command {
 			out := cmd.OutOrStdout()
 			defer initCLILogging()()
 
-			store, err := openShaderStore(shadersDir)
+			results, err := app.RemoveShaderPacks(shadersDir, args)
 			if err != nil {
 				return runtimeErr("%v", err)
-			}
-
-			installed, err := store.ListInstalled()
-			if err != nil {
-				return runtimeErr("%v", err)
-			}
-
-			type removeTarget struct {
-				id   string
-				name string
-			}
-			targets := make([]removeTarget, 0, len(args))
-			seenIDs := make(map[string]bool, len(args))
-			for _, query := range args {
-				trimmed := strings.TrimSpace(query)
-				if trimmed == "" {
-					return runtimeErr("%v: empty pack ID", fetch.ErrShaderPackNotInstalled)
-				}
-				var matched *fetch.InstalledShaderPack
-				for i := range installed {
-					if strings.EqualFold(installed[i].ID, trimmed) || strings.EqualFold(installed[i].Name, trimmed) {
-						matched = &installed[i]
-						break
-					}
-				}
-				if matched == nil {
-					return runtimeErr("%v: %s", fetch.ErrShaderPackNotInstalled, trimmed)
-				}
-				key := strings.ToLower(matched.ID)
-				if seenIDs[key] {
-					continue
-				}
-				seenIDs[key] = true
-				targets = append(targets, removeTarget{id: matched.ID, name: matched.Name})
-			}
-
-			type removeResult struct {
-				ID           string `json:"id"`
-				Name         string `json:"name"`
-				RemovedFiles int    `json:"removed_files"`
-			}
-			results := make([]removeResult, 0, len(targets))
-			for _, target := range targets {
-				removed, err := store.Remove(target.id)
-				if err != nil {
-					return runtimeErr("%v", err)
-				}
-				results = append(results, removeResult{
-					ID:           target.id,
-					Name:         target.name,
-					RemovedFiles: removed,
-				})
 			}
 
 			if asJSON {
@@ -211,21 +118,16 @@ func newShadersUpdateCmd(opts *cliOptions) *cobra.Command {
 			errOut := cmd.ErrOrStderr()
 			defer initCLILogging()()
 
-			store, err := openShaderStore(shadersDir)
-			if err != nil {
-				return runtimeErr("%v", err)
-			}
-
 			ctx, stop := cliContext()
 			defer stop()
-			idx, catErr := loadShaderCatalog(ctx, refresh)
+
+			summary, catErr, err := app.UpdateShaderPacks(ctx, shadersDir, refresh)
 			if catErr != nil {
 				slog.Warn("failed to refresh shader catalog during update", "err", catErr)
 				if !asJSON {
 					printWarning(errOut, cmd.CommandPath(), opts.style(errOut), "catalog refresh failed (%v); using installed metadata", catErr)
 				}
 			}
-			summary, err := store.UpdateAll(ctx, idx.ShaderPacks)
 			if err != nil {
 				return runtimeErr("%v", err)
 			}

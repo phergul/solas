@@ -1,18 +1,14 @@
 package apply
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // ManifestVersion is the schema version stored in backup manifest.json files.
@@ -65,19 +61,16 @@ type Manifest struct {
 
 // DefaultBackupsDir returns ~/.local/share/solas/backups (respecting XDG_DATA_HOME).
 func DefaultBackupsDir() (string, error) {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && filepath.IsAbs(xdg) {
-		return filepath.Join(xdg, "solas", "backups"), nil
+	base, err := safeio.XDGDataHome()
+	if err != nil {
+		return "", err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", fmt.Errorf("resolve user home directory: %w", err)
-	}
-	return filepath.Join(home, ".local", "share", "solas", "backups"), nil
+	return filepath.Join(base, "solas", "backups"), nil
 }
 
 // BackupDir returns the validated backup directory path for appID under baseDir.
 func BackupDir(baseDir, appID string) (string, error) {
-	id, err := config.ValidateAppID(appID)
+	id, err := safeio.ValidateAppID(appID)
 	if err != nil {
 		return "", err
 	}
@@ -99,16 +92,13 @@ func LoadManifest(baseDir, appID string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotApplied
-		}
-		return nil, fmt.Errorf("read backup manifest %s: %w", path, err)
-	}
 	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("parse backup manifest %s: %w", path, err)
+	exists, err := safeio.ReadJSON(path, &m)
+	if err != nil {
+		return nil, fmt.Errorf("load backup manifest %s: %w", path, err)
+	}
+	if !exists {
+		return nil, ErrNotApplied
 	}
 	if err := validateManifest(&m, appID); err != nil {
 		return nil, fmt.Errorf("invalid backup manifest %s: %w", path, err)
@@ -120,12 +110,12 @@ func validateManifest(m *Manifest, expectedAppID string) error {
 	if m.Version < 1 || m.Version > ManifestVersion {
 		return fmt.Errorf("unsupported version %d", m.Version)
 	}
-	expectedID, err := config.ValidateAppID(expectedAppID)
+	expectedID, err := safeio.ValidateAppID(expectedAppID)
 	if err != nil {
 		return err
 	}
 	if m.AppID != "" {
-		manifestID, err := config.ValidateAppID(m.AppID)
+		manifestID, err := safeio.ValidateAppID(m.AppID)
 		if err != nil {
 			return err
 		}
@@ -173,17 +163,15 @@ func SaveManifest(baseDir string, m Manifest) error {
 	if m.Version == 0 {
 		m.Version = ManifestVersion
 	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal backup manifest: %w", err)
+	if err := safeio.WriteJSONAtomic(path, m, 0o644); err != nil {
+		return fmt.Errorf("save backup manifest: %w", err)
 	}
-	data = append(data, '\n')
-	return config.WriteFileAtomic(path, data, 0o644)
+	return nil
 }
 
 func validateRelFilename(name string) (string, error) {
 	trimmed := strings.TrimSpace(name)
-	if !config.IsValidFilename(trimmed) {
+	if !safeio.IsValidFilename(trimmed) {
 		return "", fmt.Errorf("invalid target filename %q", name)
 	}
 	return trimmed, nil
@@ -196,45 +184,9 @@ func copyFileAtomic(srcPath, dstPath string, perm os.FileMode) (string, error) {
 	}
 	defer src.Close()
 
-	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("create directory %s: %w", dir, err)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".solas-copy-*.tmp")
+	sha, _, err := safeio.WriteReaderAtomic(dstPath, src, perm)
 	if err != nil {
-		return "", fmt.Errorf("create temp file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), src); err != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("copy %s to %s: %w", srcPath, dstPath, err)
 	}
-	if perm == 0 {
-		perm = 0o644
-	}
-	if err := tmp.Chmod(perm); err != nil && !config.IsUnsupportedChmodErr(err) {
-		_ = tmp.Close()
-		return "", fmt.Errorf("chmod %s: %w", dstPath, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("sync %s: %w", dstPath, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close %s: %w", dstPath, err)
-	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
-		return "", fmt.Errorf("commit %s: %w", dstPath, err)
-	}
-	cleanup = false
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sha, nil
 }

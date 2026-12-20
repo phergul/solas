@@ -9,8 +9,9 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
-	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 func (c *detailControls) refreshRenoDXData(configuredAddon string, match *catalog.RenoDXMatch) {
@@ -139,68 +140,51 @@ func (c *detailControls) updateLumaRowSubtitle(enabled bool) {
 	}
 }
 
-func (c *detailControls) syncModSensitivity() {
-	specialKActive := c.isSpecialKActive()
-	if c.rowModOptiScaler != nil {
-		optiActive := c.isOptiScalerActive()
-		altProxy := c.rowModAltProxy != nil && c.rowModAltProxy.GetActive()
-		isNVIDIA := c.hostInfo.GPUVendor == host.GPUNVIDIA
-		dlssSpoof := !isNVIDIA && c.rowModOptiScalerNVAPI != nil && c.rowModOptiScalerNVAPI.GetActive()
+func (c *detailControls) currentModsSelection() config.ModsConfig {
+	mods := config.ModsConfig{
+		ReShade:    c.userReShadeMode,
+		RenoDX:     c.isRenoDXActive(),
+		Luma:       c.isLumaActive(),
+		OptiScaler: c.isOptiScalerActive(),
+		SpecialK:   c.isSpecialKActive(),
+	}
+	if c.rowModAltProxy != nil {
+		mods.AltProxyFallback = c.rowModAltProxy.GetActive()
+	}
+	if c.rowModOptiScalerNVAPI != nil {
+		mods.DLSSSpoofing = c.rowModOptiScalerNVAPI.GetActive()
+	}
+	return mods
+}
 
-		if optiActive {
-			var subParts []string
-			if specialKActive {
-				subParts = append(subParts, "Chained via winmm.dll (under Special K)")
-			} else if altProxy {
-				subParts = append(subParts, "Alt proxy (winmm.dll)")
-			}
-			if dlssSpoof {
-				subParts = append(subParts, "NVAPI spoofing")
-			}
-			if len(subParts) == 0 {
-				c.rowModOptiScaler.SetSubtitle("Configure upscaler in-game (Insert)")
-			} else {
-				c.rowModOptiScaler.SetSubtitle(strings.Join(subParts, ", "))
-			}
-		} else {
-			c.rowModOptiScaler.SetSubtitle("Upscaler bridge (DLSS / FSR / XeSS)")
-		}
+func (c *detailControls) syncModSensitivity() {
+	mods := c.currentModsSelection()
+	state := planner.EvaluateMods(mods, c.currentAnalysis, c.hostInfo)
+
+	if c.rowModOptiScaler != nil {
+		c.rowModOptiScaler.SetSubtitle(state.OptiScalerSubtitle)
 		if c.rowModAltProxy != nil {
-			c.rowModAltProxy.SetSensitive(optiActive && !specialKActive)
+			c.rowModAltProxy.SetSensitive(state.AltProxySensitive)
 		}
 		if c.rowModOptiScalerNVAPI != nil {
-			if isNVIDIA {
+			if !state.DLSSSpoofAllowed {
 				c.rowModOptiScalerNVAPI.SetActive(false)
 				c.rowModOptiScalerNVAPI.SetSensitive(false)
-				c.rowModOptiScalerNVAPI.SetSubtitle("Not needed on NVIDIA GPUs (native NVAPI and DLSS available)")
 			} else {
-				c.rowModOptiScalerNVAPI.SetSensitive(optiActive)
-				if c.currentDLSSOnly {
-					c.rowModOptiScalerNVAPI.SetSubtitle("Recommended (DLSS-only game): PROTON_FORCE_NVAPI=1 + bundled fakenvapi")
-				} else {
-					c.rowModOptiScalerNVAPI.SetSubtitle("PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games")
-				}
+				c.rowModOptiScalerNVAPI.SetSensitive(mods.OptiScaler)
 			}
+			c.rowModOptiScalerNVAPI.SetSubtitle(state.DLSSSpoofSubtitle)
 		}
 	}
 
-	renodxActive := c.isRenoDXActive()
-	lumaActive := c.isLumaActive()
-	c.updateRenoDXRowSubtitle(renodxActive)
-	c.updateLumaRowSubtitle(lumaActive)
+	c.updateRenoDXRowSubtitle(mods.RenoDX)
+	c.updateLumaRowSubtitle(mods.Luma)
 
 	if c.rowModReShade != nil {
-		if renodxActive || lumaActive {
+		if state.ReShadeForcedAddon {
 			c.rowModReShade.SetSelected(reshadeIndexAddon)
 			c.rowModReShade.SetSensitive(false)
-			switch {
-			case renodxActive && lumaActive:
-				c.rowModReShade.SetSubtitle("Addon Support required by RenoDX and Luma")
-			case lumaActive:
-				c.rowModReShade.SetSubtitle("Addon Support required by Luma")
-			default:
-				c.rowModReShade.SetSubtitle("Addon Support required by RenoDX")
-			}
+			c.rowModReShade.SetSubtitle("Addon Support required by " + state.ReShadeForcedBy)
 		} else {
 			c.rowModReShade.SetSelected(reshadeModeToIndex(c.userReShadeMode))
 			c.rowModReShade.SetSensitive(true)
@@ -283,7 +267,7 @@ func (c *detailControls) populateTargetExe(selectedRel string, analysis inspect.
 	c.targetExeRadios = nil
 	clear(c.targetExeByPtr)
 
-	selectedRel = config.NormalizeRelPath(selectedRel)
+	selectedRel = safeio.NormalizeRelPath(selectedRel)
 	c.userTargetExeOverride = selectedRel
 	show := len(analysis.Candidates) > 1 || selectedRel != ""
 	c.rowModTargetExe.SetVisible(show)
@@ -390,7 +374,7 @@ func (c *detailControls) syncTargetExeSubtitle(selectedRel string) {
 	if c.rowModTargetExe == nil {
 		return
 	}
-	selectedRel = config.NormalizeRelPath(selectedRel)
+	selectedRel = safeio.NormalizeRelPath(selectedRel)
 	if c.btnTargetExeReset != nil {
 		c.btnTargetExeReset.SetVisible(selectedRel != "")
 	}

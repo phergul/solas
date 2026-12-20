@@ -64,46 +64,35 @@ func (idx Index) NewRenoDXMatcher() *RenoDXMatcher {
 	m.byModSlug = make(map[string][]int, len(idx.RenoDX)*2)
 	m.byAllModStem = make(map[string][]int, len(idx.RenoDX))
 
-	appendIdx := func(dst map[string][]int, key string, idxVal int) {
-		if key == "" {
-			return
-		}
-		cur := dst[key]
-		if len(cur) > 0 && cur[len(cur)-1] == idxVal {
-			return
-		}
-		dst[key] = append(cur, idxVal)
-	}
-
 	for i, mod := range idx.RenoDX {
 		var stem64, stem32 string
 		if mod.Addon64 != "" {
 			stem64 = addonStemSlug(mod.Addon64)
-			appendIdx(m.byAllModStem, stem64, i)
+			appendUniqueIdx(m.byAllModStem, stem64, i)
 		}
 		if mod.Addon32 != "" {
 			stem32 = addonStemSlug(mod.Addon32)
-			appendIdx(m.byAllModStem, stem32, i)
+			appendUniqueIdx(m.byAllModStem, stem32, i)
 		}
 		if mod.Generic {
 			continue
 		}
 		if mod.SteamAppID != "" {
-			appendIdx(m.byAppID, mod.SteamAppID, i)
+			appendUniqueIdx(m.byAppID, mod.SteamAppID, i)
 		}
 		for _, alias := range splitGameAliases(mod.GameName) {
 			strict := normalizeStrictTitle(alias)
 			canon := normalizeCanonicalFromStrict(strict)
 			edition := normalizeEditionStrippedFromCanon(alias, canon)
-			appendIdx(m.byStrict, strict, i)
-			appendIdx(m.byCanonical, canon, i)
-			appendIdx(m.byEdition, edition, i)
-			appendIdx(m.byModSlug, compactSlug(strict), i)
-			appendIdx(m.byModSlug, compactSlug(canon), i)
-			appendIdx(m.byModSlug, compactSlug(edition), i)
+			appendUniqueIdx(m.byStrict, strict, i)
+			appendUniqueIdx(m.byCanonical, canon, i)
+			appendUniqueIdx(m.byEdition, edition, i)
+			appendUniqueIdx(m.byModSlug, compactSlug(strict), i)
+			appendUniqueIdx(m.byModSlug, compactSlug(canon), i)
+			appendUniqueIdx(m.byModSlug, compactSlug(edition), i)
 		}
-		appendIdx(m.byModSlug, stem64, i)
-		appendIdx(m.byModSlug, stem32, i)
+		appendUniqueIdx(m.byModSlug, stem64, i)
+		appendUniqueIdx(m.byModSlug, stem32, i)
 	}
 
 	return m

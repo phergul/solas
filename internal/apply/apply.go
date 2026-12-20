@@ -15,6 +15,7 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 var (
@@ -189,15 +190,10 @@ func OpenManager(opts ManagerOptions) (*Manager, error) {
 	return NewManager(backupsDir, shadersDir, registry), nil
 }
 
-// DefaultManager constructs a Manager using standard XDG directories and fetch.DefaultClient.
-func DefaultManager() (*Manager, error) {
-	return OpenManager(ManagerOptions{})
-}
-
 // Apply resolves artifacts, records an atomic backup manifest FIRST, deploys planned DLLs
 // and INI patches atomically into TargetDir, and surgically updates Proton prefix user.reg.
 func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
-	appID, err := config.ValidateAppID(req.AppID)
+	appID, err := safeio.ValidateAppID(req.AppID)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -209,7 +205,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	defer unlock()
 
 	targetDir := filepath.Clean(strings.TrimSpace(req.TargetDir))
-	if targetDir == "" || targetDir == "." {
+	if targetDir == "." {
 		return ApplyResult{}, fmt.Errorf("%w: target directory is empty", ErrInvalidTargetDir)
 	}
 	if fi, statErr := os.Stat(targetDir); statErr != nil || !fi.IsDir() {
@@ -411,7 +407,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		}
 	}
 	if userRegPlan.writeNeeded {
-		if err := config.WriteFileAtomic(userRegPlan.path, []byte(userRegPlan.patchedContent), userRegPlan.perm); err != nil {
+		if err := safeio.WriteFileAtomic(userRegPlan.path, []byte(userRegPlan.patchedContent), userRegPlan.perm); err != nil {
 			return m.rollbackIfFresh(appID, prevManifest, fmt.Errorf("write %s: %w", userRegPlan.path, err))
 		}
 		res.UserRegUpdated = true

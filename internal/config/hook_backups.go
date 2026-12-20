@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // HookBackupsPath returns the path to the persisted pre-hook Steam LaunchOptions map.
@@ -45,17 +47,15 @@ func (s *Store) writeHookBackups(backups map[string]string) error {
 		}
 		return nil
 	}
-	data, err := json.MarshalIndent(backups, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal steam hook backups: %w", err)
+	if err := safeio.WriteJSONAtomic(path, backups, 0o600); err != nil {
+		return fmt.Errorf("write steam hook backups: %w", err)
 	}
-	data = append(data, '\n')
-	return WriteFileAtomic(path, data, 0o600)
+	return nil
 }
 
 // LoadHookBackup returns the saved pre-hook Steam LaunchOptions for appID, if any.
 func (s *Store) LoadHookBackup(appID string) (string, bool, error) {
-	id, err := ValidateAppID(appID)
+	id, err := safeio.ValidateAppID(appID)
 	if err != nil {
 		return "", false, err
 	}
@@ -70,7 +70,7 @@ func (s *Store) LoadHookBackup(appID string) (string, bool, error) {
 // SaveHookBackup records the previous Steam LaunchOptions for appID so unhooking can restore them.
 // Passing empty launchOptions deletes any existing entry for appID.
 func (s *Store) SaveHookBackup(appID, launchOptions string) error {
-	id, err := ValidateAppID(appID)
+	id, err := safeio.ValidateAppID(appID)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func (s *Store) SaveHookBackup(appID, launchOptions string) error {
 		return s.DeleteHookBackup(id)
 	}
 
-	unlock, err := AcquireFileLock(s.hookBackupsLockPath())
+	unlock, err := safeio.AcquireFileLock(s.hookBackupsLockPath())
 	if err != nil {
 		return err
 	}
@@ -98,12 +98,12 @@ func (s *Store) SaveHookBackup(appID, launchOptions string) error {
 
 // DeleteHookBackup removes the saved pre-hook LaunchOptions entry for appID.
 func (s *Store) DeleteHookBackup(appID string) error {
-	id, err := ValidateAppID(appID)
+	id, err := safeio.ValidateAppID(appID)
 	if err != nil {
 		return err
 	}
 
-	unlock, err := AcquireFileLock(s.hookBackupsLockPath())
+	unlock, err := safeio.AcquireFileLock(s.hookBackupsLockPath())
 	if err != nil {
 		return err
 	}
@@ -118,31 +118,4 @@ func (s *Store) DeleteHookBackup(appID string) error {
 	}
 	delete(backups, id)
 	return s.writeHookBackups(backups)
-}
-
-// LoadHookBackup reads appID's saved pre-hook LaunchOptions from the default XDG store.
-func LoadHookBackup(appID string) (string, bool, error) {
-	s, err := DefaultStore()
-	if err != nil {
-		return "", false, err
-	}
-	return s.LoadHookBackup(appID)
-}
-
-// SaveHookBackup saves appID's pre-hook LaunchOptions to the default XDG store.
-func SaveHookBackup(appID, launchOptions string) error {
-	s, err := DefaultStore()
-	if err != nil {
-		return err
-	}
-	return s.SaveHookBackup(appID, launchOptions)
-}
-
-// DeleteHookBackup deletes appID's saved pre-hook LaunchOptions from the default XDG store.
-func DeleteHookBackup(appID string) error {
-	s, err := DefaultStore()
-	if err != nil {
-		return err
-	}
-	return s.DeleteHookBackup(appID)
 }

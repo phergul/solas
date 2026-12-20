@@ -34,7 +34,6 @@ type detailControls struct {
 	currentAppID       string
 	currentAnalysis    inspect.Analysis
 	currentArch        inspect.Arch
-	currentDLSSOnly    bool
 	currentRenoDX      *catalog.RenoDXMatch
 	userRenoDXOverride string
 	renodxOptions      []catalog.RenoDXOption

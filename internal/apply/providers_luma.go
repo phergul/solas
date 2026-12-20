@@ -89,48 +89,29 @@ func appendLumaBundleFiles(dst []ResolvedFile, providerID string, bundle fetch.L
 }
 
 func (p *LumaProvider) resolveSpec(ctx context.Context, match *catalog.LumaMatch, file planner.PlannedFile) (fetch.ArtifactSpec, error) {
-	if strings.ContainsAny(file.Filename, "*?") {
-		return fetch.ArtifactSpec{}, fmt.Errorf("%w: no matched Luma release archive configured", ErrArtifactUnavailable)
+	var matchName, matchURL, matchSHA string
+	if match != nil {
+		matchName = match.AssetName
+		matchURL = match.DownloadURL
+		matchSHA = match.SHA256
 	}
-
-	if p.Spec != nil {
-		spec := *p.Spec
-		if strings.TrimSpace(spec.Name) == "" {
-			spec.Name = file.Filename
-		}
-		return spec, nil
-	}
-
-	var downloadURL, sha256Hex string
-	if match != nil && strings.EqualFold(match.AssetName, file.Filename) {
-		downloadURL = match.DownloadURL
-		sha256Hex = match.SHA256
-	}
-
-	if downloadURL == "" && p.Catalog != nil {
-		idx, loadErr := p.Catalog.Load()
-		if loadErr == nil {
-			if asset, ok := idx.ResolveLumaAsset(file.Filename); ok {
-				downloadURL = asset.DownloadURL
-				sha256Hex = asset.SHA256
-			}
-		}
-		if downloadURL == "" {
-			now := time.Now().UTC()
-			ttl := catalogFreshnessTTL(p.Catalog)
-			fresh := loadErr == nil &&
-				idx.HasLumaData() &&
-				idx.IsSourceFresh("luma", now, ttl)
-			if !fresh {
-				if refreshed, _ := p.Catalog.RefreshSources(ctx, catalog.SourceLuma); refreshed.HasLumaData() {
-					if asset, ok := refreshed.ResolveLumaAsset(file.Filename); ok {
-						downloadURL = asset.DownloadURL
-						sha256Hex = asset.SHA256
-					}
-				}
-			}
-		}
-	}
-
-	return fetch.LumaSpec(file.Filename, downloadURL, sha256Hex)
+	return resolveCatalogAssetSpec(ctx, catalogAssetSpecParams{
+		wildcardErrMsg: "no matched Luma release archive configured",
+		spec:           p.Spec,
+		catalog:        p.Catalog,
+		filename:       file.Filename,
+		matchName:      matchName,
+		matchURL:       matchURL,
+		matchSHA:       matchSHA,
+		refreshMask:    catalog.SourceLuma,
+		hasData:        func(idx catalog.Index) bool { return idx.HasLumaData() },
+		isFresh: func(idx catalog.Index, now time.Time, ttl time.Duration) bool {
+			return idx.IsSourceFresh("luma", now, ttl)
+		},
+		resolveAsset: func(idx catalog.Index, name string) (string, string, bool) {
+			asset, ok := idx.ResolveLumaAsset(name)
+			return asset.DownloadURL, asset.SHA256, ok
+		},
+		buildSpec: fetch.LumaSpec,
+	})
 }

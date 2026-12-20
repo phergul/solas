@@ -129,12 +129,16 @@
   color: var(--error-color);
 }
 
-menubutton.custom-opts-button > button {
+menubutton.custom-opts-button > button,
+menubutton.drift-pill-button > button {
   min-height: 0;
   min-width: 0;
   padding: 2px 9px;
   border-radius: 999px;
   font-weight: 600;
+}
+
+menubutton.custom-opts-button > button {
   background-color: color-mix(in srgb, var(--accent-color) 16%, transparent);
   color: var(--accent-color);
 }
@@ -149,11 +153,6 @@ menubutton.custom-opts-button > button:active {
 }
 
 menubutton.drift-pill-button > button {
-  min-height: 0;
-  min-width: 0;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-weight: 600;
   background-color: color-mix(in srgb, var(--error-color) 16%, transparent);
   color: var(--error-color);
 }

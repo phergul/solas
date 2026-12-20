@@ -640,7 +640,7 @@ func TestEvaluateTweaksImplicationsHostGatingAndGPUHints(t *testing.T) {
 	// Wayland HDR implies wayland_driver, proton_hdr, dxvk_hdr while keeping UserValue false.
 	cfg := config.DefaultGameConfig("1091500")
 	cfg.SetTweak("hdr_mode", "wayland")
-	states := EvaluateTweaks(reg, cfg, waylandHost, inspect.Analysis{})
+	states := EvaluateTweaks(reg, cfg, waylandHost)
 
 	for _, id := range []string{"wayland_driver", "proton_hdr", "dxvk_hdr"} {
 		st := states[id]
@@ -671,7 +671,7 @@ func TestEvaluateTweaksImplicationsHostGatingAndGPUHints(t *testing.T) {
 		GPUVendor: host.GPUAMD,
 		Binaries:  map[string]bool{"gamescope": false},
 	}
-	x11States := EvaluateTweaks(reg, cfg, x11Host, inspect.Analysis{})
+	x11States := EvaluateTweaks(reg, cfg, x11Host)
 	if hdr := x11States["hdr_mode"]; hdr.Available || !strings.Contains(hdr.Subtitle, "Warning:") || !strings.Contains(hdr.Subtitle, "X11") {
 		t.Errorf("X11 hdr_mode state = %+v, want warning mentioning X11", hdr)
 	}
@@ -682,7 +682,7 @@ func TestEvaluateTweaksImplicationsHostGatingAndGPUHints(t *testing.T) {
 	// Gamescope HDR implies gamescope, gamescope.hdr, dxvk_hdr.
 	gsCfg := config.DefaultGameConfig("1091500")
 	gsCfg.SetTweak("hdr_mode", "gamescope")
-	gsStates := EvaluateTweaks(reg, gsCfg, waylandHost, inspect.Analysis{})
+	gsStates := EvaluateTweaks(reg, gsCfg, waylandHost)
 	for _, id := range []string{"gamescope", "gamescope.hdr", "dxvk_hdr"} {
 		st := gsStates[id]
 		if st.EffectiveValue != true || !st.Implied || !strings.Contains(st.Subtitle, "Gamescope HDR") {
@@ -942,5 +942,43 @@ func TestBuildForRunMatchesBuildAcrossMatrix(t *testing.T) {
 	fastCustom := BuildForRunWithRegistry(reg, customCfg)
 	if !reflect.DeepEqual(fastCustom.Env, fullCustom.Env) {
 		t.Errorf("BuildForRunWithRegistry Env=%v != %v", fastCustom.Env, fullCustom.Env)
+	}
+}
+
+func TestEvaluateModsAndTargetDirChange(t *testing.T) {
+	amd := host.Info{GPUVendor: host.GPUAMD}
+	nv := host.Info{GPUVendor: host.GPUNVIDIA}
+	dlssOnly := inspect.Analysis{Upscalers: []inspect.Upscaler{inspect.UpscalerDLSS}}
+
+	// Special K forces OptiScaler onto winmm.dll and disables AltProxy toggle.
+	st := EvaluateMods(config.ModsConfig{OptiScaler: true, SpecialK: true, DLSSSpoofing: true, RenoDX: true, Luma: true}, dlssOnly, amd)
+	if !st.AltProxyForced || st.AltProxySensitive {
+		t.Errorf("expected AltProxyForced=true AltProxySensitive=false, got %+v", st)
+	}
+	if !st.DLSSSpoofAllowed || !st.DLSSSpoofEffective {
+		t.Errorf("expected DLSS spoof allowed+effective on AMD, got %+v", st)
+	}
+	if !st.ReShadeForcedAddon || st.ReShadeForcedBy != "RenoDX and Luma" {
+		t.Errorf("expected ReShade forced by RenoDX and Luma, got %+v", st)
+	}
+
+	// NVIDIA disables DLSS spoofing regardless of toggle.
+	stNV := EvaluateMods(config.ModsConfig{OptiScaler: true, DLSSSpoofing: true}, dlssOnly, nv)
+	if stNV.DLSSSpoofAllowed || stNV.DLSSSpoofEffective {
+		t.Errorf("expected DLSS spoof disabled on NVIDIA, got %+v", stNV)
+	}
+
+	// HasTargetDirChanged detects clean path inequality only when applied with file mods.
+	cfg := config.DefaultGameConfig("1091500")
+	cfg.Mods.ReShade = config.ReShadeStandard
+	plan := Build(cfg, inspect.Analysis{Arch: inspect.ArchX64})
+	if !plan.HasTargetDirChanged(true, "/games/a/bin", "/games/a/bin/x64") {
+		t.Errorf("expected target dir change to be detected")
+	}
+	if plan.HasTargetDirChanged(true, "/games/a/bin/", "/games/a/bin") {
+		t.Errorf("equivalent clean paths should not report target dir change")
+	}
+	if plan.HasTargetDirChanged(false, "/games/a/bin", "/games/a/bin/x64") {
+		t.Errorf("unapplied plan should not report target dir change")
 	}
 }

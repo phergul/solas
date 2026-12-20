@@ -3,10 +3,12 @@ package planner
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
+	"github.com/phergul/solas/internal/tweaks"
 )
 
 // MergeWineDLLOverrides merges two semicolon-separated WINEDLLOVERRIDES strings by
@@ -82,13 +84,13 @@ func (p Plan) EffectiveCommand(baseCmd []string) []string {
 func (p Plan) CommandPreview() string {
 	var parts []string
 	for _, k := range p.EnvKeys() {
-		parts = append(parts, k+"="+config.QuoteShellWord(p.Env[k]))
+		parts = append(parts, k+"="+safeio.QuoteShellWord(p.Env[k]))
 	}
 	for _, tok := range p.EffectiveCommand(nil) {
 		if tok == "%command%" {
 			parts = append(parts, tok)
 		} else {
-			parts = append(parts, config.QuoteShellWord(tok))
+			parts = append(parts, safeio.QuoteShellWord(tok))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -134,9 +136,9 @@ func (p Plan) Summary() string {
 		parts = append(parts, fmt.Sprintf("%d env vars", envCount))
 	}
 
+	reg := tweaks.Default()
 	for _, tok := range p.Wrappers {
-		switch tok {
-		case "gamescope", "gamemoderun", "mangohud":
+		if reg.IsKnownWrapper(tok) {
 			parts = append(parts, tok)
 		}
 	}
@@ -279,6 +281,20 @@ func (p Plan) HasPendingChanges(applied bool, appliedSignature, appliedSummary s
 	}
 	plannedSummary := p.DLLChainSummary()
 	return appliedSummary != "" && plannedSummary != "" && appliedSummary != plannedSummary
+}
+
+// HasTargetDirChanged reports whether an applied deployment targets a different directory
+// than the currently planned target directory (for example after switching TargetExe).
+func (p Plan) HasTargetDirChanged(applied bool, appliedTargetDir, plannedTargetDir string) bool {
+	if !applied || !p.HasFileMods() {
+		return false
+	}
+	appliedDir := strings.TrimSpace(appliedTargetDir)
+	plannedDir := strings.TrimSpace(plannedTargetDir)
+	if appliedDir == "" || plannedDir == "" {
+		return false
+	}
+	return filepath.Clean(appliedDir) != filepath.Clean(plannedDir)
 }
 
 func dllOverrideName(filename string) string {

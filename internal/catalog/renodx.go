@@ -83,8 +83,7 @@ func (idx Index) ResolveRenoDXAddon(addonName string) (RenoDXAsset, bool) {
 	var snapshotAsset *RenoDXAsset
 	for i := range idx.RenoDXAssets {
 		if strings.EqualFold(idx.RenoDXAssets[i].Name, want) {
-			a := idx.RenoDXAssets[i]
-			snapshotAsset = &a
+			snapshotAsset = new(idx.RenoDXAssets[i])
 			break
 		}
 	}

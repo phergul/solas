@@ -26,10 +26,8 @@ type RegistryOptions struct {
 	ReShadeAddonSpec     *fetch.ArtifactSpec
 	OptiScalerSpec       *fetch.ArtifactSpec
 	SpecialKSpec         *fetch.ArtifactSpec
-	RenoDXSpec           *fetch.ArtifactSpec
 	LumaSpec             *fetch.ArtifactSpec
 	D3DCompiler47X64Spec *fetch.ArtifactSpec
-	D3DCompiler47X86Spec *fetch.ArtifactSpec
 	LocalOverrides       map[string]string
 }
 
@@ -59,7 +57,6 @@ func NewDefaultRegistry(opts RegistryOptions) *Registry {
 		&RenoDXProvider{
 			Client:  opts.Client,
 			Catalog: opts.Catalog,
-			Spec:    opts.RenoDXSpec,
 		},
 		&LumaProvider{
 			Client:  opts.Client,
@@ -75,7 +72,6 @@ func NewDefaultRegistry(opts RegistryOptions) *Registry {
 		&D3DCompilerProvider{
 			Client:  opts.Client,
 			X64Spec: opts.D3DCompiler47X64Spec,
-			X86Spec: opts.D3DCompiler47X86Spec,
 		},
 	)
 	reg.LocalOverrides = opts.LocalOverrides
@@ -378,55 +374,19 @@ func (p *OptiScalerProvider) resolveBundle(ctx context.Context, arch inspect.Arc
 }
 
 func (p *OptiScalerProvider) resolveSpec(ctx context.Context) (fetch.ArtifactSpec, error) {
-	if p.Spec != nil {
-		return *p.Spec, nil
-	}
-
-	// Honor explicit environment overrides even when catalog is unavailable.
-	if envSpec, err := fetch.OptiScalerSpec(p.Version, "", ""); err == nil &&
-		(envSpec.LocalPath != "" || envSpec.URL != "") {
-		return envSpec, nil
-	}
-
-	var cachedVersions []string
-	if summary, err := p.Client.InspectCache(); err == nil {
-		cachedVersions = summary.OptiScalerVersions
-	}
-
-	preferred := strings.TrimSpace(p.Version)
-	var rel catalog.Release
-	if p.Catalog != nil {
-		resolved, err := p.Catalog.ResolveOptiScalerRelease(ctx, preferred, cachedVersions)
-		if err != nil {
-			return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
-		}
-		rel = resolved
-	} else {
-		ver := preferred
-		if ver == "" && len(cachedVersions) > 0 {
-			ver = cachedVersions[0]
-		}
-		if ver == "" {
-			return fetch.ArtifactSpec{}, fmt.Errorf("%w: no OptiScaler release catalog or cached archive available", ErrArtifactUnavailable)
-		}
-		rel = catalog.Release{Version: ver}
-	}
-
-	if rel.AssetURL == "" {
-		if cachedPath, ok := p.Client.FindCachedOptiScaler(rel.Version); ok {
-			return fetch.ArtifactSpec{
-				Name:      rel.Version,
-				LocalPath: cachedPath,
-			}, nil
-		}
-		return fetch.ArtifactSpec{}, fmt.Errorf("%w: OptiScaler release %s has no download URL and is not cached", ErrArtifactUnavailable, rel.Version)
-	}
-
-	spec, err := fetch.OptiScalerSpec(rel.Version, rel.AssetURL, rel.SHA256)
-	if err != nil {
-		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
-	}
-	return spec, nil
+	return resolveArchiveReleaseSpec(ctx, archiveReleaseSpecParams{
+		label:          "OptiScaler",
+		spec:           p.Spec,
+		version:        p.Version,
+		client:         p.Client,
+		catalog:        p.Catalog,
+		buildSpec:      fetch.OptiScalerSpec,
+		cachedVersions: func(s fetch.CacheSummary) []string { return s.OptiScalerVersions },
+		resolveRelease: func(ctx context.Context, preferred string, cached []string) (catalog.Release, error) {
+			return p.Catalog.ResolveOptiScalerRelease(ctx, preferred, cached)
+		},
+		findCached: p.Client.FindCachedOptiScaler,
+	})
 }
 
 // RenoDXProvider resolves matched RenoDX .addon64 / .addon32 binaries.
@@ -477,51 +437,31 @@ func (p *RenoDXProvider) Resolve(ctx context.Context, rctx ResolveContext, files
 }
 
 func (p *RenoDXProvider) resolveSpec(ctx context.Context, match *catalog.RenoDXMatch, file planner.PlannedFile) (fetch.ArtifactSpec, error) {
-	if strings.ContainsAny(file.Filename, "*?") {
-		return fetch.ArtifactSpec{}, fmt.Errorf("%w: no matched RenoDX addon filename configured", ErrArtifactUnavailable)
+	var matchName, matchURL, matchSHA string
+	if match != nil {
+		matchName = match.AddonName
+		matchURL = match.DownloadURL
+		matchSHA = match.SHA256
 	}
-
-	if p.Spec != nil {
-		spec := *p.Spec
-		if strings.TrimSpace(spec.Name) == "" {
-			spec.Name = file.Filename
-		}
-		return spec, nil
-	}
-
-	var downloadURL, sha256Hex string
-	if match != nil && strings.EqualFold(match.AddonName, file.Filename) {
-		downloadURL = match.DownloadURL
-		sha256Hex = match.SHA256
-	}
-
-	if downloadURL == "" && p.Catalog != nil {
-		idx, loadErr := p.Catalog.Load()
-		if loadErr == nil {
-			if asset, ok := idx.ResolveRenoDXAddon(file.Filename); ok {
-				downloadURL = asset.DownloadURL
-				sha256Hex = asset.SHA256
-			}
-		}
-		if downloadURL == "" {
-			now := time.Now().UTC()
-			ttl := catalogFreshnessTTL(p.Catalog)
-			fresh := loadErr == nil &&
-				idx.HasRenoDXData() &&
-				idx.IsSourceFresh("renodx_mods", now, ttl) &&
-				idx.IsSourceFresh("renodx_assets", now, ttl)
-			if !fresh {
-				if refreshed, _ := p.Catalog.RefreshSources(ctx, catalog.SourceRenoDX); refreshed.HasRenoDXData() {
-					if asset, ok := refreshed.ResolveRenoDXAddon(file.Filename); ok {
-						downloadURL = asset.DownloadURL
-						sha256Hex = asset.SHA256
-					}
-				}
-			}
-		}
-	}
-
-	return fetch.RenoDXSpec(file.Filename, downloadURL, sha256Hex)
+	return resolveCatalogAssetSpec(ctx, catalogAssetSpecParams{
+		wildcardErrMsg: "no matched RenoDX addon filename configured",
+		spec:           p.Spec,
+		catalog:        p.Catalog,
+		filename:       file.Filename,
+		matchName:      matchName,
+		matchURL:       matchURL,
+		matchSHA:       matchSHA,
+		refreshMask:    catalog.SourceRenoDX,
+		hasData:        func(idx catalog.Index) bool { return idx.HasRenoDXData() },
+		isFresh: func(idx catalog.Index, now time.Time, ttl time.Duration) bool {
+			return idx.IsSourceFresh("renodx_mods", now, ttl) && idx.IsSourceFresh("renodx_assets", now, ttl)
+		},
+		resolveAsset: func(idx catalog.Index, name string) (string, string, bool) {
+			asset, ok := idx.ResolveRenoDXAddon(name)
+			return asset.DownloadURL, asset.SHA256, ok
+		},
+		buildSpec: fetch.RenoDXSpec,
+	})
 }
 
 // D3DCompilerProvider resolves architecture-matched d3dcompiler_47.dll dependencies.
@@ -587,6 +527,130 @@ func (p *D3DCompilerProvider) specForArch(arch inspect.Arch) fetch.ArtifactSpec 
 	return fetch.DefaultD3DCompiler47Spec(inspect.ArchX64)
 }
 
+type archiveReleaseSpecParams struct {
+	label          string
+	spec           *fetch.ArtifactSpec
+	version        string
+	client         *fetch.Client
+	catalog        *catalog.Client
+	buildSpec      func(version, assetURL, sha256 string) (fetch.ArtifactSpec, error)
+	cachedVersions func(fetch.CacheSummary) []string
+	resolveRelease func(ctx context.Context, preferred string, cached []string) (catalog.Release, error)
+	findCached     func(version string) (string, bool)
+}
+
+func resolveArchiveReleaseSpec(ctx context.Context, params archiveReleaseSpecParams) (fetch.ArtifactSpec, error) {
+	if params.spec != nil {
+		return *params.spec, nil
+	}
+
+	// Honor explicit environment overrides even when catalog is unavailable.
+	if envSpec, err := params.buildSpec(params.version, "", ""); err == nil &&
+		(envSpec.LocalPath != "" || envSpec.URL != "") {
+		return envSpec, nil
+	}
+
+	var cached []string
+	if summary, err := params.client.InspectCache(); err == nil {
+		cached = params.cachedVersions(summary)
+	}
+
+	preferred := strings.TrimSpace(params.version)
+	var rel catalog.Release
+	if params.catalog != nil {
+		resolved, err := params.resolveRelease(ctx, preferred, cached)
+		if err != nil {
+			return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
+		}
+		rel = resolved
+	} else {
+		ver := preferred
+		if ver == "" && len(cached) > 0 {
+			ver = cached[0]
+		}
+		if ver == "" {
+			return fetch.ArtifactSpec{}, fmt.Errorf("%w: no %s release catalog or cached archive available", ErrArtifactUnavailable, params.label)
+		}
+		rel = catalog.Release{Version: ver}
+	}
+
+	if rel.AssetURL == "" {
+		if cachedPath, ok := params.findCached(rel.Version); ok {
+			return fetch.ArtifactSpec{
+				Name:      rel.Version,
+				LocalPath: cachedPath,
+			}, nil
+		}
+		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %s release %s has no download URL and is not cached", ErrArtifactUnavailable, params.label, rel.Version)
+	}
+
+	spec, err := params.buildSpec(rel.Version, rel.AssetURL, rel.SHA256)
+	if err != nil {
+		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %w", ErrArtifactUnavailable, err)
+	}
+	return spec, nil
+}
+
+type catalogAssetSpecParams struct {
+	wildcardErrMsg string
+	spec           *fetch.ArtifactSpec
+	catalog        *catalog.Client
+	filename       string
+	matchName      string
+	matchURL       string
+	matchSHA       string
+	refreshMask    catalog.SourceMask
+	hasData        func(catalog.Index) bool
+	isFresh        func(catalog.Index, time.Time, time.Duration) bool
+	resolveAsset   func(catalog.Index, string) (downloadURL, sha256Hex string, ok bool)
+	buildSpec      func(name, downloadURL, sha256Hex string) (fetch.ArtifactSpec, error)
+}
+
+func resolveCatalogAssetSpec(ctx context.Context, params catalogAssetSpecParams) (fetch.ArtifactSpec, error) {
+	if strings.ContainsAny(params.filename, "*?") {
+		return fetch.ArtifactSpec{}, fmt.Errorf("%w: %s", ErrArtifactUnavailable, params.wildcardErrMsg)
+	}
+
+	if params.spec != nil {
+		spec := *params.spec
+		if strings.TrimSpace(spec.Name) == "" {
+			spec.Name = params.filename
+		}
+		return spec, nil
+	}
+
+	var downloadURL, sha256Hex string
+	if params.matchName != "" && strings.EqualFold(params.matchName, params.filename) {
+		downloadURL = params.matchURL
+		sha256Hex = params.matchSHA
+	}
+
+	if downloadURL == "" && params.catalog != nil {
+		idx, loadErr := params.catalog.Load()
+		if loadErr == nil {
+			if u, s, ok := params.resolveAsset(idx, params.filename); ok {
+				downloadURL = u
+				sha256Hex = s
+			}
+		}
+		if downloadURL == "" {
+			now := time.Now().UTC()
+			ttl := catalogFreshnessTTL(params.catalog)
+			fresh := loadErr == nil && params.hasData(idx) && params.isFresh(idx, now, ttl)
+			if !fresh {
+				if refreshed, _ := params.catalog.RefreshSources(ctx, params.refreshMask); params.hasData(refreshed) {
+					if u, s, ok := params.resolveAsset(refreshed, params.filename); ok {
+						downloadURL = u
+						sha256Hex = s
+					}
+				}
+			}
+		}
+	}
+
+	return params.buildSpec(params.filename, downloadURL, sha256Hex)
+}
+
 func catalogFreshnessTTL(c *catalog.Client) time.Duration {
 	if c != nil && c.FreshnessTTL > 0 {
 		return c.FreshnessTTL
@@ -604,10 +668,11 @@ func findPlannedINI(plan planner.Plan, targetFile string) (string, bool) {
 }
 
 func planHasAddonFiles(plan planner.Plan) bool {
-	for _, f := range plan.AllFiles() {
-		if f.Role == planner.RoleAddon || f.EffectiveProviderID() == planner.ProviderIDReShadeAddon {
-			return true
-		}
+	isAddon := func(f planner.PlannedFile) bool {
+		return f.Role == planner.RoleAddon || f.EffectiveProviderID() == planner.ProviderIDReShadeAddon
 	}
-	return false
+	if plan.PrimaryProxy.Filename != "" && isAddon(plan.PrimaryProxy) {
+		return true
+	}
+	return slices.ContainsFunc(plan.ChainedFiles, isAddon)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 func TestResolveAppIDPriority(t *testing.T) {
@@ -177,7 +178,7 @@ func TestPrepareLegacyConfigJSONOnDisk(t *testing.T) {
 		"gamemode": true,
 		"ntsync": true
 	}`
-	if err := config.WriteFileAtomic(p, []byte(legacy), 0o644); err != nil {
+	if err := safeio.WriteFileAtomic(p, []byte(legacy), 0o644); err != nil {
 		t.Fatalf("WriteFileAtomic: %v", err)
 	}
 
@@ -279,7 +280,7 @@ func TestPrepareCorruptConfigPassesThroughAndMergeEnvDedupsKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GamePath failed: %v", err)
 	}
-	if err := config.WriteFileAtomic(cfgPath, []byte("{corrupt json"), 0o644); err != nil {
+	if err := safeio.WriteFileAtomic(cfgPath, []byte("{corrupt json"), 0o644); err != nil {
 		t.Fatalf("write corrupt config: %v", err)
 	}
 

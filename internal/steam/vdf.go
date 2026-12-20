@@ -22,7 +22,6 @@ type AppManifest struct {
 	SizeOnDisk    int64
 	StateFlags    int
 	HasStateFlags bool
-	LastUpdated   int64
 }
 
 // ParseLibraryFolders reads a Steam libraryfolders.vdf file and returns the configured library paths.
@@ -120,7 +119,6 @@ func ParseAppManifestReader(r io.Reader) (AppManifest, error) {
 		SizeOnDisk:    parseInt64(lookupStringCI(state, "SizeOnDisk")),
 		StateFlags:    int(parseInt64(stateFlagsRaw)),
 		HasStateFlags: stateFlagsRaw != "",
-		LastUpdated:   parseInt64(lookupStringCI(state, "LastUpdated")),
 	}
 
 	if manifest.AppID == "" {
@@ -170,7 +168,7 @@ func isDigits(s string) bool {
 	if s == "" {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
 			return false
 		}

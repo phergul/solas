@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -213,10 +214,12 @@ type scanSignals struct {
 
 // Analyze inspects a game installation directory without modifying any files.
 func Analyze(installDir string) (Analysis, error) {
-	return analyzeContext(context.Background(), installDir)
+	return AnalyzeContext(context.Background(), installDir)
 }
 
-func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
+// AnalyzeContext inspects a game installation directory without modifying any files,
+// stopping early if ctx is cancelled.
+func AnalyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 	info, err := os.Stat(installDir)
 	if err != nil {
 		return Analysis{}, err
@@ -279,7 +282,7 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			}
 			if skippedDirs[lowerName] {
 				if lowerName == "support" || lowerName == "redist" {
-					scanDirForAntiCheat(path, maxWalkDepth-depth, signals.antiCheat)
+					scanDirForAntiCheat(ctx, path, maxWalkDepth-depth, signals.antiCheat)
 				}
 				return filepath.SkipDir
 			}
@@ -349,9 +352,9 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 		TargetDir:     absRoot,
 		Arch:          ArchUnknown,
 		Engine:        resolveEngine(signals),
-		Upscalers:     orderedUpscalers(signals.upscalers),
+		Upscalers:     orderedSet(signals.upscalers, upscalerOrder),
 		HasStreamline: signals.hasStreamline,
-		AntiCheat:     orderedAntiCheat(signals.antiCheat),
+		AntiCheat:     orderedSet(signals.antiCheat, antiCheatOrder),
 	}
 
 	for dir, files := range modFilesByDir {
@@ -377,9 +380,9 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 
 	buildPECandidate := func(c exeCandidate) ExecutableCandidate {
 		targetDir := filepath.Dir(c.path)
-		apis := make(map[GraphicsAPI]bool, len(signals.apiHints)+len(c.apis))
-		for api := range signals.apiHints {
-			apis[api] = true
+		apis := maps.Clone(signals.apiHints)
+		if apis == nil {
+			apis = make(map[GraphicsAPI]bool, len(c.apis))
 		}
 		for _, api := range c.apis {
 			apis[api] = true
@@ -400,7 +403,7 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			RelPath:          c.relPath,
 			TargetDir:        targetDir,
 			Arch:             c.arch,
-			GraphicsAPIs:     orderedAPIs(apis),
+			GraphicsAPIs:     orderedSet(apis, apiOrder),
 			ExistingModFiles: slices.Clone(modFilesByDir[targetDir]),
 			Score:            c.score,
 		}
@@ -414,7 +417,7 @@ func analyzeContext(ctx context.Context, installDir string) (Analysis, error) {
 			TargetDir:        targetDir,
 			Arch:             ArchUnknown,
 			IsNativeLinux:    true,
-			GraphicsAPIs:     orderedAPIs(signals.apiHints),
+			GraphicsAPIs:     orderedSet(signals.apiHints, apiOrder),
 			ExistingModFiles: slices.Clone(modFilesByDir[targetDir]),
 		}
 	}
@@ -505,7 +508,7 @@ func AnalyzeAll(ctx context.Context, dirs []string) []Analysis {
 				}
 				return nil
 			}
-			analysis, err := analyzeContext(gctx, dir)
+			analysis, err := AnalyzeContext(gctx, dir)
 			if err != nil {
 				results[i] = Analysis{
 					InstallDir: dir,
@@ -524,31 +527,11 @@ func AnalyzeAll(ctx context.Context, dirs []string) []Analysis {
 	return results
 }
 
-func orderedAPIs(m map[GraphicsAPI]bool) []GraphicsAPI {
-	var res []GraphicsAPI
-	for _, api := range apiOrder {
-		if m[api] {
-			res = append(res, api)
-		}
-	}
-	return res
-}
-
-func orderedUpscalers(m map[Upscaler]bool) []Upscaler {
-	var res []Upscaler
-	for _, u := range upscalerOrder {
-		if m[u] {
-			res = append(res, u)
-		}
-	}
-	return res
-}
-
-func orderedAntiCheat(m map[AntiCheat]bool) []AntiCheat {
-	var res []AntiCheat
-	for _, ac := range antiCheatOrder {
-		if m[ac] {
-			res = append(res, ac)
+func orderedSet[T comparable](m map[T]bool, order []T) []T {
+	var res []T
+	for _, item := range order {
+		if m[item] {
+			res = append(res, item)
 		}
 	}
 	return res

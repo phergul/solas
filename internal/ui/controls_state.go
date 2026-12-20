@@ -3,7 +3,6 @@ package ui
 import (
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/config"
-	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
 	"github.com/phergul/solas/internal/planner"
 )
@@ -16,14 +15,13 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.currentAppID = cfg.AppID
 	c.currentAnalysis = analysis
 	c.currentArch = analysis.Arch
-	c.currentDLSSOnly = analysis.IsDLSSOnly()
 	c.currentRenoDX = renodx
 	c.userRenoDXOverride = catalog.DeriveRenoDXOverride(cfg.Mods.RenoDXAddon, renodx)
 	c.currentLuma = luma
 	c.userLumaOverride = catalog.DeriveLumaOverride(cfg.Mods.LumaMod, luma)
 
 	if c.tweaks != nil {
-		c.tweaks.populate(cfg, analysis)
+		c.tweaks.populate(cfg)
 	}
 
 	c.appliedExtraEnv = config.FormatExtraEnv(cfg.ExtraEnv)
@@ -65,7 +63,7 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 		c.rowModAltProxy.SetActive(cfg.Mods.AltProxyFallback)
 	}
 	if c.rowModOptiScalerNVAPI != nil {
-		wantNVAPI := cfg.Mods.DLSSSpoofing && c.hostInfo.GPUVendor != host.GPUNVIDIA
+		wantNVAPI := planner.EvaluateMods(cfg.Mods, analysis, c.hostInfo).DLSSSpoofEffective
 		if c.rowModOptiScalerNVAPI.GetActive() != wantNVAPI {
 			c.rowModOptiScalerNVAPI.SetActive(wantNVAPI)
 		}
@@ -87,7 +85,6 @@ func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe str
 
 	c.currentAnalysis = analysis
 	c.currentArch = analysis.Arch
-	c.currentDLSSOnly = analysis.IsDLSSOnly()
 	c.syncTargetExeSubtitle(targetExe)
 	c.refreshRenoDXData(c.userRenoDXOverride, renodx)
 	c.refreshLumaData(c.userLumaOverride, luma)
@@ -100,7 +97,7 @@ func (c *detailControls) syncDependentSensitivity() {
 	defer func() { c.populating = prev }()
 
 	if c.tweaks != nil {
-		c.tweaks.sync(c.currentAnalysis)
+		c.tweaks.sync()
 	}
 	c.syncModSensitivity()
 }
@@ -119,17 +116,15 @@ func (c *detailControls) readConfig(appID string, prev config.GameConfig, analys
 		cfg.ExtraArgs = config.ParseExtraArgs(c.appliedExtraArgs)
 	}
 
-	cfg.Mods.ReShade = c.userReShadeMode
-	cfg.Mods.RenoDX = c.isRenoDXActive()
-	cfg.Mods.Luma = c.isLumaActive()
-	cfg.Mods.OptiScaler = c.isOptiScalerActive()
-	cfg.Mods.SpecialK = c.isSpecialKActive()
-	if c.rowModAltProxy != nil {
-		cfg.Mods.AltProxyFallback = c.rowModAltProxy.GetActive()
-	}
-	if c.rowModOptiScalerNVAPI != nil && c.hostInfo.GPUVendor != host.GPUNVIDIA {
-		cfg.Mods.DLSSSpoofing = c.rowModOptiScalerNVAPI.GetActive()
-	}
+	mods := c.currentModsSelection()
+	modState := planner.EvaluateMods(mods, analysis, c.hostInfo)
+	cfg.Mods.ReShade = mods.ReShade
+	cfg.Mods.RenoDX = mods.RenoDX
+	cfg.Mods.Luma = mods.Luma
+	cfg.Mods.OptiScaler = mods.OptiScaler
+	cfg.Mods.SpecialK = mods.SpecialK
+	cfg.Mods.AltProxyFallback = mods.AltProxyFallback
+	cfg.Mods.DLSSSpoofing = modState.DLSSSpoofEffective
 	if c.userRenoDXOverride != "" {
 		cfg.Mods.RenoDXAddon = c.userRenoDXOverride
 	} else if renodx != nil {

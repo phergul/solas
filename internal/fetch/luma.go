@@ -16,8 +16,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 const (
@@ -109,10 +109,7 @@ func (c *Client) EnsureLumaBundle(ctx context.Context, spec ArtifactSpec, arch i
 	// Allow callers to pass an already-extracted Luma addon binary directly via LocalPath.
 	if isLumaAddonPath(archiveRes.Path) {
 		if err := verifyPEArchFile(archiveRes.Path, arch); err != nil {
-			if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-				_ = os.Remove(archiveRes.Path)
-				_ = os.Remove(sidecarPath(archiveRes.Path))
-			}
+			evictFreshDownload(archiveRes, spec, err, true)
 			return LumaBundle{}, err
 		}
 		return LumaBundle{
@@ -135,7 +132,7 @@ func (c *Client) EnsureLumaBundle(ctx context.Context, spec ArtifactSpec, arch i
 	bundleDir := filepath.Join(c.CacheDir, "extracted", fmt.Sprintf("%s-luma-%s", prefix, arch))
 
 	lockPath := filepath.Join(c.CacheDir, ".locks", fmt.Sprintf("luma-%s-%s.lock", prefix, arch))
-	if unlock, lockErr := config.AcquireFileLock(lockPath); lockErr == nil {
+	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {
 		defer unlock()
 	} else {
 		slog.Warn("failed to acquire Luma bundle lock; continuing unlocked", "path", lockPath, "err", lockErr)
@@ -145,12 +142,9 @@ func (c *Client) EnsureLumaBundle(ctx context.Context, spec ArtifactSpec, arch i
 		return cached, nil
 	}
 
-	bundle, err := ExtractLumaBundle(archiveRes.Path, arch, bundleDir)
+	bundle, err := extractLumaBundleContext(ctx, archiveRes.Path, arch, bundleDir)
 	if err != nil {
-		if !archiveRes.FromCache && strings.TrimSpace(spec.LocalPath) == "" && !errors.Is(err, ErrArchMismatch) {
-			_ = os.Remove(archiveRes.Path)
-			_ = os.Remove(sidecarPath(archiveRes.Path))
-		}
+		evictFreshDownload(archiveRes, spec, err, true)
 		return LumaBundle{}, err
 	}
 	bundle.FromCache = archiveRes.FromCache
@@ -162,6 +156,10 @@ func (c *Client) EnsureLumaBundle(ctx context.Context, spec ArtifactSpec, arch i
 // Any bundled dxgi.dll, ReShade64.dll, ReShade32.dll, ReShade.ini, or other proxy/executable
 // files are stripped so Solas's reshade-addon provider owns ReShade and ReShade.ini.
 func ExtractLumaBundle(archivePath string, arch inspect.Arch, bundleDir string) (LumaBundle, error) {
+	return extractLumaBundleContext(context.Background(), archivePath, arch, bundleDir)
+}
+
+func extractLumaBundleContext(ctx context.Context, archivePath string, arch inspect.Arch, bundleDir string) (LumaBundle, error) {
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
@@ -204,11 +202,14 @@ func ExtractLumaBundle(archivePath string, arch inspect.Arch, bundleDir string) 
 	)
 
 	for _, entry := range rawEntries {
+		if err := ctx.Err(); err != nil {
+			return LumaBundle{}, err
+		}
 		rel := entry.normRel
 		if stripPrefix != "" {
 			rel = strings.TrimPrefix(rel, stripPrefix)
 		}
-		rel = config.NormalizeRelPath(rel)
+		rel = safeio.NormalizeRelPath(rel)
 		if rel == "" || isLumaJunkPath(rel) {
 			continue
 		}
@@ -320,12 +321,7 @@ func ExtractLumaBundle(archivePath string, arch inspect.Arch, bundleDir string) 
 		return cmp.Compare(strings.ToLower(a.RelPath), strings.ToLower(b.RelPath))
 	})
 
-	metaBytes, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return LumaBundle{}, fmt.Errorf("marshal Luma bundle metadata: %w", err)
-	}
-	metaBytes = append(metaBytes, '\n')
-	if err := config.WriteFileAtomic(filepath.Join(bundleDir, ".bundle.json"), metaBytes, 0o644); err != nil {
+	if err := safeio.WriteJSONAtomic(filepath.Join(bundleDir, ".bundle.json"), meta, 0o644); err != nil {
 		return LumaBundle{}, err
 	}
 
@@ -346,7 +342,7 @@ func loadCachedLumaBundle(bundleDir string, arch inspect.Arch, fromCache bool) (
 	files := make([]LumaFile, 0, len(meta.Files))
 	addonCount := 0
 	for _, f := range meta.Files {
-		normRel := config.NormalizeRelPath(f.RelPath)
+		normRel := safeio.NormalizeRelPath(f.RelPath)
 		if normRel == "" || f.SHA256 == "" {
 			return LumaBundle{}, false
 		}
@@ -381,7 +377,7 @@ func normalizeZipEntryRelPath(raw string) (string, bool) {
 	for strings.HasPrefix(s, "./") {
 		s = strings.TrimPrefix(s, "./")
 	}
-	norm := config.NormalizeRelPath(s)
+	norm := safeio.NormalizeRelPath(s)
 	return norm, norm != ""
 }
 

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/phergul/solas/internal/safeio"
 	"github.com/phergul/solas/internal/tweaks"
 )
 
@@ -220,21 +221,19 @@ func scoreGPUDevice(vendor GPUVendor, deviceDir string) int {
 	pciClass := strings.ToLower(readTrimmedFile(filepath.Join(deviceDir, "class")))
 	bootVGA := readTrimmedFile(filepath.Join(deviceDir, "boot_vga")) == "1"
 
-	discrete := false
-	switch vendor {
-	case GPUNVIDIA:
-		discrete = true
-	case GPUIntel:
-		// Discrete Intel Arc GPUs expose local device memory (lmem) or non-VGA display/3D class.
-		if parseUintFile(filepath.Join(deviceDir, "lmem_total_bytes")) > 0 ||
-			pciClass == "0x030200" || pciClass == "0x038000" {
+	discrete := pciClass == "0x030200"
+	if !discrete {
+		switch vendor {
+		case GPUNVIDIA:
 			discrete = true
+		case GPUIntel:
+			// Discrete Intel Arc GPUs expose local device memory (lmem) or non-VGA display class.
+			if parseUintFile(filepath.Join(deviceDir, "lmem_total_bytes")) > 0 || pciClass == "0x038000" {
+				discrete = true
+			}
+		case GPUAMD:
+			discrete = isDiscreteAMD(deviceDir)
 		}
-	case GPUAMD:
-		discrete = isDiscreteAMD(deviceDir, pciClass)
-	}
-	if pciClass == "0x030200" {
-		discrete = true
 	}
 
 	priority := 2
@@ -247,10 +246,7 @@ func scoreGPUDevice(vendor GPUVendor, deviceDir string) int {
 	return priority
 }
 
-func isDiscreteAMD(deviceDir, pciClass string) bool {
-	if pciClass == "0x030200" {
-		return true
-	}
+func isDiscreteAMD(deviceDir string) bool {
 	vram := parseUintFile(filepath.Join(deviceDir, "mem_info_vram_total"))
 	gtt := parseUintFile(filepath.Join(deviceDir, "mem_info_gtt_total"))
 	if vram >= 4<<30 {
@@ -379,25 +375,12 @@ func vulkanLayerDirs(home string) []string {
 		)
 	}
 
-	dataHome := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
-	if !filepath.IsAbs(dataHome) {
-		if home != "" {
-			dataHome = filepath.Join(home, ".local", "share")
-		} else {
-			dataHome = ""
-		}
+	if dataHome, err := safeio.XDGDataHome(); err == nil {
+		addVulkanRoot(dataHome)
 	}
-	addVulkanRoot(dataHome)
-
-	configHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
-	if !filepath.IsAbs(configHome) {
-		if home != "" {
-			configHome = filepath.Join(home, ".config")
-		} else {
-			configHome = ""
-		}
+	if configHome, err := safeio.XDGConfigHome(); err == nil {
+		addVulkanRoot(configHome)
 	}
-	addVulkanRoot(configHome)
 
 	for _, envVar := range []string{"XDG_DATA_DIRS", "XDG_CONFIG_DIRS"} {
 		for _, dir := range filepath.SplitList(os.Getenv(envVar)) {

@@ -59,18 +59,10 @@ func newRenoDXPickerDialog(builder *gtk.Builder, parentWindow *adw.ApplicationWi
 		rowWidgets:   make(map[uintptr]*renoDXPickerRowWidgets),
 	}
 
-	if obj := builder.GetObject("renodx_picker_dialog"); obj != nil {
-		p.dialog = adw.DialogNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("renodx_picker_search"); obj != nil {
-		p.searchEntry = gtk.SearchEntryNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("renodx_picker_stack"); obj != nil {
-		p.stack = gtk.StackNewFromInternalPtr(obj.GoPointer())
-	}
-	if obj := builder.GetObject("renodx_picker_list"); obj != nil {
-		p.listView = gtk.ListViewNewFromInternalPtr(obj.GoPointer())
-	}
+	p.dialog = getWidget(builder, "renodx_picker_dialog", adw.DialogNewFromInternalPtr)
+	p.searchEntry = getWidget(builder, "renodx_picker_search", gtk.SearchEntryNewFromInternalPtr)
+	p.stack = getWidget(builder, "renodx_picker_stack", gtk.StackNewFromInternalPtr)
+	p.listView = getWidget(builder, "renodx_picker_list", gtk.ListViewNewFromInternalPtr)
 
 	if p.searchEntry != nil {
 		p.cbSearchChanged = func(_ gtk.SearchEntry) {

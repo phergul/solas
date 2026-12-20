@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/phergul/solas/internal/config"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // Status checks whether appID currently has an active Solas deployment manifest
@@ -41,7 +41,7 @@ func (m *Manager) Status(appID string) (State, error) {
 // Restore reverses all file deployments and Wine user.reg overrides recorded in appID's
 // backup manifest, then removes the backup directory.
 func (m *Manager) Restore(appID string) (RestoreResult, error) {
-	id, err := config.ValidateAppID(appID)
+	id, err := safeio.ValidateAppID(appID)
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -57,7 +57,7 @@ func (m *Manager) Restore(appID string) (RestoreResult, error) {
 
 func (m *Manager) lockApp(appID string) (func(), error) {
 	lockPath := filepath.Join(filepath.Clean(m.BackupsDir), ".locks", appID+".lock")
-	return config.AcquireFileLock(lockPath)
+	return safeio.AcquireFileLock(lockPath)
 }
 
 func (m *Manager) restoreLocked(id string) (RestoreResult, error) {
@@ -151,7 +151,7 @@ func revertUserRegFile(regPath string, entries []UserRegEntryBackup) (bool, erro
 	if !changed {
 		return false, nil
 	}
-	if err := config.WriteFileAtomic(regPath, []byte(reverted), fi.Mode().Perm()); err != nil {
+	if err := safeio.WriteFileAtomic(regPath, []byte(reverted), fi.Mode().Perm()); err != nil {
 		return false, fmt.Errorf("revert user.reg: %w", err)
 	}
 	return true, nil
