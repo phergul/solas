@@ -44,14 +44,15 @@ type detailModOps struct {
 	spinnerStatus   *adw.Spinner
 	progress        *progressView
 
-	busy          bool
-	busyAppID     string
-	busyGameName  string
-	busyLabel     string
-	lastPlan      planner.Plan
-	targetDir     string
-	currentAppID  string
-	currentStatus ModStatus
+	busy             bool
+	busyAppID        string
+	busyGameName     string
+	busyLabel        string
+	lastPlan         planner.Plan
+	targetDir        string
+	currentAppID     string
+	currentStatus    ModStatus
+	providerVersions map[string]string
 
 	opSlot       asyncSlot[modOpResult]
 	progressSlot asyncSlot[fetch.Progress]
@@ -227,8 +228,12 @@ func (m *detailModOps) popdownDrift() {
 	}
 }
 
+func (m *detailModOps) setProviderVersions(versions map[string]string) {
+	m.providerVersions = versions
+}
+
 func (m *detailModOps) targetDirMoved() bool {
-	if !m.currentStatus.Applied || m.lastPlan.PrimaryProxy.Filename == "" {
+	if !m.currentStatus.Applied || !m.lastPlan.HasFileMods() {
 		return false
 	}
 	appliedDir := strings.TrimSpace(m.currentStatus.TargetDir)
@@ -240,7 +245,7 @@ func (m *detailModOps) targetDirMoved() bool {
 }
 
 func (m *detailModOps) hasPendingChanges() bool {
-	if m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary) {
+	if m.lastPlan.HasPendingChanges(m.currentStatus.Applied, m.currentStatus.Signature, m.currentStatus.Summary, m.providerVersions) {
 		return true
 	}
 	return m.targetDirMoved()
@@ -251,7 +256,7 @@ func (m *detailModOps) hasDrift() bool {
 }
 
 func (m *detailModOps) canReapplyDrift() bool {
-	return m.hasDrift() && !m.currentStatus.TargetDirMissing && m.lastPlan.PrimaryProxy.Filename != ""
+	return m.hasDrift() && !m.currentStatus.TargetDirMissing && m.lastPlan.HasFileMods()
 }
 
 func (m *detailModOps) syncState(plan planner.Plan, targetDir string) {

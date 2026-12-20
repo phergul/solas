@@ -16,7 +16,9 @@ import (
 )
 
 // ManifestVersion is the schema version stored in backup manifest.json files.
-const ManifestVersion = 1
+// Version 2 supports validated relative subpaths in RelPath and Mutable drift flags
+// while remaining backwards-compatible with v1 manifests.
+const ManifestVersion = 2
 
 // FileAction describes how Solas affected a game directory file so Restore can undo it.
 type FileAction string
@@ -33,6 +35,7 @@ type ManifestFile struct {
 	Action         FileAction  `json:"action"`
 	Provider       string      `json:"provider,omitempty"`
 	Role           string      `json:"role,omitempty"`
+	Mutable        bool        `json:"mutable,omitempty"`
 	BackupFile     string      `json:"backup_file,omitempty"`
 	OriginalSHA256 string      `json:"original_sha256,omitempty"`
 	OriginalMode   os.FileMode `json:"original_mode,omitempty"`
@@ -133,17 +136,19 @@ func validateManifest(m *Manifest, expectedAppID string) error {
 	if strings.TrimSpace(m.TargetDir) == "" || strings.TrimSpace(m.TargetDir) == "." {
 		return errors.New("empty target directory")
 	}
-	for _, f := range m.Files {
-		if _, err := validateRelFilename(f.RelPath); err != nil {
+	for i, f := range m.Files {
+		normRel, err := validateRelPath(f.RelPath)
+		if err != nil {
 			return err
 		}
+		m.Files[i].RelPath = normRel
 		if f.BackupFile != "" {
 			if _, err := validateRelFilename(f.BackupFile); err != nil {
 				return fmt.Errorf("invalid backup filename %q: %w", f.BackupFile, err)
 			}
 		}
 		if (f.Action == ActionReplaced || f.Action == ActionPatched) && f.BackupFile == "" {
-			return fmt.Errorf("missing backup filename for %s", f.RelPath)
+			return fmt.Errorf("missing backup filename for %s", normRel)
 		}
 	}
 	if m.UserReg != nil {

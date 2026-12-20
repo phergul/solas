@@ -25,7 +25,7 @@ type matrixHarness struct {
 	userRegPath     string
 	backupsDir      string
 	mgr             *Manager
-	resolver        *FetchResolver
+	optiProvider    *OptiScalerProvider
 	analysis        inspect.Analysis
 	origDXGI        []byte
 	origLibXeSS     []byte
@@ -152,25 +152,29 @@ func newMatrixHarness(t *testing.T) *matrixHarness {
 		}),
 	}
 
-	resolver := NewFetchResolver(fetchClient)
-	resolver.Catalog = catClient
-	resolver.ReShadeSpec = &fetch.ArtifactSpec{
-		Name:   "ReShade_Setup_6.5.0.exe",
-		URL:    "https://example.invalid/ReShade_Setup_6.5.0.exe",
-		SHA256: shaHex(sfxStd),
-	}
-	resolver.ReShadeAddonSpec = &fetch.ArtifactSpec{
-		Name:   "ReShade_Setup_6.5.0_Addon.exe",
-		URL:    "https://example.invalid/ReShade_Setup_6.5.0_Addon.exe",
-		SHA256: shaHex(sfxAddon),
-	}
-	resolver.D3DCompiler47X64Spec = &fetch.ArtifactSpec{
-		Name:   "d3dcompiler_47_x64.dll",
-		URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
-		SHA256: shaHex(d3dcomp64),
-	}
+	registry := NewDefaultRegistry(RegistryOptions{
+		Client:  fetchClient,
+		Catalog: catClient,
+		ReShadeSpec: &fetch.ArtifactSpec{
+			Name:   "ReShade_Setup_6.5.0.exe",
+			URL:    "https://example.invalid/ReShade_Setup_6.5.0.exe",
+			SHA256: shaHex(sfxStd),
+		},
+		ReShadeAddonSpec: &fetch.ArtifactSpec{
+			Name:   "ReShade_Setup_6.5.0_Addon.exe",
+			URL:    "https://example.invalid/ReShade_Setup_6.5.0_Addon.exe",
+			SHA256: shaHex(sfxAddon),
+		},
+		D3DCompiler47X64Spec: &fetch.ArtifactSpec{
+			Name:   "d3dcompiler_47_x64.dll",
+			URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
+			SHA256: shaHex(d3dcomp64),
+		},
+	})
+	optiProvRaw, _ := registry.Lookup(planner.ProviderIDOptiScaler)
+	optiProv := optiProvRaw.(*OptiScalerProvider)
 
-	mgr := NewManager(backupsDir, shadersDir, resolver)
+	mgr := NewManager(backupsDir, shadersDir, registry)
 	mgr.Now = func() time.Time { return time.Unix(1750000000, 0) }
 
 	return &matrixHarness{
@@ -180,7 +184,7 @@ func newMatrixHarness(t *testing.T) *matrixHarness {
 		userRegPath:     userRegPath,
 		backupsDir:      backupsDir,
 		mgr:             mgr,
-		resolver:        resolver,
+		optiProvider:    optiProv,
 		origDXGI:        origDXGI,
 		origLibXeSS:     origLibXeSS,
 		reshadeStd64:    reshadeStd64,
@@ -360,7 +364,7 @@ func TestDLLChainingMatrixAllFiveRowsAndTransitions(t *testing.T) {
 
 		// Pin OptiScalerVersion to v0.7.6 + switch to winmm.dll AltProxyFallback + disable DLSSSpoofing.
 		// Vendor dxgi.dll must be restored, nvapi64.dll/fakenvapi.ini and removed v0.7.7-only companions cleaned up.
-		h.resolver.OptiScalerVersion = "v0.7.6"
+		h.optiProvider.Version = "v0.7.6"
 		h.apply(config.ModsConfig{
 			OptiScaler:       true,
 			AltProxyFallback: true,

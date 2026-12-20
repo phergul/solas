@@ -537,8 +537,14 @@ func TestPlannerCollisionsStickyProxyAndOverrideDedup(t *testing.T) {
 	if !foundNVAPI {
 		t.Errorf("expected nvapi64.dll in ChainedFiles when DLSSSpoofing is enabled, got %+v", planSpoof.ChainedFiles)
 	}
-	if planSpoof.ApplySignatureWithVersions("6.4.1", "v0.7.6") == planSpoof.ApplySignatureWithVersions("6.5.0", "v0.7.6") {
-		t.Errorf("ApplySignatureWithVersions should change when pinned ReShade version changes")
+	if planSpoof.ApplySignatureWithVersions(map[string]string{ProviderIDOptiScaler: "v0.7.6"}) ==
+		planSpoof.ApplySignatureWithVersions(map[string]string{ProviderIDOptiScaler: "v0.7.7"}) {
+		t.Errorf("ApplySignatureWithVersions should change when active OptiScaler version changes")
+	}
+	// Unrelated provider versions (ReShade is not active on planSpoof) must not affect signature.
+	if planSpoof.ApplySignatureWithVersions(map[string]string{ProviderIDReShade: "6.4.1", ProviderIDOptiScaler: "v0.7.6"}) !=
+		planSpoof.ApplySignatureWithVersions(map[string]string{ProviderIDReShade: "6.5.0", ProviderIDOptiScaler: "v0.7.6"}) {
+		t.Errorf("ApplySignatureWithVersions should ignore versions for providers not active in the plan")
 	}
 }
 
@@ -574,23 +580,48 @@ func TestPlannerPendingChangesSummaryAndWarnings(t *testing.T) {
 		}
 	}
 
-	// HasPendingChanges transitions.
+	// HasPendingChanges transitions (including versioned provider pins).
 	sig := plan.ApplySignature()
-	if !plan.HasPendingChanges(false, "", "") {
+	if !plan.HasPendingChanges(false, "", "", nil) {
 		t.Errorf("expected pending changes when not yet applied")
 	}
-	if plan.HasPendingChanges(true, sig, plan.DLLChainSummary()) {
+	if plan.HasPendingChanges(true, sig, plan.DLLChainSummary(), nil) {
 		t.Errorf("expected no pending changes when applied signature matches")
 	}
-	if !plan.HasPendingChanges(true, "stale-sig", plan.DLLChainSummary()) {
+	if !plan.HasPendingChanges(true, "stale-sig", plan.DLLChainSummary(), nil) {
 		t.Errorf("expected pending changes when applied signature differs")
 	}
+	pinnedVers := ProviderVersionsFromPreferences(config.Preferences{ReShadeVersion: "6.5.0", OptiScalerVersion: "v0.7.6"})
+	sigPinned := plan.ApplySignatureWithVersions(pinnedVers)
+	if plan.HasPendingChanges(true, sigPinned, plan.DLLChainSummary(), pinnedVers) {
+		t.Errorf("expected no pending changes when pinned provider versions match")
+	}
+	if !plan.HasPendingChanges(true, sigPinned, plan.DLLChainSummary(), ProviderVersionsFromPreferences(config.Preferences{ReShadeVersion: "6.6.0"})) {
+		t.Errorf("expected pending changes when active ReShade version pin changes")
+	}
+	if plan.HasPendingChanges(true, sigPinned, plan.DLLChainSummary(), ProviderVersionsFromPreferences(config.Preferences{ReShadeVersion: "6.5.0", OptiScalerVersion: "v0.7.7"})) {
+		t.Errorf("changing inactive OptiScaler version must not trigger pending changes on a RenoDX-only plan")
+	}
 	emptyPlan := Build(config.DefaultGameConfig("1091500"), dx11x64)
-	if emptyPlan.HasPendingChanges(false, "", "") {
+	if emptyPlan.HasPendingChanges(false, "", "", nil) {
 		t.Errorf("empty plan with nothing applied should not have pending changes")
 	}
-	if !emptyPlan.HasPendingChanges(true, sig, plan.DLLChainSummary()) {
+	if !emptyPlan.HasPendingChanges(true, sig, plan.DLLChainSummary(), nil) {
 		t.Errorf("empty plan with previously applied mods should report pending removal")
+	}
+
+	// Non-proxy file mod plan must report HasFileMods() == true and compute non-empty signatures.
+	nonProxyPlan := Plan{
+		Arch: inspect.ArchX64,
+		ChainedFiles: []PlannedFile{
+			{Filename: "Luma/Shaders/hdr.hlsl", ProviderID: "luma", Provider: "Luma", Role: "asset"},
+		},
+	}
+	if !nonProxyPlan.HasFileMods() {
+		t.Errorf("expected HasFileMods() == true for non-proxy file mod plan")
+	}
+	if nonProxyPlan.ApplySignature() == "" || nonProxyPlan.DLLChainSummary() == "None" {
+		t.Errorf("expected non-empty ApplySignature and DLLChainSummary for non-proxy plan")
 	}
 }
 

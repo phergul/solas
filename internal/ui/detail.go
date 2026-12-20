@@ -554,6 +554,15 @@ func (d *Detail) updateHookStatus() {
 	d.syncPlayButtonEmphasis()
 }
 
+func (d *Detail) SetProviderVersions(versions map[string]string) {
+	if d.modOps != nil {
+		d.modOps.setProviderVersions(versions)
+	}
+	if d.hasCurrent {
+		d.refreshPreview()
+	}
+}
+
 func (d *Detail) syncPlayButtonEmphasis() {
 	if d.btnPlay == nil {
 		return

@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +33,7 @@ var (
 type Manager struct {
 	BackupsDir string
 	ShadersDir string
-	Resolver   ArtifactResolver
+	Registry   *Registry
 	Now        func() time.Time
 }
 
@@ -102,12 +100,12 @@ func (s State) IsDrifted() bool {
 	return s.Applied && s.Drift != nil && s.Drift.Drifted
 }
 
-// NewManager creates a Manager with explicit paths and artifact resolver.
-func NewManager(backupsDir, shadersDir string, resolver ArtifactResolver) *Manager {
+// NewManager creates a Manager with explicit paths and mod provider registry.
+func NewManager(backupsDir, shadersDir string, registry *Registry) *Manager {
 	return &Manager{
 		BackupsDir: filepath.Clean(backupsDir),
 		ShadersDir: filepath.Clean(shadersDir),
-		Resolver:   resolver,
+		Registry:   registry,
 		Now:        time.Now,
 	}
 }
@@ -142,11 +140,11 @@ func OpenManager(opts ManagerOptions) (*Manager, error) {
 		}
 	}
 
-	resolver := NewFetchResolver(fetchClient)
+	var catClient *catalog.Client
 	if opts.Catalog != nil {
-		resolver.Catalog = opts.Catalog
-	} else if catClient, err := catalog.DefaultClient(); err == nil {
-		resolver.Catalog = catClient
+		catClient = opts.Catalog
+	} else if c, err := catalog.DefaultClient(); err == nil {
+		catClient = c
 	} else {
 		slog.Warn("failed to initialize catalog client for apply", "err", err)
 	}
@@ -174,9 +172,14 @@ func OpenManager(opts ManagerOptions) (*Manager, error) {
 			slog.Warn("failed to load preferences for apply", "err", err)
 		}
 	}
-	resolver.ReShadeVersion = rsVer
-	resolver.OptiScalerVersion = optiVer
-	return NewManager(backupsDir, shadersDir, resolver), nil
+
+	registry := NewDefaultRegistry(RegistryOptions{
+		Client:            fetchClient,
+		Catalog:           catClient,
+		ReShadeVersion:    rsVer,
+		OptiScalerVersion: optiVer,
+	})
+	return NewManager(backupsDir, shadersDir, registry), nil
 }
 
 // DefaultManager constructs a Manager using standard XDG directories and fetch.DefaultClient.
@@ -213,7 +216,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	}
 
 	// If no file mods are enabled in the plan: restore previous deployment if present, else no-op.
-	if req.Plan.PrimaryProxy.Filename == "" {
+	if !req.Plan.HasFileMods() {
 		if prevManifest != nil {
 			res, restoreErr := m.restoreLocked(appID)
 			if restoreErr != nil {
@@ -253,121 +256,16 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 
 	slog.Info("applying mods", "app_id", appID, "game", req.GameName, "target_dir", targetDir, "arch", arch, "plan", req.Plan.DLLChainSummary())
 
-	// Collect all planned DLLs in deterministic order and validate filenames.
-	plannedDLLs := collectPlannedDLLs(req.Plan)
-	for _, pf := range plannedDLLs {
-		if strings.ContainsAny(pf.Filename, "*?") {
-			return ApplyResult{}, fmt.Errorf("%w: unresolved wildcard filename %q (%s)", ErrArtifactUnavailable, pf.Filename, pf.Provider)
-		}
-		if _, err := validateRelFilename(pf.Filename); err != nil {
-			return ApplyResult{}, err
-		}
+	// Resolve and verify ALL required source artifacts and config patches BEFORE touching TargetDir or backups.
+	if m.Registry == nil {
+		return ApplyResult{}, fmt.Errorf("%w: no mod provider registry configured", ErrArtifactUnavailable)
 	}
-
-	// Resolve and verify ALL required source artifacts BEFORE touching TargetDir or backups.
-	resolver := m.Resolver
-	if resolver == nil {
-		return ApplyResult{}, fmt.Errorf("%w: no artifact resolver configured", ErrArtifactUnavailable)
-	}
-	if req.RenoDXMatch != nil {
-		if scoped, ok := resolver.(renoDXScopedResolver); ok {
-			resolver = scoped.WithRenoDXMatch(req.RenoDXMatch)
-		}
-	}
-	resolvedSources := make(map[string]string, len(plannedDLLs))
-	var optiBundle *fetch.OptiScalerBundle
-	if planUsesOptiScaler(plannedDLLs) {
-		if br, ok := resolver.(OptiScalerBundleResolver); ok {
-			// Check if a filename-specific override exists in FetchResolver before fetching a bundle.
-			hasFilenameOverride := false
-			if fr, ok := resolver.(*FetchResolver); ok {
-				for _, pf := range plannedDLLs {
-					if strings.EqualFold(pf.Provider, planner.ProviderOptiScaler) && pf.Role != planner.RoleSpoofing {
-						if _, ok, _ := fr.lookupOverrideStrict(pf); ok {
-							hasFilenameOverride = true
-							break
-						}
-					}
-				}
-			}
-			if !hasFilenameOverride {
-				fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving OptiScaler", Indeterminate: true})
-				b, resolveErr := br.ResolveOptiScalerBundle(ctx, arch)
-				if resolveErr != nil {
-					return ApplyResult{}, resolveErr
-				}
-				optiBundle = &b
-			}
-		}
-	}
-
-	resolvedDLLs := make([]planner.PlannedFile, 0, len(plannedDLLs))
-	for _, pf := range plannedDLLs {
-		if pf.Role == planner.RoleSpoofing {
-			if optiBundle != nil {
-				if optiBundle.FakeNVAPIDLL != "" {
-					resolvedDLLs = append(resolvedDLLs, pf)
-					resolvedSources[strings.ToLower(pf.Filename)] = optiBundle.FakeNVAPIDLL
-				}
-				continue
-			}
-			fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving " + pf.Provider, Indeterminate: true})
-			srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
-			if resolveErr != nil {
-				// Optional bundled fakenvapi: skip cleanly when not provided by the resolver.
-				continue
-			}
-			resolvedDLLs = append(resolvedDLLs, pf)
-			resolvedSources[strings.ToLower(pf.Filename)] = srcPath
-			continue
-		}
-		if optiBundle != nil && strings.EqualFold(pf.Provider, planner.ProviderOptiScaler) {
-			resolvedDLLs = append(resolvedDLLs, pf)
-			resolvedSources[strings.ToLower(pf.Filename)] = optiBundle.MainDLL.Path
-			continue
-		}
-		fetch.ReportProgress(ctx, fetch.Progress{Stage: "Resolving " + pf.Provider, Indeterminate: true})
-		srcPath, resolveErr := resolver.Resolve(ctx, pf, arch)
-		if resolveErr != nil {
-			return ApplyResult{}, resolveErr
-		}
-		resolvedDLLs = append(resolvedDLLs, pf)
-		resolvedSources[strings.ToLower(pf.Filename)] = srcPath
-	}
-	plannedDLLs = resolvedDLLs
-
-	// Append OptiScaler's bundled companion backend DLLs (libxess*, amd_fidelityfx_*) and
-	// optional bundled fakenvapi (when DLSS spoofing is enabled) so they are backed up and deployed cleanly.
-	if optiBundle != nil {
-		for _, compName := range slices.Sorted(maps.Keys(optiBundle.CompanionDLLs)) {
-			if _, err := validateRelFilename(compName); err != nil {
-				return ApplyResult{}, err
-			}
-			key := strings.ToLower(compName)
-			if _, exists := resolvedSources[key]; exists {
-				continue
-			}
-			plannedDLLs = append(plannedDLLs, planner.PlannedFile{
-				Filename: compName,
-				Provider: planner.ProviderOptiScaler,
-				Role:     "companion",
-			})
-			resolvedSources[key] = optiBundle.CompanionDLLs[compName]
-		}
-		if req.Plan.OptiScalerDLSSSpoof && optiBundle.FakeNVAPIDLL != "" {
-			if _, exists := resolvedSources["nvapi64.dll"]; !exists {
-				plannedDLLs = append(plannedDLLs, planner.PlannedFile{
-					Filename: "nvapi64.dll",
-					Provider: planner.ProviderOptiScaler,
-					Role:     planner.RoleSpoofing,
-				})
-				resolvedSources["nvapi64.dll"] = optiBundle.FakeNVAPIDLL
-			}
-		}
-	}
-
-	// Compute planned INI edits (creating shared shaders layout if ReShade.ini is needed).
-	plannedINIs, err := m.buildPlannedINIs(req.Plan, optiBundle)
+	resolvedFiles, providerVersions, err := m.Registry.ResolvePlan(ctx, ResolveContext{
+		Arch:        arch,
+		Plan:        req.Plan,
+		ShadersDir:  m.ShadersDir,
+		RenoDXMatch: req.RenoDXMatch,
+	})
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -399,34 +297,27 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		}
 	}
 
+	targetRoot, err := os.OpenRoot(targetDir)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("%w: open target directory %s: %w", ErrInvalidTargetDir, targetDir, err)
+	}
+	defer targetRoot.Close()
+
 	now := m.now()
 
 	// Stage backups for any pre-existing target files that are not yet backed up.
 	fetch.ReportProgress(ctx, fetch.Progress{Stage: "Backing up original files", Indeterminate: true})
-	stagedDLLs := make([]stagedDLL, 0, len(plannedDLLs))
-	stagedINIs := make([]stagedINI, 0, len(plannedINIs))
-	stager := newFileStager(targetDir, backupFilesDir, prevByRel, len(plannedDLLs)+len(plannedINIs))
+	staged := make([]stagedFile, 0, len(resolvedFiles))
+	stager := newFileStager(targetRoot, backupFilesDir, prevByRel, len(resolvedFiles))
 
-	for _, pf := range plannedDLLs {
-		mf, stageErr := stager.stageFile(pf.Filename, pf.Provider, pf.Role, false)
+	for _, rf := range resolvedFiles {
+		mf, stageErr := stager.stageFile(rf.RelPath, rf.Provider, rf.Role, rf.Config != nil, rf.Mutable)
 		if stageErr != nil {
 			stager.cleanup(backupDir, prevManifest)
 			return ApplyResult{}, stageErr
 		}
-		stagedDLLs = append(stagedDLLs, stagedDLL{
-			file:     pf,
-			srcPath:  resolvedSources[strings.ToLower(pf.Filename)],
-			manifest: mf,
-		})
-	}
-	for _, pi := range plannedINIs {
-		mf, stageErr := stager.stageFile(pi.filename, "Solas", "ini", true)
-		if stageErr != nil {
-			stager.cleanup(backupDir, prevManifest)
-			return ApplyResult{}, stageErr
-		}
-		stagedINIs = append(stagedINIs, stagedINI{
-			plan:     pi,
+		staged = append(staged, stagedFile{
+			resolved: rf,
 			manifest: mf,
 		})
 	}
@@ -452,13 +343,10 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		stager.trackBackup(filepath.Join(backupDir, userRegPlan.transitionManifest.BackupFile))
 	}
 
-	applySig := req.Plan.ApplySignature()
-	if fr, ok := resolver.(*FetchResolver); ok {
-		applySig = req.Plan.ApplySignatureWithVersions(fr.ReShadeVersion, fr.OptiScalerVersion)
-	}
+	applySig := req.Plan.ApplySignatureWithVersions(providerVersions)
 
 	// SAFETY INVARIANT: Atomically persist the backup manifest BEFORE modifying any file in TargetDir or user.reg!
-	transitionFiles := append(collectStagedManifestFiles(stagedDLLs, stagedINIs), obsoleteFiles...)
+	transitionFiles := append(collectStagedManifestFiles(staged), obsoleteFiles...)
 
 	transitionManifest := Manifest{
 		Version:        ManifestVersion,
@@ -485,31 +373,29 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		Summary:      req.Plan.DLLChainSummary(),
 	}
 
-	// 1. Deploy DLLs atomically (skip write when target hash already matches source).
-	if err := deployStagedDLLs(targetDir, stagedDLLs, &res); err != nil {
+	// 1. Deploy binaries, assets, and surgical config patches atomically.
+	if err := deployStagedFiles(targetRoot, staged, &res); err != nil {
 		return m.rollbackIfFresh(appID, prevManifest, err)
 	}
 
-	// 2. Surgically patch planned INI files atomically (seeding from archive template only if missing).
-	if err := patchStagedINIs(targetDir, stagedINIs, &res); err != nil {
-		return m.rollbackIfFresh(appID, prevManifest, err)
-	}
-
-	// 3. Clean up obsolete files from prior deployment (restore originals or remove created files).
+	// 2. Clean up obsolete files from prior deployment (restore originals or remove created files).
 	var obsoleteBackupsToRemove []string
 	for _, obs := range obsoleteFiles {
-		obsTarget := filepath.Join(targetDir, obs.RelPath)
-		if err := restoreOneFile(obsTarget, backupFilesDir, obs); err != nil {
-			return ApplyResult{}, fmt.Errorf("clean up obsolete file %s: %w", obs.RelPath, err)
+		obsRel, relErr := validateRelPath(obs.RelPath)
+		if relErr != nil {
+			return ApplyResult{}, fmt.Errorf("clean up obsolete file %s: %w", obs.RelPath, relErr)
+		}
+		if err := restoreOneFile(targetRoot, backupFilesDir, obsRel, obs); err != nil {
+			return ApplyResult{}, fmt.Errorf("clean up obsolete file %s: %w", obsRel, err)
 		}
 		if obs.BackupFile != "" {
 			obsoleteBackupsToRemove = append(obsoleteBackupsToRemove, filepath.Join(backupFilesDir, obs.BackupFile))
 		}
-		res.RemovedFiles = append(res.RemovedFiles, obs.RelPath)
+		res.RemovedFiles = append(res.RemovedFiles, obsRel)
 		res.Changed = true
 	}
 
-	// 4. Write surgical user.reg patch atomically when changed, and revert previous prefix if moved.
+	// 3. Write surgical user.reg patch atomically when changed, and revert previous prefix if moved.
 	if userRegPlan.oldRegPath != "" && len(userRegPlan.oldRegEntries) > 0 {
 		if reverted, revErr := revertUserRegFile(userRegPlan.oldRegPath, userRegPlan.oldRegEntries); revErr != nil {
 			slog.Warn("failed to revert previous prefix user.reg after prefix move", "app_id", appID, "path", userRegPlan.oldRegPath, "err", revErr)
@@ -528,7 +414,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		res.UserRegPath = userRegPlan.path
 	}
 
-	// 5. Commit final manifest with updated AppliedSHA256 and active entries only.
+	// 4. Commit final manifest with updated AppliedSHA256 and active entries only.
 	finalManifest := Manifest{
 		Version:        ManifestVersion,
 		AppID:          appID,
@@ -537,7 +423,7 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 		AppliedAt:      now.UTC(),
 		PlanSummary:    req.Plan.DLLChainSummary(),
 		ApplySignature: applySig,
-		Files:          collectStagedManifestFiles(stagedDLLs, stagedINIs),
+		Files:          collectStagedManifestFiles(staged),
 		UserReg:        userRegPlan.finalManifest,
 	}
 	if err := SaveManifest(m.BackupsDir, finalManifest); err != nil {

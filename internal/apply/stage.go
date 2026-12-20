@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,22 +12,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/phergul/solas/internal/config"
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/planner"
 )
 
 type fileStager struct {
-	targetDir          string
+	targetRoot         *os.Root
 	backupFilesDir     string
 	prevByRel          map[string]ManifestFile
 	activeSet          map[string]bool
 	createdBackupFiles []string
 }
 
-func newFileStager(targetDir, backupFilesDir string, prevByRel map[string]ManifestFile, capacity int) *fileStager {
+func newFileStager(targetRoot *os.Root, backupFilesDir string, prevByRel map[string]ManifestFile, capacity int) *fileStager {
 	return &fileStager{
-		targetDir:      targetDir,
+		targetRoot:     targetRoot,
 		backupFilesDir: backupFilesDir,
 		prevByRel:      prevByRel,
 		activeSet:      make(map[string]bool, capacity),
@@ -50,14 +48,19 @@ func (s *fileStager) cleanup(backupDir string, prevManifest *Manifest) {
 	}
 }
 
-func (s *fileStager) stageFile(relPath, provider, role string, isINI bool) (ManifestFile, error) {
-	s.activeSet[relPath] = true
+func (s *fileStager) stageFile(relPath, provider, role string, isPatch, mutable bool) (ManifestFile, error) {
+	normRel, err := validateRelPath(relPath)
+	if err != nil {
+		return ManifestFile{}, err
+	}
+	s.activeSet[normRel] = true
 
-	if prev, ok := s.prevByRel[relPath]; ok {
-		prev.RelPath = relPath
+	if prev, ok := s.prevByRel[normRel]; ok {
+		prev.RelPath = normRel
 		prev.Provider = provider
 		prev.Role = role
-		if !isINI && prev.AppliedSHA256 != "" {
+		prev.Mutable = mutable
+		if !mutable && prev.AppliedSHA256 != "" {
 			updated, err := s.refreshDriftedBackup(prev)
 			if err != nil {
 				return ManifestFile{}, err
@@ -67,47 +70,40 @@ func (s *fileStager) stageFile(relPath, provider, role string, isINI bool) (Mani
 		return prev, nil
 	}
 
-	dstPath := filepath.Join(s.targetDir, relPath)
-	lfi, lstatErr := os.Lstat(dstPath)
-	if lstatErr != nil {
-		if errors.Is(lstatErr, os.ErrNotExist) {
-			return ManifestFile{
-				RelPath:  relPath,
-				Action:   ActionCreated,
-				Provider: provider,
-				Role:     role,
-			}, nil
-		}
-		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", dstPath, lstatErr)
+	fi, exists, statErr := rootStatExisting(s.targetRoot, normRel)
+	if statErr != nil {
+		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", normRel, statErr)
 	}
-	fi := lfi
-	if lfi.Mode()&os.ModeSymlink != 0 {
-		targetFI, statErr := os.Stat(dstPath)
-		if statErr != nil {
-			return ManifestFile{}, fmt.Errorf("target path %s is a broken symlink: %w", dstPath, statErr)
-		}
-		fi = targetFI
+	if !exists {
+		return ManifestFile{
+			RelPath:  normRel,
+			Action:   ActionCreated,
+			Provider: provider,
+			Role:     role,
+			Mutable:  mutable,
+		}, nil
 	}
 	if fi.IsDir() {
-		return ManifestFile{}, fmt.Errorf("target path %s is a directory", dstPath)
+		return ManifestFile{}, fmt.Errorf("target path %s is a directory", normRel)
 	}
 
-	backupName := relPath
+	backupName := backupFilenameForRelPath(normRel)
 	backupDst := filepath.Join(s.backupFilesDir, backupName)
-	origSHA, copyErr := copyFileAtomic(dstPath, backupDst, fi.Mode().Perm())
+	origSHA, copyErr := rootCopyToHostAtomic(s.targetRoot, normRel, backupDst, fi.Mode().Perm())
 	if copyErr != nil {
-		return ManifestFile{}, fmt.Errorf("backup original %s: %w", relPath, copyErr)
+		return ManifestFile{}, fmt.Errorf("backup original %s: %w", normRel, copyErr)
 	}
 	s.createdBackupFiles = append(s.createdBackupFiles, backupDst)
 	action := ActionReplaced
-	if isINI {
+	if isPatch {
 		action = ActionPatched
 	}
 	return ManifestFile{
-		RelPath:        relPath,
+		RelPath:        normRel,
 		Action:         action,
 		Provider:       provider,
 		Role:           role,
+		Mutable:        mutable,
 		BackupFile:     backupName,
 		OriginalSHA256: origSHA,
 		OriginalMode:   fi.Mode().Perm(),
@@ -117,32 +113,20 @@ func (s *fileStager) stageFile(relPath, provider, role string, isINI bool) (Mani
 // refreshDriftedBackup preserves a Steam-updated or newly-added game file on disk before
 // re-applying over a drifted deployment so a later Restore recovers the updated game original.
 func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, error) {
-	dstPath := filepath.Join(s.targetDir, prev.RelPath)
-	lfi, lstatErr := os.Lstat(dstPath)
-	if lstatErr != nil {
-		if errors.Is(lstatErr, os.ErrNotExist) {
-			return prev, nil
-		}
-		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", dstPath, lstatErr)
+	fi, exists, statErr := rootStatExisting(s.targetRoot, prev.RelPath)
+	if statErr != nil {
+		return ManifestFile{}, fmt.Errorf("stat target file %s: %w", prev.RelPath, statErr)
 	}
-	fi := lfi
-	if lfi.Mode()&os.ModeSymlink != 0 {
-		targetFI, statErr := os.Stat(dstPath)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				return prev, nil
-			}
-			return ManifestFile{}, fmt.Errorf("target path %s is a broken symlink: %w", dstPath, statErr)
-		}
-		fi = targetFI
+	if !exists {
+		return prev, nil
 	}
 	if fi.IsDir() {
-		return ManifestFile{}, fmt.Errorf("target path %s is a directory", dstPath)
+		return ManifestFile{}, fmt.Errorf("target path %s is a directory", prev.RelPath)
 	}
 
-	dstSHA, hashErr := fetch.SHA256File(dstPath)
+	dstSHA, hashErr := rootSHA256File(s.targetRoot, prev.RelPath)
 	if hashErr != nil {
-		return ManifestFile{}, fmt.Errorf("hash target file %s: %w", dstPath, hashErr)
+		return ManifestFile{}, fmt.Errorf("hash target file %s: %w", prev.RelPath, hashErr)
 	}
 	if strings.EqualFold(dstSHA, prev.AppliedSHA256) {
 		return prev, nil
@@ -154,10 +138,10 @@ func (s *fileStager) refreshDriftedBackup(prev ManifestFile) (ManifestFile, erro
 	backupName := prev.BackupFile
 	isNewBackup := backupName == ""
 	if isNewBackup {
-		backupName = prev.RelPath
+		backupName = backupFilenameForRelPath(prev.RelPath)
 	}
 	backupDst := filepath.Join(s.backupFilesDir, backupName)
-	newOrigSHA, copyErr := copyFileAtomic(dstPath, backupDst, fi.Mode().Perm())
+	newOrigSHA, copyErr := rootCopyToHostAtomic(s.targetRoot, prev.RelPath, backupDst, fi.Mode().Perm())
 	if copyErr != nil {
 		return ManifestFile{}, fmt.Errorf("refresh backup for %s: %w", prev.RelPath, copyErr)
 	}
@@ -181,186 +165,158 @@ func (m *Manager) rollbackIfFresh(appID string, prevManifest *Manifest, applyErr
 	return ApplyResult{}, applyErr
 }
 
-type stagedDLL struct {
-	file     planner.PlannedFile
-	srcPath  string
+type stagedFile struct {
+	resolved ResolvedFile
 	manifest ManifestFile
 }
 
-type stagedINI struct {
-	plan     plannedINI
-	manifest ManifestFile
-}
-
-func deployStagedDLLs(targetDir string, staged []stagedDLL, res *ApplyResult) error {
+func deployStagedFiles(targetRoot *os.Root, staged []stagedFile, res *ApplyResult) error {
 	for i := range staged {
 		s := &staged[i]
-		relName, err := validateRelFilename(s.file.Filename)
+		rf := s.resolved
+		relPath, err := validateRelPath(rf.RelPath)
 		if err != nil {
-			return fmt.Errorf("deploy %s: %w", s.file.Filename, err)
+			return fmt.Errorf("deploy %s: %w", rf.RelPath, err)
 		}
-		dstPath := filepath.Join(targetDir, relName)
 
-		// Skip pre-hashing when destination is missing or its size differs from source.
-		if dstInfo, dstErr := os.Stat(dstPath); dstErr == nil && !dstInfo.IsDir() {
-			if srcInfo, srcErr := os.Stat(s.srcPath); srcErr == nil && srcInfo.Size() == dstInfo.Size() {
-				srcSHA, hashErr := fetch.SHA256File(s.srcPath)
-				if hashErr != nil {
-					return fmt.Errorf("hash resolved artifact %s: %w", s.srcPath, hashErr)
-				}
-				if existingSHA, err := fetch.SHA256File(dstPath); err == nil && existingSHA == srcSHA {
-					s.manifest.AppliedSHA256 = existingSHA
-					res.DeployedFiles = append(res.DeployedFiles, s.file.Filename)
-					continue
-				}
+		if rf.Config != nil {
+			if err := deployConfigFile(targetRoot, relPath, rf.Config, &s.manifest, res); err != nil {
+				return fmt.Errorf("patch %s: %w", relPath, err)
+			}
+			continue
+		}
+
+		if rf.SrcPath != "" {
+			if err := deployCopiedFile(targetRoot, relPath, rf.SrcPath, &s.manifest, res); err != nil {
+				return fmt.Errorf("deploy %s: %w", relPath, err)
+			}
+			continue
+		}
+
+		if err := deployInlineFile(targetRoot, relPath, rf.Content, &s.manifest, res); err != nil {
+			return fmt.Errorf("deploy %s: %w", relPath, err)
+		}
+	}
+	return nil
+}
+
+func deployCopiedFile(targetRoot *os.Root, relPath, srcPath string, manifest *ManifestFile, res *ApplyResult) error {
+	// Skip pre-hashing when destination is missing or its size differs from source.
+	dstInfo, exists, dstErr := rootStatExisting(targetRoot, relPath)
+	if dstErr != nil {
+		return dstErr
+	}
+	if exists && !dstInfo.IsDir() {
+		if srcInfo, srcErr := os.Stat(srcPath); srcErr == nil && srcInfo.Size() == dstInfo.Size() {
+			srcSHA, hashErr := fetch.SHA256File(srcPath)
+			if hashErr != nil {
+				return fmt.Errorf("hash resolved artifact %s: %w", srcPath, hashErr)
+			}
+			if existingSHA, err := rootSHA256File(targetRoot, relPath); err == nil && existingSHA == srcSHA {
+				manifest.AppliedSHA256 = existingSHA
+				res.DeployedFiles = append(res.DeployedFiles, relPath)
+				return nil
 			}
 		}
+	}
 
-		appliedSHA, err := copyFileAtomic(s.srcPath, dstPath, 0o644)
-		if err != nil {
-			return fmt.Errorf("deploy %s: %w", s.file.Filename, err)
+	appliedSHA, err := rootCopyFromHostAtomic(srcPath, targetRoot, relPath, 0o644)
+	if err != nil {
+		return err
+	}
+	manifest.AppliedSHA256 = appliedSHA
+	res.DeployedFiles = append(res.DeployedFiles, relPath)
+	res.Changed = true
+	return nil
+}
+
+func deployInlineFile(targetRoot *os.Root, relPath string, content []byte, manifest *ManifestFile, res *ApplyResult) error {
+	sum := sha256.Sum256(content)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	dstInfo, exists, dstErr := rootStatExisting(targetRoot, relPath)
+	if dstErr != nil {
+		return dstErr
+	}
+	if exists && !dstInfo.IsDir() && dstInfo.Size() == int64(len(content)) {
+		if existingSHA, err := rootSHA256File(targetRoot, relPath); err == nil && existingSHA == wantSHA {
+			manifest.AppliedSHA256 = existingSHA
+			res.DeployedFiles = append(res.DeployedFiles, relPath)
+			return nil
 		}
-		s.manifest.AppliedSHA256 = appliedSHA
-		res.DeployedFiles = append(res.DeployedFiles, s.file.Filename)
+	}
+
+	appliedSHA, err := rootWriteBytesAtomic(targetRoot, relPath, content, 0o644)
+	if err != nil {
+		return err
+	}
+	manifest.AppliedSHA256 = appliedSHA
+	res.DeployedFiles = append(res.DeployedFiles, relPath)
+	res.Changed = true
+	return nil
+}
+
+func deployConfigFile(targetRoot *os.Root, relPath string, cfg *ConfigPatch, manifest *ManifestFile, res *ApplyResult) error {
+	var existing string
+	perm := os.FileMode(0o644)
+	fileExisted := false
+	fi, exists, statErr := rootStatExisting(targetRoot, relPath)
+	if statErr != nil {
+		return fmt.Errorf("stat %s: %w", relPath, statErr)
+	}
+	if exists {
+		if fi.IsDir() {
+			return fmt.Errorf("target path %s is a directory", relPath)
+		}
+		raw, readErr := targetRoot.ReadFile(relPath)
+		if readErr != nil {
+			return fmt.Errorf("read %s: %w", relPath, readErr)
+		}
+		existing = string(raw)
+		perm = fi.Mode().Perm()
+		fileExisted = true
+	} else if cfg.TemplatePath != "" {
+		raw, readErr := os.ReadFile(cfg.TemplatePath)
+		if readErr != nil {
+			return fmt.Errorf("read template %s: %w", cfg.TemplatePath, readErr)
+		}
+		existing = string(raw)
+	}
+
+	var (
+		patched string
+		changed bool
+	)
+	switch cfg.Format {
+	case ConfigINI, "":
+		patched, changed = PatchINIContent(existing, cfg.Settings)
+	case ConfigTemplateOnly:
+		patched, changed = existing, false
+	default:
+		return fmt.Errorf("unsupported config format %q", cfg.Format)
+	}
+
+	finalBytes := []byte(patched)
+	if !fileExisted || changed {
+		appliedSHA, writeErr := rootWriteBytesAtomic(targetRoot, relPath, finalBytes, perm)
+		if writeErr != nil {
+			return fmt.Errorf("write %s: %w", relPath, writeErr)
+		}
+		manifest.AppliedSHA256 = appliedSHA
 		res.Changed = true
-	}
-	return nil
-}
-
-func patchStagedINIs(targetDir string, staged []stagedINI, res *ApplyResult) error {
-	for i := range staged {
-		s := &staged[i]
-		relName, err := validateRelFilename(s.plan.filename)
-		if err != nil {
-			return fmt.Errorf("patch %s: %w", s.plan.filename, err)
-		}
-		dstPath := filepath.Join(targetDir, relName)
-		var existing string
-		perm := os.FileMode(0o644)
-		fileExisted := false
-		if fi, statErr := os.Stat(dstPath); statErr == nil && !fi.IsDir() {
-			raw, readErr := os.ReadFile(dstPath)
-			if readErr != nil {
-				return fmt.Errorf("read %s: %w", dstPath, readErr)
-			}
-			existing = string(raw)
-			perm = fi.Mode().Perm()
-			fileExisted = true
-		} else if s.plan.templatePath != "" {
-			raw, readErr := os.ReadFile(s.plan.templatePath)
-			if readErr != nil {
-				return fmt.Errorf("read template %s: %w", s.plan.templatePath, readErr)
-			}
-			existing = string(raw)
-		}
-
-		patched, iniChanged := PatchINIContent(existing, s.plan.settings)
-		finalBytes := []byte(patched)
-		if !fileExisted || iniChanged {
-			if err := config.WriteFileAtomic(dstPath, finalBytes, perm); err != nil {
-				return fmt.Errorf("write %s: %w", dstPath, err)
-			}
-			res.Changed = true
-		}
+	} else {
 		sum := sha256.Sum256(finalBytes)
-		s.manifest.AppliedSHA256 = hex.EncodeToString(sum[:])
-		res.PatchedINIs = append(res.PatchedINIs, s.plan.filename)
+		manifest.AppliedSHA256 = hex.EncodeToString(sum[:])
 	}
+	res.PatchedINIs = append(res.PatchedINIs, relPath)
 	return nil
 }
 
-func collectStagedManifestFiles(dlls []stagedDLL, inis []stagedINI) []ManifestFile {
-	out := make([]ManifestFile, 0, len(dlls)+len(inis))
-	for _, d := range dlls {
-		out = append(out, d.manifest)
+func collectStagedManifestFiles(staged []stagedFile) []ManifestFile {
+	out := make([]ManifestFile, len(staged))
+	for i, s := range staged {
+		out[i] = s.manifest
 	}
-	for _, ini := range inis {
-		out = append(out, ini.manifest)
-	}
-	return out
-}
-
-type plannedINI struct {
-	filename     string
-	templatePath string
-	settings     []INISetting
-}
-
-func (m *Manager) buildPlannedINIs(plan planner.Plan, optiBundle *fetch.OptiScalerBundle) ([]plannedINI, error) {
-	if len(plan.INIEdits) == 0 {
-		return nil, nil
-	}
-
-	var out []plannedINI
-	for _, edit := range plan.INIEdits {
-		filename, err := validateRelFilename(edit.File)
-		if err != nil {
-			return nil, err
-		}
-		switch strings.ToLower(filename) {
-		case "reshade.ini":
-			var shaders fetch.ShadersPaths
-			if strings.TrimSpace(m.ShadersDir) != "" {
-				shaders, err = fetch.EnsureShadersLayout(m.ShadersDir)
-				if err != nil {
-					return nil, err
-				}
-			}
-			addonsEnabled := planUsesReShadeAddons(plan)
-			out = append(out, plannedINI{
-				filename: filename,
-				settings: ReShadeINISettings(shaders, addonsEnabled),
-			})
-		case "optiscaler.ini":
-			var templatePath string
-			if optiBundle != nil {
-				templatePath = optiBundle.DefaultINI
-			}
-			out = append(out, plannedINI{
-				filename:     filename,
-				templatePath: templatePath,
-				settings:     OptiScalerINISettings(plan.OptiScalerLoadReShade),
-			})
-		}
-	}
-
-	if plan.OptiScalerDLSSSpoof && optiBundle != nil && optiBundle.FakeNVAPIINI != "" {
-		out = append(out, plannedINI{
-			filename:     "fakenvapi.ini",
-			templatePath: optiBundle.FakeNVAPIINI,
-		})
-	}
-	return out, nil
-}
-
-func planUsesOptiScaler(files []planner.PlannedFile) bool {
-	for _, f := range files {
-		if strings.EqualFold(f.Provider, planner.ProviderOptiScaler) {
-			return true
-		}
-	}
-	return false
-}
-
-func planUsesReShadeAddons(plan planner.Plan) bool {
-	if strings.EqualFold(plan.PrimaryProxy.Provider, planner.ProviderReShadeAddon) {
-		return true
-	}
-	for _, f := range plan.ChainedFiles {
-		if strings.EqualFold(f.Provider, planner.ProviderReShadeAddon) || f.Role == planner.RoleAddon {
-			return true
-		}
-	}
-	return false
-}
-
-func collectPlannedDLLs(plan planner.Plan) []planner.PlannedFile {
-	if plan.PrimaryProxy.Filename == "" {
-		return nil
-	}
-	out := make([]planner.PlannedFile, 0, 1+len(plan.ChainedFiles))
-	out = append(out, plan.PrimaryProxy)
-	out = append(out, plan.ChainedFiles...)
 	return out
 }
 

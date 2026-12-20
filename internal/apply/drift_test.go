@@ -33,13 +33,13 @@ func setupDriftTestManager(t *testing.T) (root, gameDir, backupsDir string, mgr 
 		t.Fatalf("write src comp: %v", err)
 	}
 
-	resolver := &FetchResolver{
+	registry := NewDefaultRegistry(RegistryOptions{
 		LocalOverrides: map[string]string{
 			"reshade":            srcReShade,
 			"d3dcompiler_47.dll": srcComp,
 		},
-	}
-	mgr = NewManager(backupsDir, shadersDir, resolver)
+	})
+	mgr = NewManager(backupsDir, shadersDir, registry)
 
 	analysis = inspect.Analysis{
 		TargetDir:    gameDir,

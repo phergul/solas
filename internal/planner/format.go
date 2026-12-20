@@ -94,12 +94,34 @@ func (p Plan) CommandPreview() string {
 	return strings.Join(parts, " ")
 }
 
+// AllFiles returns all planned files in deterministic order (primary proxy followed by chained files).
+func (p Plan) AllFiles() []PlannedFile {
+	n := len(p.ChainedFiles)
+	if p.PrimaryProxy.Filename != "" {
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]PlannedFile, 0, n)
+	if p.PrimaryProxy.Filename != "" {
+		out = append(out, p.PrimaryProxy)
+	}
+	out = append(out, p.ChainedFiles...)
+	return out
+}
+
+// HasFileMods reports whether the plan deploys any files into the game directory.
+func (p Plan) HasFileMods() bool {
+	return p.PrimaryProxy.Filename != "" || len(p.ChainedFiles) > 0
+}
+
 // Summary returns a concise human-readable overview of active env vars, wrappers, mods, and args.
 func (p Plan) Summary() string {
 	var parts []string
 
 	envCount := len(p.Env)
-	if p.PrimaryProxy.Filename != "" && p.WineDLLOverrides != "" {
+	if p.HasFileMods() && p.WineDLLOverrides != "" {
 		if _, ok := p.Env["WINEDLLOVERRIDES"]; ok {
 			envCount--
 		}
@@ -127,6 +149,16 @@ func (p Plan) Summary() string {
 			}
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", p.PrimaryProxy.Filename, strings.Join(providers, " + ")))
+	} else if len(p.ChainedFiles) > 0 {
+		var providers []string
+		for _, f := range p.ChainedFiles {
+			if f.Provider != "" && !slices.Contains(providers, f.Provider) {
+				providers = append(providers, f.Provider)
+			}
+		}
+		if len(providers) > 0 {
+			parts = append(parts, strings.Join(providers, " + "))
+		}
 	}
 
 	switch len(p.ExtraArgs) {
@@ -145,8 +177,19 @@ func (p Plan) Summary() string {
 
 // DLLChainSummary returns a concise human-readable summary of the planned DLL chain.
 func (p Plan) DLLChainSummary() string {
-	if p.PrimaryProxy.Filename == "" {
+	if !p.HasFileMods() {
 		return "None"
+	}
+	if p.PrimaryProxy.Filename == "" {
+		items := make([]string, len(p.ChainedFiles))
+		for i, f := range p.ChainedFiles {
+			if f.Provider != "" {
+				items[i] = fmt.Sprintf("%s (%s)", f.Filename, f.Provider)
+			} else {
+				items[i] = f.Filename
+			}
+		}
+		return strings.Join(items, " + ")
 	}
 	primary := fmt.Sprintf("%s (%s)", p.PrimaryProxy.Filename, p.PrimaryProxy.Provider)
 	if len(p.ChainedFiles) == 0 {
@@ -166,24 +209,35 @@ func (p Plan) DLLChainSummary() string {
 // ApplySignature returns a deterministic structured machine fingerprint of deployed files,
 // target architecture, and INI parameters so status checks detect pending changes reliably.
 func (p Plan) ApplySignature() string {
-	return p.ApplySignatureWithVersions("", "")
+	return p.ApplySignatureWithVersions(nil)
 }
 
 // ApplySignatureWithVersions returns a deterministic structured machine fingerprint including
-// optional pinned ReShade and OptiScaler version strings.
-func (p Plan) ApplySignatureWithVersions(reShadeVersion, optiScalerVersion string) string {
-	if p.PrimaryProxy.Filename == "" {
+// pinned provider versions for providers active in this plan.
+func (p Plan) ApplySignatureWithVersions(versions map[string]string) string {
+	if !p.HasFileMods() {
 		return ""
 	}
 	parts := []string{
-		"v2",
+		"v3",
 		"arch=" + string(p.Arch),
-		fmt.Sprintf("primary=%s:%s:%s", strings.ToLower(p.PrimaryProxy.Filename), p.PrimaryProxy.Provider, p.PrimaryProxy.Role),
+	}
+	activeProviders := make(map[string]bool)
+	if p.PrimaryProxy.Filename != "" {
+		pid := p.PrimaryProxy.EffectiveProviderID()
+		if pid != "" {
+			activeProviders[pid] = true
+		}
+		parts = append(parts, fmt.Sprintf("primary=%s:%s:%s", strings.ToLower(p.PrimaryProxy.Filename), pid, p.PrimaryProxy.Role))
 	}
 	if len(p.ChainedFiles) > 0 {
 		chained := make([]string, len(p.ChainedFiles))
 		for i, f := range p.ChainedFiles {
-			chained[i] = fmt.Sprintf("%s:%s:%s", strings.ToLower(f.Filename), f.Provider, f.Role)
+			pid := f.EffectiveProviderID()
+			if pid != "" {
+				activeProviders[pid] = true
+			}
+			chained[i] = fmt.Sprintf("%s:%s:%s", strings.ToLower(f.Filename), pid, f.Role)
 		}
 		parts = append(parts, "chained="+strings.Join(chained, ","))
 	}
@@ -193,18 +247,23 @@ func (p Plan) ApplySignatureWithVersions(reShadeVersion, optiScalerVersion strin
 	if p.OptiScalerDLSSSpoof {
 		parts = append(parts, "dlss_spoof=true")
 	}
-	if v := strings.TrimSpace(reShadeVersion); v != "" {
-		parts = append(parts, "reshade_ver="+v)
-	}
-	if v := strings.TrimSpace(optiScalerVersion); v != "" {
-		parts = append(parts, "optiscaler_ver="+v)
+	if len(versions) > 0 {
+		var verParts []string
+		for _, pid := range slices.Sorted(maps.Keys(activeProviders)) {
+			if v := strings.TrimSpace(versions[pid]); v != "" {
+				verParts = append(verParts, pid+"="+v)
+			}
+		}
+		if len(verParts) > 0 {
+			parts = append(parts, "ver="+strings.Join(verParts, ","))
+		}
 	}
 	return strings.Join(parts, "|")
 }
 
 // HasPendingChanges reports whether the planned mod deployment differs from the currently applied state.
-func (p Plan) HasPendingChanges(applied bool, appliedSignature, appliedSummary string) bool {
-	planned := p.PrimaryProxy.Filename != ""
+func (p Plan) HasPendingChanges(applied bool, appliedSignature, appliedSummary string, versions map[string]string) bool {
+	planned := p.HasFileMods()
 	if !applied {
 		return planned
 	}
@@ -212,7 +271,7 @@ func (p Plan) HasPendingChanges(applied bool, appliedSignature, appliedSummary s
 		return true
 	}
 	if appliedSignature != "" {
-		plannedSig := p.ApplySignature()
+		plannedSig := p.ApplySignatureWithVersions(versions)
 		return plannedSig != "" && appliedSignature != plannedSig
 	}
 	plannedSummary := p.DLLChainSummary()

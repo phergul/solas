@@ -90,19 +90,24 @@ func (m *Manager) restoreLocked(id string) (RestoreResult, error) {
 	}
 
 	if !targetMissing {
+		targetRoot, openErr := os.OpenRoot(manifest.TargetDir)
+		if openErr != nil {
+			return RestoreResult{}, fmt.Errorf("open target directory %s: %w", manifest.TargetDir, openErr)
+		}
+		defer targetRoot.Close()
+
 		for _, f := range manifest.Files {
-			relName, err := validateRelFilename(f.RelPath)
+			relPath, err := validateRelPath(f.RelPath)
 			if err != nil {
 				return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
 			}
-			targetPath := filepath.Join(manifest.TargetDir, relName)
-			if err := restoreOneFile(targetPath, backupFilesDir, f); err != nil {
+			if err := restoreOneFile(targetRoot, backupFilesDir, relPath, f); err != nil {
 				return RestoreResult{}, fmt.Errorf("restore %s: %w", f.RelPath, err)
 			}
 			if f.Action == ActionCreated {
-				res.RemovedFiles = append(res.RemovedFiles, relName)
+				res.RemovedFiles = append(res.RemovedFiles, relPath)
 			} else {
-				res.RestoredFiles = append(res.RestoredFiles, relName)
+				res.RestoredFiles = append(res.RestoredFiles, relPath)
 			}
 		}
 	}
@@ -152,12 +157,13 @@ func revertUserRegFile(regPath string, entries []UserRegEntryBackup) (bool, erro
 	return true, nil
 }
 
-func restoreOneFile(targetPath, backupFilesDir string, f ManifestFile) error {
+func restoreOneFile(targetRoot *os.Root, backupFilesDir, relPath string, f ManifestFile) error {
 	switch f.Action {
 	case ActionCreated:
-		if err := os.Remove(targetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := targetRoot.Remove(relPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		pruneEmptyParentDirs(targetRoot, relPath)
 		return nil
 	case ActionReplaced, ActionPatched:
 		backupFile, err := validateRelFilename(f.BackupFile)
@@ -169,7 +175,7 @@ func restoreOneFile(targetPath, backupFilesDir string, f ManifestFile) error {
 		if perm == 0 {
 			perm = 0o644
 		}
-		_, err = copyFileAtomic(backupSrc, targetPath, perm)
+		_, err = rootCopyFromHostAtomic(backupSrc, targetRoot, relPath, perm)
 		return err
 	default:
 		return fmt.Errorf("unknown manifest action %q for %s", f.Action, f.RelPath)

@@ -139,19 +139,21 @@ func TestApplyReApplyProxySwitchAndRestoreLifecycle(t *testing.T) {
 		}),
 	}
 
-	resolver := NewFetchResolver(fetchClient)
-	resolver.ReShadeSpec = &fetch.ArtifactSpec{
-		Name:   "ReShade_Setup_6.4.1.exe",
-		URL:    "https://example.invalid/ReShade_Setup_6.4.1.exe",
-		SHA256: shaHex(sfxBytes),
-	}
-	resolver.D3DCompiler47X64Spec = &fetch.ArtifactSpec{
-		Name:   "d3dcompiler_47_x64.dll",
-		URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
-		SHA256: shaHex(d3dcomp64),
-	}
+	registry := NewDefaultRegistry(RegistryOptions{
+		Client: fetchClient,
+		ReShadeSpec: &fetch.ArtifactSpec{
+			Name:   "ReShade_Setup_6.4.1.exe",
+			URL:    "https://example.invalid/ReShade_Setup_6.4.1.exe",
+			SHA256: shaHex(sfxBytes),
+		},
+		D3DCompiler47X64Spec: &fetch.ArtifactSpec{
+			Name:   "d3dcompiler_47_x64.dll",
+			URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
+			SHA256: shaHex(d3dcomp64),
+		},
+	})
 
-	mgr := NewManager(backupsDir, shadersDir, resolver)
+	mgr := NewManager(backupsDir, shadersDir, registry)
 	mgr.Now = func() time.Time { return time.Unix(1750000000, 0) }
 
 	analysis := inspect.Analysis{
@@ -340,13 +342,13 @@ func TestApplyAntiCheatGateAndFailureSafety(t *testing.T) {
 		t.Fatalf("write src comp: %v", err)
 	}
 
-	resolver := &FetchResolver{
+	registry := NewDefaultRegistry(RegistryOptions{
 		LocalOverrides: map[string]string{
 			"reshade":            srcReShade,
 			"d3dcompiler_47.dll": srcComp,
 		},
-	}
-	mgr := NewManager(backupsDir, shadersDir, resolver)
+	})
+	mgr := NewManager(backupsDir, shadersDir, registry)
 
 	analysis := inspect.Analysis{
 		TargetDir:    gameDir,
@@ -421,7 +423,9 @@ func TestApplyArtifactErrorLeavesGameDirUntouched(t *testing.T) {
 	}
 
 	// Empty cache and no URLs -> artifact resolution must fail before creating backups or touching gameDir.
-	mgr := NewManager(backupsDir, shadersDir, NewFetchResolver(fetch.NewClient(filepath.Join(root, "cache"))))
+	mgr := NewManager(backupsDir, shadersDir, NewDefaultRegistry(RegistryOptions{
+		Client: fetch.NewClient(filepath.Join(root, "cache")),
+	}))
 	analysis := inspect.Analysis{
 		TargetDir:    gameDir,
 		Arch:         inspect.ArchX64,
@@ -491,12 +495,12 @@ func TestApplyRollsBackOnMidwayWriteFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(prefixDir, 0o755) })
 
-	mgr := NewManager(backupsDir, shadersDir, &FetchResolver{
+	mgr := NewManager(backupsDir, shadersDir, NewDefaultRegistry(RegistryOptions{
 		LocalOverrides: map[string]string{
 			"reshade":            srcReShade,
 			"d3dcompiler_47.dll": srcComp,
 		},
-	})
+	}))
 	analysis := inspect.Analysis{
 		TargetDir:    gameDir,
 		Arch:         inspect.ArchX64,
@@ -615,25 +619,27 @@ func TestApplyAndRestoreRenoDXAddonLifecycle(t *testing.T) {
 		}),
 	}
 
-	resolver := NewFetchResolver(fetchClient)
-	resolver.Catalog = catClient
-	resolver.ReShadeAddonSpec = &fetch.ArtifactSpec{
-		Name:   "ReShade_Setup_6.5.0_Addon.exe",
-		URL:    "https://example.invalid/ReShade_Setup_6.5.0_Addon.exe",
-		SHA256: shaHex(sfxAddon),
-	}
-	resolver.ReShadeSpec = &fetch.ArtifactSpec{
-		Name:   "ReShade_Setup_6.5.0.exe",
-		URL:    "https://example.invalid/ReShade_Setup_6.5.0.exe",
-		SHA256: shaHex(sfxStd),
-	}
-	resolver.D3DCompiler47X64Spec = &fetch.ArtifactSpec{
-		Name:   "d3dcompiler_47_x64.dll",
-		URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
-		SHA256: shaHex(d3dcomp64),
-	}
+	registry := NewDefaultRegistry(RegistryOptions{
+		Client:  fetchClient,
+		Catalog: catClient,
+		ReShadeAddonSpec: &fetch.ArtifactSpec{
+			Name:   "ReShade_Setup_6.5.0_Addon.exe",
+			URL:    "https://example.invalid/ReShade_Setup_6.5.0_Addon.exe",
+			SHA256: shaHex(sfxAddon),
+		},
+		ReShadeSpec: &fetch.ArtifactSpec{
+			Name:   "ReShade_Setup_6.5.0.exe",
+			URL:    "https://example.invalid/ReShade_Setup_6.5.0.exe",
+			SHA256: shaHex(sfxStd),
+		},
+		D3DCompiler47X64Spec: &fetch.ArtifactSpec{
+			Name:   "d3dcompiler_47_x64.dll",
+			URL:    "https://example.invalid/d3dcompiler_47_x64.dll",
+			SHA256: shaHex(d3dcomp64),
+		},
+	})
 
-	mgr := NewManager(backupsDir, shadersDir, resolver)
+	mgr := NewManager(backupsDir, shadersDir, registry)
 	mgr.Now = func() time.Time { return time.Unix(1750000000, 0) }
 
 	analysis := inspect.Analysis{
@@ -813,14 +819,14 @@ func TestApplyDefersObsoleteBackupDeletionUntilManifestCommit(t *testing.T) {
 		t.Fatalf("write mod.dll: %v", err)
 	}
 
-	resolver := &FetchResolver{
+	registry := NewDefaultRegistry(RegistryOptions{
 		LocalOverrides: map[string]string{
 			"dxgi.dll":  modDLL,
 			"d3d11.dll": modDLL,
 			"d3d12.dll": modDLL,
 		},
-	}
-	mgr := NewManager(backupsDir, shadersDir, resolver)
+	})
+	mgr := NewManager(backupsDir, shadersDir, registry)
 
 	// First apply replaces both pre-existing dxgi.dll and d3d11.dll, creating backups for both.
 	plan1 := planner.Plan{
@@ -957,8 +963,8 @@ func TestApplyHandlesMovedDeletedTargetDirAndMovedPrefix(t *testing.T) {
 	if err := os.WriteFile(modSrc, []byte("reshade-bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resolver := &FetchResolver{LocalOverrides: map[string]string{"dxgi.dll": modSrc}}
-	mgr := NewManager(backupsDir, "", resolver)
+	registry := NewDefaultRegistry(RegistryOptions{LocalOverrides: map[string]string{"dxgi.dll": modSrc}})
+	mgr := NewManager(backupsDir, "", registry)
 
 	plan := planner.Plan{
 		PrimaryProxy: planner.PlannedFile{Filename: "dxgi.dll", Provider: planner.ProviderReShade, Role: planner.RolePrimaryProxy},
@@ -1038,14 +1044,14 @@ func TestApplyAndRestoreArchX86Lifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolver := &FetchResolver{
+	registry := NewDefaultRegistry(RegistryOptions{
 		LocalOverrides: map[string]string{
 			"d3d9.dll":           rs32,
 			"d3dcompiler_47.dll": d3d32,
 		},
-	}
+	})
 
-	mgr := NewManager(filepath.Join(tmp, "backups"), filepath.Join(tmp, "shaders"), resolver)
+	mgr := NewManager(filepath.Join(tmp, "backups"), filepath.Join(tmp, "shaders"), registry)
 	cfg := config.DefaultGameConfig("22380")
 	cfg.Mods.ReShade = config.ReShadeStandard
 	analysis := inspect.Analysis{Arch: inspect.ArchX86, GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX9}}

@@ -17,6 +17,7 @@ import (
 	"github.com/phergul/solas/internal/fetch"
 	"github.com/phergul/solas/internal/host"
 	"github.com/phergul/solas/internal/inspect"
+	"github.com/phergul/solas/internal/planner"
 )
 
 // AppID is the reverse-DNS application identifier for Solas.
@@ -359,6 +360,9 @@ func (a *App) applyPreferences(cfg config.Preferences) {
 	if a.detailHeaderBar != nil {
 		a.detailHeaderBar.SetShowStartTitleButtons(show)
 		a.detailHeaderBar.SetShowEndTitleButtons(show)
+	}
+	if a.detail != nil {
+		a.detail.SetProviderVersions(planner.ProviderVersionsFromPreferences(cfg))
 	}
 }
 

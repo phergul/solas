@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/phergul/solas/internal/fetch"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -69,13 +68,13 @@ func (r DriftReport) Summary() string {
 	return strings.Join(parts, "; ")
 }
 
-func isManifestINIFile(f ManifestFile) bool {
-	return strings.EqualFold(f.Role, "ini") || f.Action == ActionPatched
+func isManifestMutableFile(f ManifestFile) bool {
+	return f.Mutable || strings.EqualFold(f.Role, "ini") || f.Action == ActionPatched
 }
 
 // CheckDrift compares the files recorded in m against their current state in m.TargetDir.
-// Deployed DLLs and addons are checked for both presence and SHA256 match against AppliedSHA256.
-// INI files are checked for presence only because ReShade and OptiScaler rewrite them at runtime.
+// Deployed DLLs, addons, and assets are checked for both presence and SHA256 match against AppliedSHA256.
+// Mutable config files (such as INIs) are checked for presence only because mods rewrite them at runtime.
 func CheckDrift(m *Manifest) (DriftReport, error) {
 	if m == nil || len(m.Files) == 0 {
 		return DriftReport{}, nil
@@ -97,30 +96,35 @@ func CheckDrift(m *Manifest) (DriftReport, error) {
 		return DriftReport{Drifted: true, TargetDirMissing: true}, nil
 	}
 
+	targetRoot, err := os.OpenRoot(targetDir)
+	if err != nil {
+		return DriftReport{}, fmt.Errorf("open target directory %s: %w", targetDir, err)
+	}
+	defer targetRoot.Close()
+
 	var report DriftReport
 	for _, f := range m.Files {
-		relName, err := validateRelFilename(f.RelPath)
+		relPath, err := validateRelPath(f.RelPath)
 		if err != nil {
 			return DriftReport{}, fmt.Errorf("check drift %s: %w", f.RelPath, err)
 		}
-		dstPath := filepath.Join(targetDir, relName)
-		fi, statErr := os.Stat(dstPath)
+		fi, exists, statErr := rootStatExisting(targetRoot, relPath)
 		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				report.Files = append(report.Files, DriftedFile{
-					RelPath:        relName,
-					Kind:           DriftMissing,
-					Provider:       f.Provider,
-					Role:           f.Role,
-					ExpectedSHA256: f.AppliedSHA256,
-				})
-				continue
-			}
-			return DriftReport{}, fmt.Errorf("stat deployed file %s: %w", dstPath, statErr)
+			return DriftReport{}, fmt.Errorf("stat deployed file %s: %w", relPath, statErr)
+		}
+		if !exists {
+			report.Files = append(report.Files, DriftedFile{
+				RelPath:        relPath,
+				Kind:           DriftMissing,
+				Provider:       f.Provider,
+				Role:           f.Role,
+				ExpectedSHA256: f.AppliedSHA256,
+			})
+			continue
 		}
 		if fi.IsDir() {
 			report.Files = append(report.Files, DriftedFile{
-				RelPath:        relName,
+				RelPath:        relPath,
 				Kind:           DriftModified,
 				Provider:       f.Provider,
 				Role:           f.Role,
@@ -129,18 +133,18 @@ func CheckDrift(m *Manifest) (DriftReport, error) {
 			continue
 		}
 
-		// Skip content hashing for INI files since mods update them in-game.
-		if isManifestINIFile(f) || f.AppliedSHA256 == "" {
+		// Skip content hashing for mutable config files since mods update them in-game.
+		if isManifestMutableFile(f) || f.AppliedSHA256 == "" {
 			continue
 		}
 
-		actualSHA, hashErr := fetch.SHA256File(dstPath)
+		actualSHA, hashErr := rootSHA256File(targetRoot, relPath)
 		if hashErr != nil {
-			return DriftReport{}, fmt.Errorf("hash deployed file %s: %w", dstPath, hashErr)
+			return DriftReport{}, fmt.Errorf("hash deployed file %s: %w", relPath, hashErr)
 		}
 		if !strings.EqualFold(actualSHA, f.AppliedSHA256) {
 			report.Files = append(report.Files, DriftedFile{
-				RelPath:        relName,
+				RelPath:        relPath,
 				Kind:           DriftModified,
 				Provider:       f.Provider,
 				Role:           f.Role,

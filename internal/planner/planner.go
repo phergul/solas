@@ -18,7 +18,16 @@ const (
 	RoleSpoofing     = "spoofing"
 )
 
-// PlannedFile providers.
+// PlannedFile canonical lowercase provider IDs.
+const (
+	ProviderIDOptiScaler   = "optiscaler"
+	ProviderIDReShade      = "reshade"
+	ProviderIDReShadeAddon = "reshade-addon"
+	ProviderIDRenoDX       = "renodx"
+	ProviderIDD3DCompiler  = "d3dcompiler_47"
+)
+
+// PlannedFile human-readable provider display names.
 const (
 	ProviderOptiScaler   = "OptiScaler"
 	ProviderReShade      = "ReShade"
@@ -27,11 +36,58 @@ const (
 	ProviderD3DCompiler  = "DirectX HLSL Compiler"
 )
 
-// PlannedFile describes a DLL or addon in the planned injection chain.
+// PlannedFile describes a file in the planned mod deployment (flat filename or validated relative subpath).
 type PlannedFile struct {
-	Filename string `json:"filename"`
-	Provider string `json:"provider"`
-	Role     string `json:"role"`
+	Filename   string `json:"filename"`
+	ProviderID string `json:"provider_id,omitempty"`
+	Provider   string `json:"provider"`
+	Role       string `json:"role"`
+}
+
+// EffectiveProviderID returns the canonical lowercase provider ID for f, deriving it
+// from Provider when ProviderID was not explicitly populated.
+func (f PlannedFile) EffectiveProviderID() string {
+	if id := strings.ToLower(strings.TrimSpace(f.ProviderID)); id != "" {
+		return id
+	}
+	return ProviderIDFromName(f.Provider)
+}
+
+// ProviderIDFromName maps a provider display name or ID to its canonical lowercase provider ID.
+func ProviderIDFromName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ProviderIDOptiScaler, strings.ToLower(ProviderOptiScaler):
+		return ProviderIDOptiScaler
+	case ProviderIDReShade, strings.ToLower(ProviderReShade):
+		return ProviderIDReShade
+	case ProviderIDReShadeAddon, strings.ToLower(ProviderReShadeAddon):
+		return ProviderIDReShadeAddon
+	case ProviderIDRenoDX, strings.ToLower(ProviderRenoDX):
+		return ProviderIDRenoDX
+	case ProviderIDD3DCompiler, strings.ToLower(ProviderD3DCompiler), "d3dcompiler_47.dll":
+		return ProviderIDD3DCompiler
+	default:
+		return strings.ToLower(strings.TrimSpace(name))
+	}
+}
+
+// ProviderVersionsFromPreferences maps global version preferences onto canonical provider IDs.
+func ProviderVersionsFromPreferences(prefs config.Preferences) map[string]string {
+	var out map[string]string
+	set := func(id, ver string) {
+		v := strings.TrimSpace(ver)
+		if v == "" {
+			return
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[id] = v
+	}
+	set(ProviderIDReShade, prefs.ReShadeVersion)
+	set(ProviderIDReShadeAddon, prefs.ReShadeVersion)
+	set(ProviderIDOptiScaler, prefs.OptiScalerVersion)
+	return out
 }
 
 // INIEdit describes a planned mod configuration file update.
@@ -189,8 +245,10 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	useReShadeAddon := mods.RenoDX || mods.ReShade == config.ReShadeAddon
 	hasReShadeOrRenoDX := mods.ReShadeEnabled() || mods.RenoDX
 	reshadeProvider := ProviderReShade
+	reshadeProviderID := ProviderIDReShade
 	if useReShadeAddon {
 		reshadeProvider = ProviderReShadeAddon
+		reshadeProviderID = ProviderIDReShadeAddon
 	}
 
 	switch {
@@ -198,19 +256,21 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		// Alt proxy fallback + ReShade / RenoDX:
 		// Primary proxy: <primary> (ReShade or ReShade Addon), Chained: winmm.dll (OptiScaler), d3dcompiler_47.dll, optional renodx addon
 		plan.PrimaryProxy = PlannedFile{
-			Filename: primaryDLL,
-			Provider: reshadeProvider,
-			Role:     RolePrimaryProxy,
+			Filename:   primaryDLL,
+			ProviderID: reshadeProviderID,
+			Provider:   reshadeProvider,
+			Role:       RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "winmm.dll", Provider: ProviderOptiScaler, Role: RoleAltProxy},
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
+			PlannedFile{Filename: "winmm.dll", ProviderID: ProviderIDOptiScaler, Provider: ProviderOptiScaler, Role: RoleAltProxy},
+			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
 		)
 		if mods.RenoDX {
 			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-				Filename: renodxAddon,
-				Provider: ProviderRenoDX,
-				Role:     RoleAddon,
+				Filename:   renodxAddon,
+				ProviderID: ProviderIDRenoDX,
+				Provider:   ProviderRenoDX,
+				Role:       RoleAddon,
 			})
 		}
 		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
@@ -226,19 +286,21 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 		// Primary proxy: <primary> (OptiScaler), Chained: ReShade64.dll, d3dcompiler_47.dll, optional renodx addon
 		plan.OptiScalerLoadReShade = true
 		plan.PrimaryProxy = PlannedFile{
-			Filename: primaryDLL,
-			Provider: ProviderOptiScaler,
-			Role:     RolePrimaryProxy,
+			Filename:   primaryDLL,
+			ProviderID: ProviderIDOptiScaler,
+			Provider:   ProviderOptiScaler,
+			Role:       RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: reshadeFile, Provider: reshadeProvider, Role: RoleChained},
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
+			PlannedFile{Filename: reshadeFile, ProviderID: reshadeProviderID, Provider: reshadeProvider, Role: RoleChained},
+			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
 		)
 		if mods.RenoDX {
 			plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-				Filename: renodxAddon,
-				Provider: ProviderRenoDX,
-				Role:     RoleAddon,
+				Filename:   renodxAddon,
+				ProviderID: ProviderIDRenoDX,
+				Provider:   ProviderRenoDX,
+				Role:       RoleAddon,
 			})
 		}
 		plan.INIEdits = append(plan.INIEdits,
@@ -259,9 +321,10 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			optiOverride = "winmm"
 		}
 		plan.PrimaryProxy = PlannedFile{
-			Filename: optiProxy,
-			Provider: ProviderOptiScaler,
-			Role:     RolePrimaryProxy,
+			Filename:   optiProxy,
+			ProviderID: ProviderIDOptiScaler,
+			Provider:   ProviderOptiScaler,
+			Role:       RolePrimaryProxy,
 		}
 		plan.INIEdits = append(plan.INIEdits, optiScalerINIEdit(false))
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -271,13 +334,14 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	case mods.RenoDX:
 		// RenoDX (with or without ReShade toggle): ReShade Addon as primary proxy + d3dcompiler_47.dll + renodx addon
 		plan.PrimaryProxy = PlannedFile{
-			Filename: primaryDLL,
-			Provider: ProviderReShadeAddon,
-			Role:     RolePrimaryProxy,
+			Filename:   primaryDLL,
+			ProviderID: ProviderIDReShadeAddon,
+			Provider:   ProviderReShadeAddon,
+			Role:       RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
-			PlannedFile{Filename: renodxAddon, Provider: ProviderRenoDX, Role: RoleAddon},
+			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
+			PlannedFile{Filename: renodxAddon, ProviderID: ProviderIDRenoDX, Provider: ProviderRenoDX, Role: RoleAddon},
 		)
 		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(true))
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -288,12 +352,13 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	case mods.ReShadeEnabled():
 		// ReShade only (Standard or Addon Support)
 		plan.PrimaryProxy = PlannedFile{
-			Filename: primaryDLL,
-			Provider: reshadeProvider,
-			Role:     RolePrimaryProxy,
+			Filename:   primaryDLL,
+			ProviderID: reshadeProviderID,
+			Provider:   reshadeProvider,
+			Role:       RolePrimaryProxy,
 		}
 		plan.ChainedFiles = append(plan.ChainedFiles,
-			PlannedFile{Filename: "d3dcompiler_47.dll", Provider: ProviderD3DCompiler, Role: RoleDependency},
+			PlannedFile{Filename: "d3dcompiler_47.dll", ProviderID: ProviderIDD3DCompiler, Provider: ProviderD3DCompiler, Role: RoleDependency},
 		)
 		plan.INIEdits = append(plan.INIEdits, reshadeINIEdit(useReShadeAddon))
 		plan.DLLOverrides = append(plan.DLLOverrides,
@@ -305,9 +370,10 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 	if mods.OptiScaler && mods.DLSSSpoofing {
 		plan.OptiScalerDLSSSpoof = true
 		plan.ChainedFiles = append(plan.ChainedFiles, PlannedFile{
-			Filename: "nvapi64.dll",
-			Provider: ProviderOptiScaler,
-			Role:     RoleSpoofing,
+			Filename:   "nvapi64.dll",
+			ProviderID: ProviderIDOptiScaler,
+			Provider:   ProviderOptiScaler,
+			Role:       RoleSpoofing,
 		})
 		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
 		plan.Env["PROTON_FORCE_NVAPI"] = "1"
