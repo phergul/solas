@@ -572,6 +572,49 @@ func TestMatchRenoDXExeDirAndEngineFallback(t *testing.T) {
 	})
 }
 
+func TestMatchRenoDXNamedGameRowWithGenericAddon(t *testing.T) {
+	md := "| Name | Maintainer | Snapshot | Status |\n" +
+		"| --- | --- | --- | --- |\n" +
+		"| S.T.A.L.K.E.R. 2: Heart of Chornobyl | Ritsu | [Snapshot](https://github.com/marat569/renodx/releases/download/snapshot/renodx-ue-extended.addon64) | Working |\n"
+	idx := Index{RenoDX: ParseRenoDXModsMarkdown(md)}
+	if len(idx.RenoDX) != 1 || !idx.RenoDX[0].Generic {
+		t.Fatalf("parsed mods = %+v, want single row flagged Generic", idx.RenoDX)
+	}
+
+	t.Run("named game matches its own row by title", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName: "S.T.A.L.K.E.R. 2: Heart of Chornobyl",
+			Arch:     inspect.ArchX64,
+			Engine:   inspect.EngineUnreal,
+		})
+		if !ok || m.AddonName != "renodx-ue-extended.addon64" || m.Generic || m.MatchKind != "exact" ||
+			m.GameName != "S.T.A.L.K.E.R. 2: Heart of Chornobyl" {
+			t.Fatalf("got (%+v, %v), want exact non-generic S.T.A.L.K.E.R. 2 match", m, ok)
+		}
+	})
+
+	t.Run("engine fallback uses engine label, not the row's game title", func(t *testing.T) {
+		m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName: "Some Other UE Game",
+			Arch:     inspect.ArchX64,
+			Engine:   inspect.EngineUnreal,
+		})
+		if !ok || m.AddonName != "renodx-ue-extended.addon64" || !m.Generic || m.MatchKind != "engine" ||
+			m.EngineLabel() != "Unreal Engine (Extended)" {
+			t.Fatalf("got (%+v, %v), want generic engine match labelled Unreal Engine (Extended)", m, ok)
+		}
+	})
+
+	t.Run("generic addon stem never slug-matches a named row", func(t *testing.T) {
+		if m, ok := idx.MatchRenoDXForGame(MatchQuery{
+			GameName: "UE Extended",
+			Arch:     inspect.ArchX64,
+		}); ok {
+			t.Fatalf("expected no match without engine signal, got %+v", m)
+		}
+	})
+}
+
 func TestListRenoDXAddonsArchFilteringAndOrdering(t *testing.T) {
 	mods := ParseRenoDXModsMarkdown(sampleRenoDXModsMD)
 	assets, err := ParseRenoDXSnapshotJSON([]byte(sampleSnapshotJSON))

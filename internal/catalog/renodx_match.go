@@ -74,7 +74,7 @@ func (idx Index) NewRenoDXMatcher() *RenoDXMatcher {
 			stem32 = addonStemSlug(mod.Addon32)
 			appendUniqueIdx(m.byAllModStem, stem32, i)
 		}
-		if mod.Generic {
+		if mod.Generic && !isNamedGameRow(mod) {
 			continue
 		}
 		if mod.SteamAppID != "" {
@@ -91,8 +91,12 @@ func (idx Index) NewRenoDXMatcher() *RenoDXMatcher {
 			appendUniqueIdx(m.byModSlug, compactSlug(canon), i)
 			appendUniqueIdx(m.byModSlug, compactSlug(edition), i)
 		}
-		appendUniqueIdx(m.byModSlug, stem64, i)
-		appendUniqueIdx(m.byModSlug, stem32, i)
+		if !isGenericAddonStem(stem64) {
+			appendUniqueIdx(m.byModSlug, stem64, i)
+		}
+		if !isGenericAddonStem(stem32) {
+			appendUniqueIdx(m.byModSlug, stem32, i)
+		}
 	}
 
 	return m
@@ -191,7 +195,7 @@ func (m *RenoDXMatcher) Match(q MatchQuery) (RenoDXMatch, bool) {
 			Status:      mod.Status,
 			Maintainer:  mod.Maintainer,
 			Notes:       mod.Notes,
-			Generic:     mod.Generic,
+			Generic:     mod.Generic && !isNamedGameRow(mod),
 			MatchKind:   kind,
 		}, true
 	}
@@ -351,9 +355,7 @@ func (m *RenoDXMatcher) matchGenericEngine(
 		for _, idxVal := range m.byAllModStem[wantStem] {
 			if match, ok := buildModMatch(m.mods[idxVal], "engine"); ok {
 				match.Generic = true
-				if match.GameName == "" {
-					match.GameName = fallbackLabel
-				}
+				match.GameName = genericMatchLabel(match.AddonName, fallbackLabel)
 				return match, true
 			}
 		}
@@ -364,7 +366,7 @@ func (m *RenoDXMatcher) matchGenericEngine(
 				continue
 			}
 			return RenoDXMatch{
-				GameName:    fallbackLabel,
+				GameName:    genericMatchLabel(asset.Name, fallbackLabel),
 				AddonName:   asset.Name,
 				DownloadURL: asset.DownloadURL,
 				SHA256:      asset.SHA256,

@@ -191,6 +191,19 @@ func isGenericModRow(gameName, addon64, addon32 string, inGenericSection bool) b
 	return false
 }
 
+// isNamedGameRow reports whether a Mods.md row names a specific game, even when it ships a generic engine addon.
+func isNamedGameRow(mod RenoDXMod) bool {
+	return strings.TrimSpace(mod.GameName) != "" && !isGenericModName(mod.GameName)
+}
+
+// genericMatchLabel returns the engine display label for a generic fallback addon, never a specific game's title.
+func genericMatchLabel(addonName, fallbackLabel string) string {
+	if friendly := genericAddonDisplayName(addonName); friendly != "" {
+		return friendly
+	}
+	return fallbackLabel
+}
+
 func genericAddonDisplayName(addonName string) string {
 	switch addonStemSlug(addonName) {
 	case "ueextended", "ue4extended", "ue5extended":
