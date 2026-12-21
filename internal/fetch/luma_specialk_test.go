@@ -139,11 +139,94 @@ func TestExtractLumaBundleWrapperPrefixAndErrors(t *testing.T) {
 	}
 }
 
+func TestExtractLumaBundleCompanionsAndLicenseFiltering(t *testing.T) {
+	addon64 := buildMinimalPE(true, "LUMA-FF7R-ADDON-64")
+	ffxLoader := buildMinimalPE(true, "LUMA-FFX-LOADER-64")
+	ffxUpscaler := buildMinimalPE(true, "LUMA-FFX-UPSCALER-64")
+	xess64 := buildMinimalPE(true, "LUMA-XESS-64")
+	xessDX11 := buildMinimalPE(true, "LUMA-XESS-DX11-64")
+	dlss64 := buildMinimalPE(true, "LUMA-DLSS-64")
+	wrongArchXessFG := buildMinimalPE(false, "LUMA-XESS-FG-32")
+
+	zipBytes := buildSFXZip(t, nil, map[string][]byte{
+		"Luma-Final Fantasy VII Remake.addon":    addon64,
+		"amd_fidelityfx_loader_dx12.dll":         ffxLoader,
+		"amd_fidelityfx_upscaler_dx12.dll":       ffxUpscaler,
+		"libxess.dll":                            xess64,
+		"libxess_dx11.dll":                       xessDX11,
+		"nvngx_dlss.dll":                         dlss64,
+		"Luma/d3dcompiler_47.dll":                buildMinimalPE(true, "LUMA-FXC-64"),
+		"libxess_fg.dll":                         wrongArchXessFG,
+		"dxgi.dll":                               buildMinimalPE(true, "LUMA-RESHADE-DXGI"),
+		"d3dcompiler_47.dll":                     buildMinimalPE(true, "LUMA-ROOT-D3DC"),
+		"random_helper.dll":                      buildMinimalPE(true, "UNLISTED-DLL"),
+		"Luma/other.dll":                         buildMinimalPE(true, "UNLISTED-SUB-DLL"),
+		"Licenses/XeSS_LICENSE.txt":              []byte("XeSS license text"),
+		"Licenses/XeSS_third-party-programs.txt": []byte("third party text"),
+		"Docs/notes.txt":                         []byte("docs text"),
+		"Luma/Global/Luma_Copy_PS.hlsl":          []byte("float4 main(){return 1;}"),
+	})
+
+	archivePath := filepath.Join(t.TempDir(), "Luma-Final_Fantasy_VII_Remake.zip")
+	if err := os.WriteFile(archivePath, zipBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bundle, err := ExtractLumaBundle(archivePath, inspect.ArchX64, filepath.Join(t.TempDir(), "x64"))
+	if err != nil {
+		t.Fatalf("ExtractLumaBundle failed: %v", err)
+	}
+
+	got := make(map[string]LumaFile, len(bundle.Files))
+	for _, f := range bundle.Files {
+		got[f.RelPath] = f
+	}
+
+	wantRoles := map[string]string{
+		"Luma-Final Fantasy VII Remake.addon": "addon",
+		"amd_fidelityfx_loader_dx12.dll":      "companion",
+		"amd_fidelityfx_upscaler_dx12.dll":    "companion",
+		"libxess.dll":                         "companion",
+		"libxess_dx11.dll":                    "companion",
+		"nvngx_dlss.dll":                      "companion",
+		"Luma/d3dcompiler_47.dll":             "companion",
+		"Luma/Global/Luma_Copy_PS.hlsl":       "asset",
+	}
+	if len(got) != len(wantRoles) {
+		t.Fatalf("extracted file count = %d, want %d; files=%+v", len(got), len(wantRoles), bundle.Files)
+	}
+	for rel, wantRole := range wantRoles {
+		f, ok := got[rel]
+		if !ok {
+			t.Errorf("missing expected file %q", rel)
+			continue
+		}
+		if f.Role != wantRole {
+			t.Errorf("%s role = %q, want %q", rel, f.Role, wantRole)
+		}
+	}
+	for _, forbidden := range []string{
+		"dxgi.dll",
+		"d3dcompiler_47.dll",
+		"random_helper.dll",
+		"Luma/other.dll",
+		"libxess_fg.dll",
+		"Licenses/XeSS_LICENSE.txt",
+		"Licenses/XeSS_third-party-programs.txt",
+		"Docs/notes.txt",
+	} {
+		if _, exists := got[forbidden]; exists {
+			t.Errorf("unexpected file %q should have been stripped", forbidden)
+		}
+	}
+}
+
 func TestClientEnsureLumaBundleCacheReuse(t *testing.T) {
 	zipBytes := buildSFXZip(t, nil, map[string][]byte{
-		"Luma-Prey.addon64":      buildMinimalPE(true, "LUMA-CACHED-X64"),
-		"Luma/Shaders/tone.hlsl": []byte("hlsl-code"),
-		"ReShade.ini":            []byte("[GENERAL]\n"),
+		"Luma-Prey.addon64":              buildMinimalPE(true, "LUMA-CACHED-X64"),
+		"amd_fidelityfx_loader_dx12.dll": buildMinimalPE(true, "LUMA-CACHED-FFX-64"),
+		"Luma/Shaders/tone.hlsl":         []byte("hlsl-code"),
+		"ReShade.ini":                    []byte("[GENERAL]\n"),
 	})
 	var hits atomic.Int32
 	client := newTestClient(t, func(_ *http.Request) (*http.Response, error) {
@@ -160,7 +243,7 @@ func TestClientEnsureLumaBundleCacheReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureLumaBundle first call failed: %v", err)
 	}
-	if b1.FromCache || len(b1.Files) != 2 {
+	if b1.FromCache || len(b1.Files) != 3 {
 		t.Fatalf("unexpected first bundle: %+v", b1)
 	}
 
@@ -168,7 +251,7 @@ func TestClientEnsureLumaBundleCacheReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureLumaBundle second call failed: %v", err)
 	}
-	if !b2.FromCache || hits.Load() != 1 || len(b2.Files) != 2 {
+	if !b2.FromCache || hits.Load() != 1 || len(b2.Files) != 3 {
 		t.Fatalf("expected cached second bundle with 1 HTTP hit, got fromCache=%v hits=%d files=%d", b2.FromCache, hits.Load(), len(b2.Files))
 	}
 

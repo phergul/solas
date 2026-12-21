@@ -23,13 +23,14 @@ import (
 const (
 	maxLumaFiles       = 512
 	maxLumaAssetCap    = 64 << 20  // 64 MiB per shader/asset file
-	maxLumaBundleBytes = 256 << 20 // 256 MiB total extracted bundle cap
+	maxLumaBundleBytes = 512 << 20 // 512 MiB total extracted bundle cap (includes upscaler companion DLLs)
 )
 
-// ExtractLumaBundle extracts Luma addons (.addon/.addon64/.addon32) matching arch and validated
-// shader/asset subpaths from a Luma release .zip into bundleDir using stdlib archive/zip.
-// Any bundled dxgi.dll, ReShade64.dll, ReShade32.dll, ReShade.ini, or other proxy/executable
-// files are stripped so Solas's reshade-addon provider owns ReShade and ReShade.ini.
+// ExtractLumaBundle extracts Luma addons (.addon/.addon64/.addon32) matching arch, allowlisted
+// upscaler companion DLLs, and validated shader/asset subpaths from a Luma release .zip into
+// bundleDir using stdlib archive/zip. Any bundled dxgi.dll, ReShade64.dll, ReShade32.dll,
+// ReShade.ini, or other proxy/executable/license files are stripped so Solas's reshade-addon
+// provider owns ReShade and ReShade.ini.
 func ExtractLumaBundle(archivePath string, arch inspect.Arch, bundleDir string) (LumaBundle, error) {
 	return extractLumaBundleContext(context.Background(), archivePath, arch, bundleDir)
 }
@@ -85,17 +86,17 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 			rel = strings.TrimPrefix(rel, stripPrefix)
 		}
 		rel = safeio.NormalizeRelPath(rel)
-		if rel == "" || isLumaJunkPath(rel) {
+		if rel == "" || isLumaJunkPath(rel) || isLumaIgnoredDir(rel) {
 			continue
 		}
 
 		base := path.Base(rel)
-		if isLumaStrippedFile(base) {
-			continue
-		}
-
 		isAddon := isLumaAddonPath(base)
-		if !isAddon {
+		isCompanion := !isAddon && isLumaCompanionDLL(rel, base)
+		if !isAddon && !isCompanion {
+			if isLumaStrippedFile(base) {
+				continue
+			}
 			if !isLumaAllowedAsset(rel, base) || entry.file.UncompressedSize64 == 0 {
 				continue
 			}
@@ -124,10 +125,15 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 		limit := int64(maxLumaAssetCap)
 		var verifyArch *inspect.Arch
 		role := "asset"
-		if isAddon {
+		switch {
+		case isAddon:
 			limit = maxExtractedDLLCap
 			verifyArch = &arch
 			role = "addon"
+		case isCompanion:
+			limit = maxExtractedDLLCap
+			verifyArch = &arch
+			role = "companion"
 		}
 
 		rc, openErr := entry.file.Open()
@@ -137,9 +143,15 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 		sha, extErr := extractReaderAtomic(rc, entry.file.Name, dst, limit, verifyArch)
 		_ = rc.Close()
 		if extErr != nil {
-			if isAddon && (errors.Is(extErr, ErrArchMismatch) || errors.Is(extErr, ErrInvalidPE)) {
-				addonArchErr = extErr
-				continue
+			if errors.Is(extErr, ErrArchMismatch) || errors.Is(extErr, ErrInvalidPE) {
+				if isAddon {
+					addonArchErr = extErr
+					continue
+				}
+				if isCompanion {
+					slog.Debug("skipping Luma companion DLL", "entry", entry.file.Name, "reason", extErr)
+					continue
+				}
 			}
 			return LumaBundle{}, fmt.Errorf("extract %s from %s: %w", entry.file.Name, archivePath, extErr)
 		}
@@ -178,20 +190,14 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 	}
 
 	slices.SortFunc(files, func(a, b LumaFile) int {
-		if a.Role != b.Role {
-			if a.Role == "addon" {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(lumaRoleOrder(a.Role), lumaRoleOrder(b.Role)); c != 0 {
+			return c
 		}
 		return cmp.Compare(strings.ToLower(a.RelPath), strings.ToLower(b.RelPath))
 	})
 	slices.SortFunc(meta.Files, func(a, b cachedLumaFile) int {
-		if a.Role != b.Role {
-			if a.Role == "addon" {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(lumaRoleOrder(a.Role), lumaRoleOrder(b.Role)); c != 0 {
+			return c
 		}
 		return cmp.Compare(strings.ToLower(a.RelPath), strings.ToLower(b.RelPath))
 	})
@@ -228,10 +234,12 @@ func loadCachedLumaBundle(bundleDir string, arch inspect.Arch, fromCache bool) (
 		if _, err := VerifySHA256(p, f.SHA256); err != nil {
 			return LumaBundle{}, false
 		}
-		if f.Role == "addon" {
+		if f.Role == "addon" || f.Role == "companion" {
 			if verifyPEArchFile(p, arch) != nil {
 				return LumaBundle{}, false
 			}
+		}
+		if f.Role == "addon" {
 			addonCount++
 		}
 		files = append(files, LumaFile{
@@ -298,6 +306,56 @@ func isLumaJunkPath(rel string) bool {
 		}
 	}
 	return false
+}
+
+func isLumaIgnoredDir(rel string) bool {
+	top, _, hasSlash := strings.Cut(rel, "/")
+	if !hasSlash {
+		return false
+	}
+	switch strings.ToLower(top) {
+	case "licenses", "license", "docs", "doc":
+		return true
+	default:
+		return false
+	}
+}
+
+// isLumaCompanionDLL identifies upscaler backend DLLs at the target root (FidelityFX/FSR,
+// XeSS, DLSS) and modern HLSL compiler DLLs bundled inside Luma/ (e.g. Luma/d3dcompiler_47.dll,
+// Luma/dxcompiler.dll, Luma/dxil.dll) that must be extracted alongside the addon while excluding
+// root-level proxy, ReShade, and d3dcompiler_47.dll files owned by Solas providers.
+func isLumaCompanionDLL(rel, base string) bool {
+	lowerRel := strings.ToLower(strings.TrimSpace(rel))
+	if strings.Contains(lowerRel, "/") {
+		switch lowerRel {
+		case "luma/d3dcompiler_47.dll", "luma/dxcompiler.dll", "luma/dxil.dll":
+			return true
+		default:
+			return false
+		}
+	}
+	lower := strings.ToLower(strings.TrimSpace(base))
+	if !strings.HasSuffix(lower, ".dll") {
+		return false
+	}
+	switch lower {
+	case "libxess.dll", "libxess_dx11.dll", "libxess_fg.dll", "libxell.dll",
+		"nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll":
+		return true
+	}
+	return strings.HasPrefix(lower, "amd_fidelityfx_")
+}
+
+func lumaRoleOrder(role string) int {
+	switch role {
+	case "addon":
+		return 0
+	case "companion":
+		return 1
+	default:
+		return 2
+	}
 }
 
 // isLumaStrippedFile identifies bundled ReShade binaries/configs and non-addon executables

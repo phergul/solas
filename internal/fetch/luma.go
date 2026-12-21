@@ -12,12 +12,12 @@ import (
 	"github.com/phergul/solas/internal/safeio"
 )
 
-// LumaFile describes one extracted Luma Framework addon or shader/asset file.
+// LumaFile describes one extracted Luma Framework addon, companion upscaler DLL, or shader/asset file.
 type LumaFile struct {
 	RelPath string // validated relative subpath inside TargetDir
 	Path    string // extracted cached file path on disk
 	SHA256  string
-	Role    string // "addon" or "asset"
+	Role    string // "addon", "companion", or "asset"
 }
 
 // LumaBundle describes the validated extracted files from a Luma Framework .zip release.

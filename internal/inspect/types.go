@@ -77,7 +77,7 @@ type ExecutableCandidate struct {
 	Score            int
 }
 
-// Analysis holds read-only binary, engine, upscaler, and anti-cheat inspection results.
+// Analysis holds read-only binary, engine, upscaler, anti-cheat, and prefix runtime inspection results.
 type Analysis struct {
 	InstallDir       string
 	PrimaryExe       string
@@ -92,6 +92,8 @@ type Analysis struct {
 	AntiCheat        []AntiCheat
 	ExistingModFiles []string
 	Candidates       []ExecutableCandidate
+	MSVCP140Version  string
+	OutdatedMSVCP140 bool
 }
 
 // ResolveTarget returns a copy of a with its active executable fields updated to match

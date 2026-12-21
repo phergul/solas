@@ -92,6 +92,7 @@ func ApplyGameMods(ctx context.Context, opts ApplyModsOptions) (ApplyModsResult,
 			if savedCfg.TargetExe != "" {
 				a, _ = a.ResolveTarget(savedCfg.TargetExe)
 			}
+			populatePrefixRuntime(&a, opts.Game.PrefixPath)
 			out.RefreshedAnalysis = &a
 		}
 	}
@@ -165,6 +166,7 @@ func RestoreGameMods(ctx context.Context, opts RestoreModsOptions) (RestoreModsR
 			if targetExe != "" {
 				a, _ = a.ResolveTarget(targetExe)
 			}
+			populatePrefixRuntime(&a, opts.Game.PrefixPath)
 			out.RefreshedAnalysis = &a
 		}
 	}

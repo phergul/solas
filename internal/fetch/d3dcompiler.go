@@ -12,8 +12,11 @@ import (
 )
 
 const (
-	defaultD3DCompiler47X64URL    = "https://lutris.net/files/tools/dll/d3dcompiler_47.dll"
-	defaultD3DCompiler47X64SHA256 = "e994847e01a6f1e4cbdc5a864616ac262f67ee4f14db194984661a8d927ab7f4"
+	// Windows 10 SDK (10.0.17134.12) builds hosted by Mozilla's fxc2 repo (same pinned source as winetricks).
+	defaultD3DCompiler47X64URL    = "https://raw.githubusercontent.com/mozilla/fxc2/master/dll/d3dcompiler_47.dll"
+	defaultD3DCompiler47X64SHA256 = "4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3"
+	defaultD3DCompiler47X86URL    = "https://raw.githubusercontent.com/mozilla/fxc2/master/dll/d3dcompiler_47_32.dll"
+	defaultD3DCompiler47X86SHA256 = "2ad0d4987fc4624566b190e747c9d95038443956ed816abfd1e2d389b5ec0851"
 )
 
 // D3DCompiler47CacheName returns the canonical cache filename for arch.
@@ -42,10 +45,17 @@ func DefaultD3DCompiler47Spec(arch inspect.Arch) ArtifactSpec {
 		SHA256:    customSHA,
 		LocalPath: customPath,
 	}
-	if arch != inspect.ArchX86 && customURL == "" && customPath == "" {
-		spec.URL = defaultD3DCompiler47X64URL
-		if customSHA == "" {
-			spec.SHA256 = defaultD3DCompiler47X64SHA256
+	if customURL == "" && customPath == "" {
+		if arch == inspect.ArchX86 {
+			spec.URL = defaultD3DCompiler47X86URL
+			if customSHA == "" {
+				spec.SHA256 = defaultD3DCompiler47X86SHA256
+			}
+		} else {
+			spec.URL = defaultD3DCompiler47X64URL
+			if customSHA == "" {
+				spec.SHA256 = defaultD3DCompiler47X64SHA256
+			}
 		}
 	}
 	return spec

@@ -31,6 +31,7 @@ const (
 	WarnFSR4NonDX12           = "fsr4_non_dx12"
 	WarnProxyDLLCollision     = "proxy_dll_collision"
 	WarnTargetExeNotFound     = "target_exe_not_found"
+	WarnOutdatedVCRuntime     = "outdated_vc_runtime"
 )
 
 // Warning describes a safety or compatibility notice computed for a Plan.
@@ -127,6 +128,25 @@ func buildWarnings(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis,
 			Code:     WarnTargetExeNotFound,
 			Severity: SeverityWarning,
 			Message:  fmt.Sprintf("Configured target executable %q was not found; falling back to %s.", cfg.TargetExe, fallback),
+		})
+	}
+
+	if analysis.OutdatedMSVCP140 && (cfg.Mods.Luma || cfg.Mods.RenoDX) {
+		addonLabel := "RenoDX"
+		switch {
+		case cfg.Mods.RenoDX && cfg.Mods.Luma:
+			addonLabel = "Luma and RenoDX"
+		case cfg.Mods.Luma:
+			addonLabel = "Luma"
+		}
+		verNote := "msvcp140.dll < 14.40"
+		if v := strings.TrimSpace(analysis.MSVCP140Version); v != "" {
+			verNote = fmt.Sprintf("msvcp140.dll %s; 14.40+ required", v)
+		}
+		plan.Warnings = append(plan.Warnings, Warning{
+			Code:     WarnOutdatedVCRuntime,
+			Severity: SeverityWarning,
+			Message:  fmt.Sprintf("Proton prefix has an outdated VC++ runtime (%s): %s may crash on launch. Install vcrun2022 in the Proton prefix (via winetricks or protontricks).", verNote, addonLabel),
 		})
 	}
 }

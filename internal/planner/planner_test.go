@@ -998,3 +998,54 @@ func TestEvaluateModsAndTargetDirChange(t *testing.T) {
 		t.Errorf("unapplied plan should not report target dir change")
 	}
 }
+
+func TestOutdatedVCRuntimeWarning(t *testing.T) {
+	outdated := inspect.Analysis{
+		Arch:             inspect.ArchX64,
+		MSVCP140Version:  "14.28.29334.0",
+		OutdatedMSVCP140: true,
+	}
+	current := inspect.Analysis{
+		Arch:             inspect.ArchX64,
+		MSVCP140Version:  "14.51.36247.0",
+		OutdatedMSVCP140: false,
+	}
+
+	// Luma with outdated prefix msvcp140.dll must emit WarnOutdatedVCRuntime with protontricks hint.
+	lumaCfg := config.DefaultGameConfig("1462040")
+	lumaCfg.Mods.Luma = true
+	lumaCfg.Mods.LumaMod = "Luma-FF7R.zip"
+	lumaPlan := Build(lumaCfg, outdated)
+	if !lumaPlan.HasWarningCode(WarnOutdatedVCRuntime) {
+		t.Fatalf("expected %s warning for Luma with outdated msvcp140.dll; warnings=%+v", WarnOutdatedVCRuntime, lumaPlan.Warnings)
+	}
+	var msg string
+	for _, w := range lumaPlan.Warnings {
+		if w.Code == WarnOutdatedVCRuntime {
+			msg = w.Message
+		}
+	}
+	if !strings.Contains(msg, "14.28.29334.0") || !strings.Contains(msg, "vcrun2022") {
+		t.Errorf("unexpected outdated VC++ warning message: %q", msg)
+	}
+
+	// RenoDX with outdated prefix also emits WarnOutdatedVCRuntime.
+	renoCfg := config.DefaultGameConfig("1245620")
+	renoCfg.Mods.RenoDX = true
+	renoCfg.Mods.RenoDXAddon = "renodx-eldenring.addon64"
+	if !Build(renoCfg, outdated).HasWarningCode(WarnOutdatedVCRuntime) {
+		t.Errorf("expected %s warning for RenoDX with outdated msvcp140.dll", WarnOutdatedVCRuntime)
+	}
+
+	// OptiScaler alone does not emit WarnOutdatedVCRuntime.
+	optiCfg := config.DefaultGameConfig("1462040")
+	optiCfg.Mods.OptiScaler = true
+	if Build(optiCfg, outdated).HasWarningCode(WarnOutdatedVCRuntime) {
+		t.Errorf("did not expect %s warning when only OptiScaler is enabled", WarnOutdatedVCRuntime)
+	}
+
+	// Current msvcp140.dll (14.40+) does not emit WarnOutdatedVCRuntime.
+	if Build(lumaCfg, current).HasWarningCode(WarnOutdatedVCRuntime) {
+		t.Errorf("did not expect %s warning for current msvcp140.dll", WarnOutdatedVCRuntime)
+	}
+}

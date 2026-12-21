@@ -130,6 +130,7 @@ func ScanLibraryWithOptions(ctx context.Context, opts ScanOptions) ([]ScannedGam
 		if configured && cfg.TargetExe != "" {
 			analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
 		}
+		populatePrefixRuntime(&analysis, g.PrefixPath)
 		entry := ScannedGame{
 			Game:       g,
 			Analysis:   analysis,
@@ -180,6 +181,7 @@ func FindInstalledGame(steamRoot, appID string) (steam.Game, inspect.Analysis, e
 	if aErr != nil {
 		return steam.Game{}, inspect.Analysis{}, fmt.Errorf("inspect %s: %w", game.InstallDir, aErr)
 	}
+	populatePrefixRuntime(&analysis, game.PrefixPath)
 	return game, analysis, nil
 }
 
@@ -239,6 +241,9 @@ func PrepareGamePlan(
 	if cfg.TargetExe != "" {
 		analysis, _ = analysis.ResolveTarget(cfg.TargetExe)
 	}
+	if game.PrefixPath != "" && (analysis.MSVCP140Version == "" || cfg.TargetExe != "") {
+		populatePrefixRuntime(&analysis, game.PrefixPath)
+	}
 	var catIdx catalog.Index
 	var catLoaded bool
 
@@ -281,4 +286,11 @@ func OpenBackupManager(backupDir string) (*apply.Manager, error) {
 		}
 	}
 	return apply.NewManager(bDir, "", nil), nil
+}
+
+func populatePrefixRuntime(analysis *inspect.Analysis, prefixPath string) {
+	if analysis == nil || analysis.IsNativeLinux || strings.TrimSpace(prefixPath) == "" {
+		return
+	}
+	analysis.MSVCP140Version, analysis.OutdatedMSVCP140 = inspect.InspectPrefixVCRuntime(prefixPath, analysis.Arch)
 }
