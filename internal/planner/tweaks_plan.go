@@ -13,7 +13,7 @@ import (
 )
 
 func applyTweaksToPlan(plan *Plan, reg *tweaks.Registry, cfg config.GameConfig, analysis inspect.Analysis, includeWarnings bool) {
-	values := evaluateEffectiveValues(reg, cfg.Tweaks)
+	values := evaluateEffectiveValues(reg, cfg)
 
 	type wrapperCandidate struct {
 		def   *tweaks.TweakDef

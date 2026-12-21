@@ -27,19 +27,21 @@ type detailControls struct {
 	onOpenShaders func()
 	populating    bool
 
-	// User-explicit mod value preserved while implied by RenoDX or Luma.
-	userReShadeMode    config.ReShadeMode
-	catalogIdx         catalog.Index
-	installedShaders   []fetch.InstalledShaderPack
-	currentAppID       string
-	currentAnalysis    inspect.Analysis
-	currentArch        inspect.Arch
-	currentRenoDX      *catalog.RenoDXMatch
-	userRenoDXOverride string
-	renodxOptions      []catalog.RenoDXOption
-	renodxOptionsCache map[inspect.Arch][]catalog.RenoDXOption
-	currentLuma        *catalog.LumaMatch
-	userLumaOverride   string
+	// User-explicit mod values preserved while forced by another mod.
+	userReShadeMode      config.ReShadeMode
+	userAltProxyFallback bool
+	altProxyForced       bool
+	catalogIdx           catalog.Index
+	installedShaders     []fetch.InstalledShaderPack
+	currentAppID         string
+	currentAnalysis      inspect.Analysis
+	currentArch          inspect.Arch
+	currentRenoDX        *catalog.RenoDXMatch
+	userRenoDXOverride   string
+	renodxOptions        []catalog.RenoDXOption
+	renodxOptionsCache   map[inspect.Arch][]catalog.RenoDXOption
+	currentLuma          *catalog.LumaMatch
+	userLumaOverride     string
 
 	picker *renoDXPickerDialog
 	tweaks *tweakBindings
@@ -132,9 +134,18 @@ func (c *detailControls) wireSignals() {
 		c.rowModReShadeShaders.ConnectActivated(&c.cbOpenShaders)
 	}
 
+	if c.rowModAltProxy != nil {
+		c.connectProp(&c.rowModAltProxy.Object, "active", func() {
+			if !c.altProxyForced {
+				c.userAltProxyFallback = c.rowModAltProxy.GetActive()
+			}
+			c.syncDependentSensitivity()
+			c.emitChanged()
+		})
+	}
+
 	for _, sw := range []*adw.SwitchRow{
 		c.rowModLuma,
-		c.rowModAltProxy,
 		c.rowModOptiScalerNVAPI,
 		c.rowModSpecialK,
 	} {

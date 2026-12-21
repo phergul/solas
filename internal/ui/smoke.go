@@ -212,11 +212,11 @@ func smokeActions() Actions {
 				cfg.TargetExe = "Game/eldenring.exe"
 				cfg.Mods.OptiScaler = true
 				cfg.Mods.AltProxyFallback = true
+				cfg.Mods.DLSSSpoofing = true
 				cfg.Mods.RenoDX = true
 				cfg.Mods.RenoDXAddon = "renodx-eldenring-custom.addon64"
 				cfg.ExtraEnv = map[string]string{
-					"PROTON_ENABLE_NVAPI": "1",
-					"VKD3D_CONFIG":        "dxr",
+					"VKD3D_CONFIG": "dxr",
 				}
 				cfg.ExtraArgs = []string{"-skipintro", "-nologo"}
 				return cfg, true, nil

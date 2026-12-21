@@ -164,6 +164,7 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		tw.boolRow = row
 		tw.sw = sw
 		tw.impliedPill = pill
+		tw.lastPill = "Preset"
 		tw.lastSubtitle = def.Subtitle
 		tw.subtitleInit = true
 		tb.owner.connectProp(&sw.Object, "active", func() {
@@ -215,6 +216,7 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 		row.AddSuffix(&pill.Widget)
 		tw.expander = row
 		tw.impliedPill = pill
+		tw.lastPill = "Preset"
 		tw.lastSubtitle = def.Subtitle
 		tw.subtitleInit = true
 		for j := range def.Children {

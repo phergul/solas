@@ -116,14 +116,12 @@ func (c *detailControls) updateLumaRowSubtitle(enabled bool) {
 
 func (c *detailControls) currentModsSelection() config.ModsConfig {
 	mods := config.ModsConfig{
-		ReShade:    c.userReShadeMode,
-		RenoDX:     c.isRenoDXActive(),
-		Luma:       c.isLumaActive(),
-		OptiScaler: c.isOptiScalerActive(),
-		SpecialK:   c.isSpecialKActive(),
-	}
-	if c.rowModAltProxy != nil {
-		mods.AltProxyFallback = c.rowModAltProxy.GetActive()
+		ReShade:          c.userReShadeMode,
+		RenoDX:           c.isRenoDXActive(),
+		Luma:             c.isLumaActive(),
+		OptiScaler:       c.isOptiScalerActive(),
+		SpecialK:         c.isSpecialKActive(),
+		AltProxyFallback: c.userAltProxyFallback,
 	}
 	if c.rowModOptiScalerNVAPI != nil {
 		mods.DLSSSpoofing = c.rowModOptiScalerNVAPI.GetActive()
@@ -138,7 +136,12 @@ func (c *detailControls) syncModSensitivity() {
 	if c.rowModOptiScaler != nil {
 		c.rowModOptiScaler.SetSubtitle(state.OptiScalerSubtitle)
 		if c.rowModAltProxy != nil {
+			c.altProxyForced = state.AltProxyForced
+			if c.rowModAltProxy.GetActive() != state.AltProxyEffective {
+				c.rowModAltProxy.SetActive(state.AltProxyEffective)
+			}
 			c.rowModAltProxy.SetSensitive(state.AltProxySensitive)
+			c.rowModAltProxy.SetSubtitle(state.AltProxySubtitle)
 		}
 		if c.rowModOptiScalerNVAPI != nil {
 			if !state.DLSSSpoofAllowed {

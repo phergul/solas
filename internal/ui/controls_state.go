@@ -12,6 +12,7 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	defer func() { c.populating = false }()
 
 	c.userReShadeMode = cfg.Mods.ReShade
+	c.userAltProxyFallback = cfg.Mods.AltProxyFallback
 	c.currentAppID = cfg.AppID
 	c.currentAnalysis = analysis
 	c.currentArch = analysis.Arch
@@ -19,10 +20,6 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.userRenoDXOverride = catalog.DeriveRenoDXOverride(cfg.Mods.RenoDXAddon, renodx)
 	c.currentLuma = luma
 	c.userLumaOverride = catalog.DeriveLumaOverride(cfg.Mods.LumaMod, luma)
-
-	if c.tweaks != nil {
-		c.tweaks.populate(cfg)
-	}
 
 	c.appliedExtraEnv = config.FormatExtraEnv(cfg.ExtraEnv)
 	if c.rowExtraEnv != nil && c.rowExtraEnv.GetText() != c.appliedExtraEnv {
@@ -70,6 +67,9 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 	c.refreshRenoDXData(cfg.Mods.RenoDXAddon, renodx)
 	c.refreshLumaData(cfg.Mods.LumaMod, luma)
 	c.syncModSensitivity()
+	if c.tweaks != nil {
+		c.tweaks.populate(cfg)
+	}
 }
 
 func (c *detailControls) updateAnalysis(analysis inspect.Analysis, targetExe string, renodx *catalog.RenoDXMatch, _ bool, luma *catalog.LumaMatch, _ bool) {
@@ -90,10 +90,10 @@ func (c *detailControls) syncDependentSensitivity() {
 	c.populating = true
 	defer func() { c.populating = prev }()
 
+	c.syncModSensitivity()
 	if c.tweaks != nil {
 		c.tweaks.sync()
 	}
-	c.syncModSensitivity()
 }
 
 func (c *detailControls) readConfig(appID string, prev config.GameConfig, analysis inspect.Analysis, renodx *catalog.RenoDXMatch, luma *catalog.LumaMatch) config.GameConfig {

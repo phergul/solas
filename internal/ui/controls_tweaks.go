@@ -30,6 +30,7 @@ type tweakWidget struct {
 	applied      string
 	lastSubtitle string
 	subtitleInit bool
+	lastPill     string
 }
 
 type tweakRowEntry struct {
@@ -115,7 +116,10 @@ func (tb *tweakBindings) populate(cfg config.GameConfig) {
 }
 
 func (tb *tweakBindings) sync() {
-	cfg := config.GameConfig{Tweaks: tb.userValues}
+	cfg := config.GameConfig{
+		Tweaks: tb.userValues,
+		Mods:   tb.owner.currentModsSelection(),
+	}
 	states := planner.EvaluateTweaks(tb.registry, cfg, tb.owner.hostInfo)
 	tb.lastStates = states
 
@@ -134,8 +138,20 @@ func (tb *tweakBindings) sync() {
 					tw.sw.SetActive(eff)
 				}
 				showPill := st.Available && st.Implied
-				if tw.impliedPill != nil && tw.impliedPill.GetVisible() != showPill {
-					tw.impliedPill.SetVisible(showPill)
+				if tw.impliedPill != nil {
+					if tw.impliedPill.GetVisible() != showPill {
+						tw.impliedPill.SetVisible(showPill)
+					}
+					if showPill {
+						pillText := st.ImpliedPill
+						if pillText == "" {
+							pillText = "Auto"
+						}
+						if tw.lastPill != pillText {
+							tw.impliedPill.SetText(pillText)
+							tw.lastPill = pillText
+						}
+					}
 				}
 				showSwitch := !showPill
 				if tw.sw.GetVisible() != showSwitch {
@@ -227,6 +243,16 @@ func (tb *tweakBindings) sync() {
 					wantPill := st.Available && st.Implied
 					if tw.impliedPill.GetVisible() != wantPill {
 						tw.impliedPill.SetVisible(wantPill)
+					}
+					if wantPill {
+						pillText := st.ImpliedPill
+						if pillText == "" {
+							pillText = "Auto"
+						}
+						if tw.lastPill != pillText {
+							tw.impliedPill.SetText(pillText)
+							tw.lastPill = pillText
+						}
 					}
 				}
 				tb.wasImplied[def.ID] = st.Implied

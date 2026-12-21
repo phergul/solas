@@ -18,6 +18,7 @@ type TweakState struct {
 	EffectiveValue any
 	Implied        bool
 	ImpliedBy      []string
+	ImpliedPill    string
 	Available      bool
 	Subtitle       string
 }
@@ -44,6 +45,30 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 			EffectiveValue: userVal,
 			Available:      true,
 			Subtitle:       def.Subtitle,
+		}
+	}
+
+	impliedByMod := make(map[string]bool)
+	impliedByPreset := make(map[string]bool)
+	impliedByTweak := make(map[string]bool)
+
+	for _, mi := range modImpliedTweaks(cfg.Mods) {
+		for _, targetID := range slices.Sorted(maps.Keys(mi.implies)) {
+			target, ok := states[targetID]
+			if !ok {
+				continue
+			}
+			impliedVal, valid := reg.NormalizeValue(targetID, mi.implies[targetID])
+			if !valid {
+				continue
+			}
+			target.EffectiveValue = impliedVal
+			target.Implied = true
+			if !slices.Contains(target.ImpliedBy, mi.sourceLabel) {
+				target.ImpliedBy = append(target.ImpliedBy, mi.sourceLabel)
+			}
+			impliedByMod[targetID] = true
+			states[targetID] = target
 		}
 	}
 
@@ -76,6 +101,7 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 				}
 			}
 
+			isPresetSource := reg.IsPresetGroup(def.Group)
 			for _, targetID := range slices.Sorted(maps.Keys(implies)) {
 				impliedVal := implies[targetID]
 				target, ok := states[targetID]
@@ -94,6 +120,11 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 					target.ImpliedBy = append(target.ImpliedBy, sourceLabel)
 					changed = true
 				}
+				if isPresetSource {
+					impliedByPreset[targetID] = true
+				} else {
+					impliedByTweak[targetID] = true
+				}
 				states[targetID] = target
 			}
 		}
@@ -102,10 +133,20 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 		}
 	}
 
-	// Resolve host availability, GPU hints, and display subtitles.
+	// Resolve host availability, GPU hints, implied pills, and display subtitles.
 	for _, def := range all {
 		st := states[def.ID]
 		subtitle := def.Subtitle
+		if st.Implied {
+			switch {
+			case impliedByPreset[def.ID] && !impliedByMod[def.ID] && !impliedByTweak[def.ID]:
+				st.ImpliedPill = "Preset"
+			case impliedByMod[def.ID] && !impliedByPreset[def.ID] && !impliedByTweak[def.ID]:
+				st.ImpliedPill = "Mod"
+			default:
+				st.ImpliedPill = "Auto"
+			}
+		}
 
 		if def.Kind == tweaks.KindEnum {
 			val, _ := st.EffectiveValue.(string)
@@ -158,18 +199,29 @@ func EvaluateTweaks(reg *tweaks.Registry, cfg config.GameConfig, hostInfo host.I
 }
 
 // evaluateEffectiveValues resolves each tweak's effective value (user value or default, then
-// implications). It mirrors the value logic of EvaluateTweaks without presentation metadata.
-func evaluateEffectiveValues(reg *tweaks.Registry, tweakInput map[string]any) map[string]any {
+// mod and tweak implications). It mirrors the value logic of EvaluateTweaks without presentation metadata.
+func evaluateEffectiveValues(reg *tweaks.Registry, cfg config.GameConfig) map[string]any {
 	all := reg.All()
 	values := make(map[string]any, len(all))
 	for _, def := range all {
 		val := def.Default
-		if raw, ok := tweakInput[def.ID]; ok {
+		if raw, ok := cfg.Tweaks[def.ID]; ok {
 			if norm, valid := reg.NormalizeValue(def.ID, raw); valid {
 				val = norm
 			}
 		}
 		values[def.ID] = val
+	}
+
+	for _, mi := range modImpliedTweaks(cfg.Mods) {
+		for targetID, rawVal := range mi.implies {
+			if _, ok := values[targetID]; !ok {
+				continue
+			}
+			if impliedVal, valid := reg.NormalizeValue(targetID, rawVal); valid {
+				values[targetID] = impliedVal
+			}
+		}
 	}
 
 	// Fixed-point implication pass (bounded by registry size; registry is validated acyclic).

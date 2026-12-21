@@ -16,7 +16,9 @@ type ModControlState struct {
 	ReShadeForcedAddon bool
 	ReShadeForcedBy    string
 	AltProxyForced     bool
+	AltProxyEffective  bool
 	AltProxySensitive  bool
+	AltProxySubtitle   string
 	DLSSSpoofAllowed   bool
 	DLSSSpoofEffective bool
 	DLSSSpoofSubtitle  string
@@ -31,7 +33,12 @@ func EvaluateMods(mods config.ModsConfig, analysis inspect.Analysis, hostInfo ho
 	dlssSpoofEffective := dlssSpoofAllowed && mods.DLSSSpoofing
 
 	altProxyForced := mods.OptiScaler && mods.SpecialK
+	altProxyEffective := altProxyForced || mods.AltProxyFallback
 	altProxySensitive := mods.OptiScaler && !mods.SpecialK
+	altProxySub := "Load OptiScaler via winmm.dll instead of primary graphics proxy"
+	if altProxyForced {
+		altProxySub = "Required by Special K (chains OptiScaler via winmm.dll)"
+	}
 
 	optiSub := "Upscaler bridge (DLSS / FSR / XeSS)"
 	if mods.OptiScaler {
@@ -52,12 +59,12 @@ func EvaluateMods(mods config.ModsConfig, analysis inspect.Analysis, hostInfo ho
 		}
 	}
 
-	dlssSub := "PROTON_FORCE_NVAPI=1 + bundled fakenvapi for DLSS-only games"
+	dlssSub := "Bundled fakenvapi + Proton NVAPI tweaks for DLSS-only games"
 	switch {
 	case isNVIDIA:
 		dlssSub = "Not needed on NVIDIA GPUs (native NVAPI and DLSS available)"
 	case analysis.IsDLSSOnly():
-		dlssSub = "Recommended (DLSS-only game): PROTON_FORCE_NVAPI=1 + bundled fakenvapi"
+		dlssSub = "Recommended (DLSS-only game): bundled fakenvapi + Proton NVAPI tweaks"
 	}
 
 	reshadeForced := mods.RenoDX || mods.Luma
@@ -75,7 +82,9 @@ func EvaluateMods(mods config.ModsConfig, analysis inspect.Analysis, hostInfo ho
 		ReShadeForcedAddon: reshadeForced,
 		ReShadeForcedBy:    forcedBy,
 		AltProxyForced:     altProxyForced,
+		AltProxyEffective:  altProxyEffective,
 		AltProxySensitive:  altProxySensitive,
+		AltProxySubtitle:   altProxySub,
 		DLSSSpoofAllowed:   dlssSpoofAllowed,
 		DLSSSpoofEffective: dlssSpoofEffective,
 		DLSSSpoofSubtitle:  dlssSub,
@@ -187,4 +196,26 @@ func SpecialKINIFile(proxyDLL string) string {
 		return "SpecialK.ini"
 	}
 	return stem + ".ini"
+}
+
+type modTweakImplication struct {
+	sourceLabel string
+	implies     map[string]any
+}
+
+func modImpliedTweaks(mods config.ModsConfig) []modTweakImplication {
+	if mods.OptiScaler && mods.DLSSSpoofing {
+		return []modTweakImplication{{
+			sourceLabel: "OptiScaler DLSS Spoofing",
+			implies: map[string]any{
+				"proton_nvapi":       true,
+				"proton_force_nvapi": true,
+			},
+		}}
+	}
+	return nil
+}
+
+func hasModImpliedTweaks(mods config.ModsConfig) bool {
+	return mods.OptiScaler && mods.DLSSSpoofing
 }

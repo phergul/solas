@@ -218,8 +218,6 @@ func buildModChain(plan *Plan, cfg config.GameConfig, analysis inspect.Analysis)
 			Provider:   ProviderOptiScaler,
 			Role:       RoleSpoofing,
 		})
-		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
-		plan.Env["PROTON_FORCE_NVAPI"] = "1"
 		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
 	}
 
@@ -276,8 +274,6 @@ func buildModLaunchOverrides(plan *Plan, cfg config.GameConfig) {
 	}
 
 	if mods.OptiScaler && mods.DLSSSpoofing {
-		plan.Env["PROTON_ENABLE_NVAPI"] = "1"
-		plan.Env["PROTON_FORCE_NVAPI"] = "1"
 		plan.DLLOverrides = append(plan.DLLOverrides, DLLOverride{DLL: "nvapi64", Mode: "n,b"})
 	}
 

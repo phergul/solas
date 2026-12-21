@@ -213,6 +213,26 @@
       }
     },
     {
+      "id": "proton_nvapi",
+      "group": "upscaling",
+      "title": "Proton NVAPI",
+      "subtitle": "Enable NVIDIA NVAPI support in Proton",
+      "kind": "bool",
+      "env": {
+        "PROTON_ENABLE_NVAPI": "1"
+      }
+    },
+    {
+      "id": "proton_force_nvapi",
+      "group": "upscaling",
+      "title": "Force Proton NVAPI",
+      "subtitle": "Force NVAPI on non-NVIDIA GPUs and blocked games",
+      "kind": "bool",
+      "env": {
+        "PROTON_FORCE_NVAPI": "1"
+      }
+    },
+    {
       "id": "ntsync",
       "group": "runtime",
       "title": "Proton NTSync",

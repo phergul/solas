@@ -666,8 +666,51 @@ func TestEvaluateTweaksImplicationsHostGatingAndGPUHints(t *testing.T) {
 		if st.EffectiveValue != true || !st.Implied {
 			t.Errorf("%s EffectiveValue=%v Implied=%v, want true/true", id, st.EffectiveValue, st.Implied)
 		}
+		if st.ImpliedPill != "Preset" {
+			t.Errorf("%s ImpliedPill = %q, want Preset", id, st.ImpliedPill)
+		}
 		if !strings.Contains(st.Subtitle, "Wayland Native HDR") {
 			t.Errorf("%s Subtitle = %q, want mention of Wayland Native HDR", id, st.Subtitle)
+		}
+	}
+
+	// OptiScaler DLSS spoofing implies proton_nvapi and proton_force_nvapi with a Mod pill while keeping UserValue intact.
+	spoofCfg := config.DefaultGameConfig("1091500")
+	spoofCfg.SetTweak("proton_nvapi", true)
+	spoofCfg.Mods.OptiScaler = true
+	spoofCfg.Mods.DLSSSpoofing = true
+	spoofStates := EvaluateTweaks(reg, spoofCfg, waylandHost)
+	for _, id := range []string{"proton_nvapi", "proton_force_nvapi"} {
+		st := spoofStates[id]
+		wantUser := id == "proton_nvapi"
+		if st.UserValue != wantUser {
+			t.Errorf("%s UserValue = %v, want %v", id, st.UserValue, wantUser)
+		}
+		if st.EffectiveValue != true || !st.Implied {
+			t.Errorf("%s EffectiveValue=%v Implied=%v, want true/true", id, st.EffectiveValue, st.Implied)
+		}
+		if st.ImpliedPill != "Mod" {
+			t.Errorf("%s ImpliedPill = %q, want Mod", id, st.ImpliedPill)
+		}
+		if !strings.Contains(st.Subtitle, "OptiScaler DLSS Spoofing") {
+			t.Errorf("%s Subtitle = %q, want mention of OptiScaler DLSS Spoofing", id, st.Subtitle)
+		}
+	}
+	// Turning DLSS spoofing off restores user values and clears implied state.
+	spoofCfg.Mods.DLSSSpoofing = false
+	clearedStates := EvaluateTweaks(reg, spoofCfg, waylandHost)
+	if st := clearedStates["proton_nvapi"]; st.Implied || st.EffectiveValue != true {
+		t.Errorf("proton_nvapi after disabling spoofing = %+v, want user value true and not implied", st)
+	}
+	if st := clearedStates["proton_force_nvapi"]; st.Implied || st.EffectiveValue != false {
+		t.Errorf("proton_force_nvapi after disabling spoofing = %+v, want false and not implied", st)
+	}
+	// Every mod-implied tweak ID must exist in the default registry.
+	for _, mi := range modImpliedTweaks(config.ModsConfig{OptiScaler: true, DLSSSpoofing: true}) {
+		for id := range mi.implies {
+			if _, ok := reg.Lookup(id); !ok {
+				t.Errorf("mod-implied tweak %q not found in default registry", id)
+			}
 		}
 	}
 
@@ -966,10 +1009,15 @@ func TestEvaluateModsAndTargetDirChange(t *testing.T) {
 	nv := host.Info{GPUVendor: host.GPUNVIDIA}
 	dlssOnly := inspect.Analysis{Upscalers: []inspect.Upscaler{inspect.UpscalerDLSS}}
 
-	// Special K forces OptiScaler onto winmm.dll and disables AltProxy toggle.
+	// Special K forces OptiScaler onto winmm.dll and forces AltProxy toggle active and insensitive.
 	st := EvaluateMods(config.ModsConfig{OptiScaler: true, SpecialK: true, DLSSSpoofing: true, RenoDX: true, Luma: true}, dlssOnly, amd)
-	if !st.AltProxyForced || st.AltProxySensitive {
-		t.Errorf("expected AltProxyForced=true AltProxySensitive=false, got %+v", st)
+	if !st.AltProxyForced || !st.AltProxyEffective || st.AltProxySensitive || !strings.Contains(st.AltProxySubtitle, "Special K") {
+		t.Errorf("expected AltProxyForced=true AltProxyEffective=true AltProxySensitive=false with Special K subtitle, got %+v", st)
+	}
+	// Without Special K, AltProxyEffective mirrors user AltProxyFallback and remains sensitive.
+	stNoSK := EvaluateMods(config.ModsConfig{OptiScaler: true}, dlssOnly, amd)
+	if stNoSK.AltProxyForced || stNoSK.AltProxyEffective || !stNoSK.AltProxySensitive {
+		t.Errorf("expected AltProxyForced=false AltProxyEffective=false AltProxySensitive=true without Special K, got %+v", stNoSK)
 	}
 	if !st.DLSSSpoofAllowed || !st.DLSSSpoofEffective {
 		t.Errorf("expected DLSS spoof allowed+effective on AMD, got %+v", st)

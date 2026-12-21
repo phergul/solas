@@ -79,7 +79,7 @@ Primary proxy (`<primary>`) defaults to `dxgi.dll` (`d3d9.dll` for DX9-only, `op
 Chaining notes:
 - When Special K is active alongside OptiScaler, Special K takes `<primary>` and OptiScaler chains on `winmm.dll` with `LoadReshade=false`.
 - When all three (**Special K + OptiScaler + ReShade**) are active, Special K hosts ReShade via `PlugIns/ThirdParty/ReShade/ReShade64.dll` (`ReShade32.dll` on x86) so only one host loads ReShade.
-- Enabling OptiScaler DLSS spoofing adds `nvapi64.dll`, `nvapi64=n,b`, `PROTON_ENABLE_NVAPI=1`, and `PROTON_FORCE_NVAPI=1`.
+- Enabling OptiScaler DLSS spoofing adds `nvapi64.dll` and `nvapi64=n,b`, and implies the `proton_nvapi` (`PROTON_ENABLE_NVAPI=1`) and `proton_force_nvapi` (`PROTON_FORCE_NVAPI=1`) tweaks.
 
 ## Subpath Manifest Contract & Safety Invariants
 

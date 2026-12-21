@@ -174,13 +174,13 @@ func BuildWithRegistry(reg *tweaks.Registry, cfg config.GameConfig, analysis ins
 // BuildForRun computes only the launch-time fields of Plan (Env, WineDLLOverrides, DLLOverrides,
 // Wrappers, ExtraArgs) for `solas run`, skipping UI subtitles, INI edits, chained file lists,
 // and warnings. cfg must already be normalized (as returned by config.Store.Load); it is not
-// normalized again. When cfg.Tweaks is empty, tweaks.Default() is not loaded.
+// normalized again. When cfg.Tweaks is empty and no mod implies tweaks, tweaks.Default() is not loaded.
 func BuildForRun(cfg config.GameConfig) Plan {
 	return BuildForRunWithRegistry(nil, cfg)
 }
 
 // BuildForRunWithRegistry is BuildForRun using a specific tweak registry. A nil reg selects
-// tweaks.Default() only when cfg.Tweaks is non-empty.
+// tweaks.Default() only when cfg.Tweaks is non-empty or an active mod implies tweaks.
 func BuildForRunWithRegistry(reg *tweaks.Registry, cfg config.GameConfig) Plan {
 	plan := Plan{
 		AppID: cfg.AppID,
@@ -188,7 +188,7 @@ func BuildForRunWithRegistry(reg *tweaks.Registry, cfg config.GameConfig) Plan {
 	}
 
 	buildModLaunchOverrides(&plan, cfg)
-	if reg == nil && len(cfg.Tweaks) > 0 {
+	if reg == nil && (len(cfg.Tweaks) > 0 || hasModImpliedTweaks(cfg.Mods)) {
 		reg = tweaks.Default()
 	}
 	if reg != nil {
