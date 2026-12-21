@@ -42,10 +42,11 @@ type shaderRowAction struct {
 }
 
 type shaderRowWidget struct {
-	packID string
-	row    *adw.ActionRow
-	stack  *gtk.Stack
-	btn    *gtk.Button
+	packID        string
+	row           *adw.ActionRow
+	installedPill *gtk.Label
+	stack         *gtk.Stack
+	btn           *gtk.Button
 }
 
 func (p *PreferencesDialog) initShadersTab(builder *gtk.Builder) {
@@ -234,6 +235,14 @@ func (p *PreferencesDialog) buildShaderRow(item shaderDisplayItem) shaderRowWidg
 	row.SetUseMarkup(false)
 	row.SetSubtitleLines(2)
 
+	pill := gtk.NewLabel("Installed")
+	pill.SetValign(gtk.AlignCenterValue)
+	pill.AddCssClass("caption")
+	pill.AddCssClass("status-pill")
+	pill.AddCssClass("status-pill-applied")
+	pill.SetVisible(false)
+	row.AddSuffix(&pill.Widget)
+
 	stack := gtk.NewStack()
 	stack.SetValign(gtk.AlignCenterValue)
 	stack.SetHhomogeneous(false)
@@ -254,10 +263,11 @@ func (p *PreferencesDialog) buildShaderRow(item shaderDisplayItem) shaderRowWidg
 	row.SetActivatableWidget(&btn.Widget)
 
 	rw := shaderRowWidget{
-		packID: item.pack.ID,
-		row:    row,
-		stack:  stack,
-		btn:    btn,
+		packID:        item.pack.ID,
+		row:           row,
+		installedPill: pill,
+		stack:         stack,
+		btn:           btn,
 	}
 	p.updateShaderRow(&rw, item)
 	return rw
@@ -280,13 +290,29 @@ func (p *PreferencesDialog) updateShaderRow(rw *shaderRowWidget, item shaderDisp
 	}
 
 	if item.installed != nil {
+		if rw.installedPill != nil {
+			rw.installedPill.SetVisible(true)
+			tip := fmt.Sprintf("%d files installed", len(item.installed.Files))
+			if len(item.installed.Files) == 1 {
+				tip = "1 file installed"
+			}
+			rw.installedPill.SetTooltipText(tip)
+		}
 		rw.btn.SetLabel("Remove")
+		rw.btn.AddCssClass("flat")
+		rw.btn.AddCssClass("shader-remove-button")
 		rw.btn.SetSensitive(!p.shaderBusy && p.actions.RemoveShaderPack != nil)
 		rw.btn.SetTooltipText("Remove installed files for " + item.pack.Name)
 		setAccessibleLabel(&rw.btn.Widget, "Remove "+item.pack.Name)
 		p.shaderRowActions[rw.btn.GoPointer()] = shaderRowAction{remove: true, pack: item.pack}
 	} else {
+		if rw.installedPill != nil {
+			rw.installedPill.SetVisible(false)
+			rw.installedPill.SetTooltipText("")
+		}
 		rw.btn.SetLabel("Install")
+		rw.btn.RemoveCssClass("flat")
+		rw.btn.RemoveCssClass("shader-remove-button")
 		rw.btn.SetSensitive(!p.shaderBusy && p.actions.InstallShaderPack != nil && item.pack.DownloadURL != "")
 		rw.btn.SetTooltipText("Download and install " + item.pack.Name)
 		setAccessibleLabel(&rw.btn.Widget, "Install "+item.pack.Name)

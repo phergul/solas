@@ -234,6 +234,7 @@ func (p *PreferencesDialog) PresentPage(pageName string) {
 	if pageName != "" {
 		p.dialog.SetVisiblePageName(pageName)
 	}
+	setDialogProportionalHeight(&p.dialog.Dialog, p.parentWindow, 0.82, 560, 840)
 	if !isDialogPresented(&p.dialog.Widget) {
 		p.dialog.Present(&p.parentWindow.Widget)
 	}

@@ -12,19 +12,57 @@ import (
 )
 
 func syntheticSmokeEntry() GameEntry {
+	for _, e := range syntheticSmokeEntries() {
+		if e.Game.AppID == "1091500" {
+			return e
+		}
+	}
 	return syntheticSmokeEntries()[0]
 }
 
 func syntheticSmokeEntries() []GameEntry {
+	const (
+		smokeSteamRoot       = "/tmp/solas-smoke/steam"
+		smokeLocalConfigPath = "/tmp/solas-smoke/steam/userdata/1/config/localconfig.vdf"
+	)
 	return []GameEntry{
 		{
 			Game: steam.Game{
-				AppID:         "1091500",
-				Name:          "Cyberpunk 2077",
-				InstallDir:    "/tmp/solas-smoke/Cyberpunk 2077",
-				PrefixPath:    "/tmp/solas-smoke/compatdata/1091500/pfx",
-				ProtonVersion: "9.0-4",
-				LaunchOptions: "solas run -- %command%",
+				AppID:           "1086940",
+				Name:            "Baldur's Gate 3",
+				InstallDir:      "/tmp/solas-smoke/Baldurs Gate 3",
+				PrefixPath:      "/tmp/solas-smoke/compatdata/1086940/pfx",
+				SteamRoot:       smokeSteamRoot,
+				LocalConfigPath: smokeLocalConfigPath,
+				ProtonVersion:   "9.0-4",
+			},
+			Analysis: inspect.Analysis{
+				InstallDir:    "/tmp/solas-smoke/Baldurs Gate 3",
+				PrimaryExe:    "/tmp/solas-smoke/Baldurs Gate 3/bin/bg3_dx11.exe",
+				PrimaryRelExe: "bin/bg3_dx11.exe",
+				TargetDir:     "/tmp/solas-smoke/Baldurs Gate 3/bin",
+				Arch:          inspect.ArchX64,
+				GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX11, inspect.APIVulkan},
+				Upscalers:     []inspect.Upscaler{inspect.UpscalerDLSS, inspect.UpscalerFSR2},
+			},
+			RenoDX: &catalog.RenoDXMatch{
+				GameName:  "Baldur's Gate 3",
+				AddonName: "renodx-bg3.addon64",
+				Arch:      string(inspect.ArchX64),
+				Status:    "Working",
+				MatchKind: "exact",
+			},
+		},
+		{
+			Game: steam.Game{
+				AppID:           "1091500",
+				Name:            "Cyberpunk 2077",
+				InstallDir:      "/tmp/solas-smoke/Cyberpunk 2077",
+				PrefixPath:      "/tmp/solas-smoke/compatdata/1091500/pfx",
+				SteamRoot:       smokeSteamRoot,
+				LocalConfigPath: smokeLocalConfigPath,
+				ProtonVersion:   "9.0-4",
+				LaunchOptions:   "solas run -- %command%",
 			},
 			Analysis: inspect.Analysis{
 				InstallDir:    "/tmp/solas-smoke/Cyberpunk 2077",
@@ -49,12 +87,14 @@ func syntheticSmokeEntries() []GameEntry {
 		},
 		{
 			Game: steam.Game{
-				AppID:         "1245620",
-				Name:          "ELDEN RING",
-				InstallDir:    "/tmp/solas-smoke/ELDEN RING",
-				PrefixPath:    "/tmp/solas-smoke/compatdata/1245620/pfx",
-				ProtonVersion: "Proton Experimental",
-				LaunchOptions: "gamemoderun mangohud %command% -skipintro",
+				AppID:           "1245620",
+				Name:            "ELDEN RING",
+				InstallDir:      "/tmp/solas-smoke/ELDEN RING",
+				PrefixPath:      "/tmp/solas-smoke/compatdata/1245620/pfx",
+				SteamRoot:       smokeSteamRoot,
+				LocalConfigPath: smokeLocalConfigPath,
+				ProtonVersion:   "Proton Experimental",
+				LaunchOptions:   "gamemoderun mangohud %command% -skipintro",
 			},
 			Analysis: inspect.Analysis{
 				InstallDir:    "/tmp/solas-smoke/ELDEN RING",
@@ -96,12 +136,33 @@ func syntheticSmokeEntries() []GameEntry {
 		},
 		{
 			Game: steam.Game{
-				AppID:         "480490",
-				Name:          "Prey",
-				InstallDir:    "/tmp/solas-smoke/Prey",
-				PrefixPath:    "/tmp/solas-smoke/compatdata/480490/pfx",
-				ProtonVersion: "9.0-4",
-				LaunchOptions: "solas run -- %command%",
+				AppID:           "1145350",
+				Name:            "Hades II",
+				InstallDir:      "/tmp/solas-smoke/Hades II",
+				PrefixPath:      "/tmp/solas-smoke/compatdata/1145350/pfx",
+				SteamRoot:       smokeSteamRoot,
+				LocalConfigPath: smokeLocalConfigPath,
+				ProtonVersion:   "9.0-4",
+			},
+			Analysis: inspect.Analysis{
+				InstallDir:    "/tmp/solas-smoke/Hades II",
+				PrimaryExe:    "/tmp/solas-smoke/Hades II/Ship/Hades2.exe",
+				PrimaryRelExe: "Ship/Hades2.exe",
+				TargetDir:     "/tmp/solas-smoke/Hades II/Ship",
+				Arch:          inspect.ArchX64,
+				GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX11},
+			},
+		},
+		{
+			Game: steam.Game{
+				AppID:           "480490",
+				Name:            "Prey",
+				InstallDir:      "/tmp/solas-smoke/Prey",
+				PrefixPath:      "/tmp/solas-smoke/compatdata/480490/pfx",
+				SteamRoot:       smokeSteamRoot,
+				LocalConfigPath: smokeLocalConfigPath,
+				ProtonVersion:   "9.0-4",
+				LaunchOptions:   "solas run -- %command%",
 			},
 			Analysis: inspect.Analysis{
 				InstallDir:       "/tmp/solas-smoke/Prey",
@@ -122,48 +183,6 @@ func syntheticSmokeEntries() []GameEntry {
 			Applied:      true,
 			Drifted:      true,
 			DriftSummary: "dxgi.dll modified (SHA256 mismatch)",
-		},
-		{
-			Game: steam.Game{
-				AppID:         "1086940",
-				Name:          "Baldur's Gate 3",
-				InstallDir:    "/tmp/solas-smoke/Baldurs Gate 3",
-				PrefixPath:    "/tmp/solas-smoke/compatdata/1086940/pfx",
-				ProtonVersion: "9.0-4",
-			},
-			Analysis: inspect.Analysis{
-				InstallDir:    "/tmp/solas-smoke/Baldurs Gate 3",
-				PrimaryExe:    "/tmp/solas-smoke/Baldurs Gate 3/bin/bg3_dx11.exe",
-				PrimaryRelExe: "bin/bg3_dx11.exe",
-				TargetDir:     "/tmp/solas-smoke/Baldurs Gate 3/bin",
-				Arch:          inspect.ArchX64,
-				GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX11, inspect.APIVulkan},
-				Upscalers:     []inspect.Upscaler{inspect.UpscalerDLSS, inspect.UpscalerFSR2},
-			},
-			RenoDX: &catalog.RenoDXMatch{
-				GameName:  "Baldur's Gate 3",
-				AddonName: "renodx-bg3.addon64",
-				Arch:      string(inspect.ArchX64),
-				Status:    "Working",
-				MatchKind: "exact",
-			},
-		},
-		{
-			Game: steam.Game{
-				AppID:         "1145350",
-				Name:          "Hades II",
-				InstallDir:    "/tmp/solas-smoke/Hades II",
-				PrefixPath:    "/tmp/solas-smoke/compatdata/1145350/pfx",
-				ProtonVersion: "9.0-4",
-			},
-			Analysis: inspect.Analysis{
-				InstallDir:    "/tmp/solas-smoke/Hades II",
-				PrimaryExe:    "/tmp/solas-smoke/Hades II/Ship/Hades2.exe",
-				PrimaryRelExe: "Ship/Hades2.exe",
-				TargetDir:     "/tmp/solas-smoke/Hades II/Ship",
-				Arch:          inspect.ArchX64,
-				GraphicsAPIs:  []inspect.GraphicsAPI{inspect.APIDX11},
-			},
 		},
 	}
 }
@@ -264,9 +283,9 @@ func smokeActions() Actions {
 					{Version: "SK_26_5_15"},
 				},
 				ShaderPacks: []catalog.ShaderPack{
-					{ID: "standard-effects", Name: "Standard effects", Description: "Core ReShade shaders and headers", Required: true, EnabledByDefault: true},
-					{ID: "sweetfx", Name: "SweetFX", Description: "Classic post-processing shaders", EnabledByDefault: true},
-					{ID: "quint", Name: "qUINT by Marty McFly", Description: "Modern lighting, bloom, and ambient occlusion shaders"},
+					{ID: "standard-effects", Name: "Standard effects", Description: "Core ReShade shaders and headers", DownloadURL: "https://example.invalid/standard-effects.zip", Required: true, EnabledByDefault: true},
+					{ID: "sweetfx", Name: "SweetFX", Description: "Classic post-processing shaders", DownloadURL: "https://example.invalid/sweetfx.zip", EnabledByDefault: true},
+					{ID: "quint", Name: "qUINT by Marty McFly", Description: "Modern lighting, bloom, and ambient occlusion shaders", DownloadURL: "https://example.invalid/quint.zip"},
 				},
 			}, nil
 		},

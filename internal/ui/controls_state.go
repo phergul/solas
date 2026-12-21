@@ -38,14 +38,8 @@ func (c *detailControls) populate(cfg config.GameConfig, analysis inspect.Analys
 			c.rowModReShade.SetSelected(idx)
 		}
 	}
-	if c.rowModRenoDX != nil {
-		if c.rowModRenoDX.GetEnableExpansion() != cfg.Mods.RenoDX {
-			c.rowModRenoDX.SetEnableExpansion(cfg.Mods.RenoDX)
-		}
-		wantExpanded := cfg.Mods.RenoDX && (c.userRenoDXOverride != "" || renodx == nil)
-		if c.rowModRenoDX.GetExpanded() != wantExpanded {
-			c.rowModRenoDX.SetExpanded(wantExpanded)
-		}
+	if c.swModRenoDX != nil && c.swModRenoDX.GetActive() != cfg.Mods.RenoDX {
+		c.swModRenoDX.SetActive(cfg.Mods.RenoDX)
 	}
 	if c.rowModLuma != nil && c.rowModLuma.GetActive() != cfg.Mods.Luma {
 		c.rowModLuma.SetActive(cfg.Mods.Luma)

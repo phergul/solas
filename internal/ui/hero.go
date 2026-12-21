@@ -10,6 +10,11 @@ import (
 	"github.com/phergul/solas/internal/inspect"
 )
 
+const (
+	heroHeightCompact = 132
+	heroHeightArtwork = 220
+)
+
 type heroArtResult struct {
 	appID    string
 	heroPath string
@@ -28,6 +33,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 	logoPath := game.Artwork.Logo
 
 	needHeroAsync := false
+	hasHeroArt := false
 	if d.heroPicture != nil {
 		d.heroPicture.SetAlternativeText(game.Name + " artwork")
 		if heroPath == "" {
@@ -35,6 +41,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 		} else if cached, ok := d.heroes.get(heroPath); ok {
 			if cached.texture != nil {
 				d.heroPicture.SetPaintable(cached.texture)
+				hasHeroArt = true
 			} else {
 				d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
 			}
@@ -43,6 +50,7 @@ func (d *Detail) renderHero(entry GameEntry) {
 			needHeroAsync = true
 		}
 	}
+	d.setHeroBackdropHeight(hasHeroArt)
 
 	needLogoAsync := false
 	if logoPath != "" && d.heroLogo != nil && d.heroLogoWrap != nil {
@@ -149,9 +157,11 @@ func (d *Detail) applyPendingHeroArt(res heroArtResult) {
 		if tex := buildTexture(res.heroImg); tex != nil {
 			d.heroes.put(res.heroPath, cachedTexture{texture: tex})
 			d.heroPicture.SetPaintable(tex)
+			d.setHeroBackdropHeight(true)
 		} else {
 			d.heroes.put(res.heroPath, cachedTexture{failed: true})
 			d.heroPicture.SetPaintable((*gdk.PaintableBase)(nil))
+			d.setHeroBackdropHeight(false)
 		}
 	}
 
@@ -174,6 +184,17 @@ func (d *Detail) applyPendingHeroArt(res heroArtResult) {
 			d.applyCachedLogo(entry)
 		}
 	}
+}
+
+func (d *Detail) setHeroBackdropHeight(hasArtwork bool) {
+	if d.heroBackdrop == nil {
+		return
+	}
+	if hasArtwork {
+		d.heroBackdrop.SetSizeRequest(-1, heroHeightArtwork)
+		return
+	}
+	d.heroBackdrop.SetSizeRequest(-1, heroHeightCompact)
 }
 
 func (d *Detail) populateHeroBadges(entry GameEntry) {

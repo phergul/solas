@@ -51,9 +51,9 @@ type detailControls struct {
 
 	rowModReShade         *adw.ComboRow
 	rowModReShadeShaders  *adw.ActionRow
-	rowModRenoDX          *adw.ExpanderRow
+	rowModRenoDX          *adw.ActionRow
+	swModRenoDX           *gtk.Switch
 	btnRenoDXBrowse       *gtk.Button
-	rowModRenoDXAddon     *adw.ActionRow
 	btnRenoDXAddonReset   *gtk.Button
 	rowModLuma            *adw.SwitchRow
 	rowModOptiScaler      *adw.ExpanderRow
@@ -74,7 +74,6 @@ type detailControls struct {
 	focusLeaveCallbacks []*func(gtk.EventControllerFocus)
 	cbTargetExeToggled  func(gtk.CheckButton)
 	cbOpenShaders       func(adw.ActionRow)
-	cbRenoDXPick        func(adw.ActionRow)
 	cbRenoDXBrowse      func(gtk.Button)
 	cbRenoDXResetPick   func(gtk.Button)
 	cbTargetExeReset    func(gtk.Button)
@@ -96,9 +95,9 @@ func newDetailControls(builder *gtk.Builder, parentWindow *adw.ApplicationWindow
 
 	c.rowModReShade = getComboRow(builder, "row_mod_reshade")
 	c.rowModReShadeShaders = getActionRow(builder, "row_mod_reshade_shaders")
-	c.rowModRenoDX = getExpanderRow(builder, "row_mod_renodx")
+	c.rowModRenoDX = getActionRow(builder, "row_mod_renodx")
+	c.swModRenoDX = getWidget(builder, "sw_mod_renodx", gtk.SwitchNewFromInternalPtr)
 	c.btnRenoDXBrowse = getButton(builder, "btn_renodx_browse")
-	c.rowModRenoDXAddon = getActionRow(builder, "row_mod_renodx_addon")
 	c.btnRenoDXAddonReset = getButton(builder, "btn_renodx_addon_reset")
 	c.rowModLuma = getSwitchRow(builder, "row_mod_luma")
 	c.rowModOptiScaler = getExpanderRow(builder, "row_mod_optiscaler")
@@ -183,15 +182,6 @@ func (c *detailControls) wireSignals() {
 		c.btnTargetExeReset.ConnectClicked(&c.cbTargetExeReset)
 	}
 
-	if c.rowModRenoDX != nil {
-		c.connectProp(&c.rowModRenoDX.Object, "enable-expansion", func() {
-			if c.rowModRenoDX.GetEnableExpansion() && c.currentRenoDX == nil && c.userRenoDXOverride == "" {
-				c.rowModRenoDX.SetExpanded(true)
-			}
-			c.syncDependentSensitivity()
-			c.emitChanged()
-		})
-	}
 	openRenoDXPicker := func() {
 		if c.picker == nil {
 			return
@@ -202,16 +192,19 @@ func (c *detailControls) wireSignals() {
 				return
 			}
 			c.userRenoDXOverride = strings.TrimSpace(chosen)
-			c.updateRenoDXAddonRow()
+			c.updateRenoDXActions()
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		})
 	}
-	if c.rowModRenoDXAddon != nil {
-		c.cbRenoDXPick = func(_ adw.ActionRow) {
-			openRenoDXPicker()
-		}
-		c.rowModRenoDXAddon.ConnectActivated(&c.cbRenoDXPick)
+	if c.swModRenoDX != nil {
+		c.connectProp(&c.swModRenoDX.Object, "active", func() {
+			c.syncDependentSensitivity()
+			c.emitChanged()
+			if c.swModRenoDX.GetActive() && c.currentRenoDX == nil && c.userRenoDXOverride == "" && len(c.renodxOptions) > 0 {
+				openRenoDXPicker()
+			}
+		})
 	}
 	if c.btnRenoDXBrowse != nil {
 		c.cbRenoDXBrowse = func(_ gtk.Button) {
@@ -222,7 +215,7 @@ func (c *detailControls) wireSignals() {
 	if c.btnRenoDXAddonReset != nil {
 		c.cbRenoDXResetPick = func(_ gtk.Button) {
 			c.userRenoDXOverride = ""
-			c.updateRenoDXAddonRow()
+			c.updateRenoDXActions()
 			c.syncDependentSensitivity()
 			c.emitChanged()
 		}

@@ -37,10 +37,15 @@
   color: var(--success-color);
 }
 
+.sidebar-badge-drifted {
+  background-color: color-mix(in srgb, var(--error-color) 16%, transparent);
+  color: var(--error-color);
+}
+
 .sidebar-badge-renodx,
 .sidebar-badge-luma {
-  background-color: color-mix(in srgb, var(--warning-color) 16%, transparent);
-  color: var(--warning-color);
+  background-color: color-mix(in srgb, currentColor 11%, transparent);
+  color: color-mix(in srgb, currentColor 82%, transparent);
 }
 
 .hero-card {
@@ -85,8 +90,8 @@
 .hero-pill-accent {
   padding: 3px 10px;
   border-radius: 999px;
-  background-color: color-mix(in srgb, var(--accent-color) 34%, transparent);
-  color: #cfe6ff;
+  background-color: color-mix(in srgb, var(--accent-color) 42%, rgba(0, 0, 0, 0.35));
+  color: #ffffff;
   font-weight: 700;
 }
 
@@ -139,17 +144,17 @@ menubutton.drift-pill-button > button {
 }
 
 menubutton.custom-opts-button > button {
-  background-color: color-mix(in srgb, var(--accent-color) 16%, transparent);
-  color: var(--accent-color);
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+  color: currentColor;
 }
 
 menubutton.custom-opts-button > button:hover {
-  background-color: color-mix(in srgb, var(--accent-color) 24%, transparent);
+  background-color: color-mix(in srgb, currentColor 18%, transparent);
 }
 
 menubutton.custom-opts-button > button:checked,
 menubutton.custom-opts-button > button:active {
-  background-color: color-mix(in srgb, var(--accent-color) 30%, transparent);
+  background-color: color-mix(in srgb, currentColor 24%, transparent);
 }
 
 menubutton.drift-pill-button > button {
@@ -178,12 +183,20 @@ menubutton popover.menu {
   padding: 6px 0;
 }
 
+.picker-card {
+  border-radius: 12px;
+}
+
 .picker-list {
   background-color: transparent;
 }
 
 .picker-row {
-  padding: 8px 12px;
+  padding: 10px 14px;
+}
+
+.shader-remove-button {
+  color: var(--error-color);
 }
 
 .progress-box {

@@ -5,7 +5,6 @@ Adw.PreferencesDialog preferences_dialog {
   title: "Preferences";
   search-enabled: false;
   content-width: 620;
-  content-height: 600;
 
   Adw.PreferencesPage {
     name: "general";
@@ -181,27 +180,48 @@ Adw.PreferencesDialog preferences_dialog {
       header-suffix: Button btn_refresh_shaders {
         valign: center;
         tooltip-text: "Refresh shader pack list from upstream";
-        styles ["flat", "image-button"]
 
         accessibility {
           label: "Refresh shader pack list";
         }
 
         child: Stack refresh_shaders_stack {
+          hhomogeneous: false;
+          vhomogeneous: false;
           transition-type: crossfade;
 
           StackPage {
             name: "icon";
-            child: Image {
-              icon-name: "view-refresh-symbolic";
+            child: Box {
+              orientation: horizontal;
+              spacing: 6;
+              valign: center;
+
+              Image {
+                icon-name: "view-refresh-symbolic";
+              }
+
+              Label {
+                label: "Refresh List";
+              }
             };
           }
 
           StackPage {
             name: "spinner";
-            child: Adw.Spinner {
-              width-request: 16;
-              height-request: 16;
+            child: Box {
+              orientation: horizontal;
+              spacing: 6;
+              valign: center;
+
+              Adw.Spinner {
+                width-request: 14;
+                height-request: 14;
+              }
+
+              Label {
+                label: "Refreshing…";
+              }
             };
           }
         };

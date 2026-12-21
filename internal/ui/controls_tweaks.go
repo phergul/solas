@@ -20,7 +20,8 @@ const (
 
 type tweakWidget struct {
 	def          *tweaks.TweakDef
-	sw           *adw.SwitchRow
+	boolRow      *adw.ActionRow
+	sw           *gtk.Switch
 	combo        *adw.ComboRow
 	expander     *adw.ExpanderRow
 	impliedPill  *gtk.Label
@@ -127,16 +128,29 @@ func (tb *tweakBindings) sync() {
 
 		switch def.Kind {
 		case tweaks.KindBool:
-			if tw.sw != nil {
+			if tw.boolRow != nil && tw.sw != nil {
 				eff, _ := st.EffectiveValue.(bool)
 				if tw.sw.GetActive() != eff {
 					tw.sw.SetActive(eff)
 				}
-				if sens := st.Available && !st.Implied; tw.sw.GetSensitive() != sens {
-					tw.sw.SetSensitive(sens)
+				showPill := st.Available && st.Implied
+				if tw.impliedPill != nil && tw.impliedPill.GetVisible() != showPill {
+					tw.impliedPill.SetVisible(showPill)
+				}
+				showSwitch := !showPill
+				if tw.sw.GetVisible() != showSwitch {
+					tw.sw.SetVisible(showSwitch)
+				}
+				if showSwitch {
+					tw.boolRow.SetActivatableWidget(&tw.sw.Widget)
+				} else {
+					tw.boolRow.SetActivatableWidget(nil)
+				}
+				if sens := st.Available; tw.boolRow.GetSensitive() != sens {
+					tw.boolRow.SetSensitive(sens)
 				}
 				if !tw.subtitleInit || tw.lastSubtitle != st.Subtitle {
-					tw.sw.SetSubtitle(st.Subtitle)
+					tw.boolRow.SetSubtitle(st.Subtitle)
 					tw.lastSubtitle = st.Subtitle
 					tw.subtitleInit = true
 				}

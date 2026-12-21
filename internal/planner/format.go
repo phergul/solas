@@ -145,12 +145,22 @@ func (p Plan) Summary() string {
 
 	if p.PrimaryProxy.Filename != "" {
 		providers := []string{p.PrimaryProxy.Provider}
+		var altProxies []string
 		for _, f := range p.ChainedFiles {
+			if f.Role == RoleAltProxy {
+				if f.Provider != "" {
+					altProxies = append(altProxies, fmt.Sprintf("%s (%s)", f.Filename, f.Provider))
+				} else {
+					altProxies = append(altProxies, f.Filename)
+				}
+				continue
+			}
 			if f.Role != RoleDependency && f.Role != RoleSpoofing && f.Provider != "" {
 				providers = append(providers, f.Provider)
 			}
 		}
 		parts = append(parts, fmt.Sprintf("%s (%s)", p.PrimaryProxy.Filename, strings.Join(providers, " + ")))
+		parts = append(parts, altProxies...)
 	} else if len(p.ChainedFiles) > 0 {
 		var providers []string
 		for _, f := range p.ChainedFiles {

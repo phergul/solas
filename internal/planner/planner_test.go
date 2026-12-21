@@ -420,6 +420,22 @@ func TestPlanPreviewAndSummary(t *testing.T) {
 		t.Errorf("DLLChainSummary() = %q, want %q", got, wantSummary)
 	}
 
+	wantOverview := "3 env vars, gamemoderun, dxgi.dll (OptiScaler + ReShade Addon + RenoDX), 1 game arg"
+	if got := plan.Summary(); got != wantOverview {
+		t.Errorf("Summary() = %q, want %q", got, wantOverview)
+	}
+
+	cfgAlt := cfg
+	cfgAlt.Mods.AltProxyFallback = true
+	planAlt := Build(cfgAlt, inspect.Analysis{
+		Arch:         inspect.ArchX64,
+		GraphicsAPIs: []inspect.GraphicsAPI{inspect.APIDX12},
+	})
+	wantAltOverview := "3 env vars, gamemoderun, dxgi.dll (ReShade Addon + RenoDX), winmm.dll (OptiScaler), 1 game arg"
+	if got := planAlt.Summary(); got != wantAltOverview {
+		t.Errorf("alt proxy Summary() = %q, want %q", got, wantAltOverview)
+	}
+
 	wantCmd := `DXVK_HDR=1 PROTON_ENABLE_HDR=1 PROTON_ENABLE_WAYLAND=1 WINEDLLOVERRIDES="dxgi=n,b;d3dcompiler_47=n" gamemoderun %command% --launcher-skip`
 	if got := plan.CommandPreview(); got != wantCmd {
 		t.Errorf("CommandPreview() =\n  %q\nwant:\n  %q", got, wantCmd)

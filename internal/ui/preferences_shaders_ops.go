@@ -301,19 +301,14 @@ func shaderSortTier(item shaderDisplayItem) int {
 }
 
 func formatShaderPackSubtitle(item shaderDisplayItem) string {
-	desc := strings.TrimSpace(item.pack.Description)
-	if item.installed != nil {
-		status := fmt.Sprintf("Installed (%d files)", len(item.installed.Files))
-		if len(item.installed.Files) == 1 {
-			status = "Installed (1 file)"
-		}
-		if desc != "" {
-			return status + ": " + desc
-		}
-		return status
-	}
-	if desc != "" {
+	if desc := strings.TrimSpace(item.pack.Description); desc != "" {
 		return desc
+	}
+	if item.installed != nil {
+		if len(item.installed.Files) == 1 {
+			return "1 file installed"
+		}
+		return fmt.Sprintf("%d files installed", len(item.installed.Files))
 	}
 	return strings.TrimSpace(item.pack.RepositoryURL)
 }

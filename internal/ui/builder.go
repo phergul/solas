@@ -161,6 +161,20 @@ func newConfirmDialog(heading, body, confirmID, confirmLabel string, appearance 
 	return dlg
 }
 
+func setDialogProportionalHeight(dlg *adw.Dialog, parent *adw.ApplicationWindow, fraction float64, minH, maxH int32) {
+	if dlg == nil || parent == nil {
+		return
+	}
+	parentH := parent.GetHeight()
+	if parentH <= 0 {
+		dlg.SetContentHeight(minH)
+		return
+	}
+	target := int32(float64(parentH) * fraction)
+	target = max(minH, min(target, maxH))
+	dlg.SetContentHeight(target)
+}
+
 func isDialogPresented(w *gtk.Widget) bool {
 	if w == nil {
 		return false

@@ -62,7 +62,7 @@ Box detail_col_left {
             valign: center;
 
             Image {
-              icon-name: "info-outline-symbolic";
+              icon-name: "dialog-warning-symbolic";
               pixel-size: 13;
             }
 
@@ -155,11 +155,24 @@ Box detail_col_left {
           }
         }
 
-        Adw.ExpanderRow row_mod_renodx {
+        Adw.ActionRow row_mod_renodx {
           title: "RenoDX";
           subtitle: "Native HDR tone-mapping addon";
-          show-enable-switch: true;
+          activatable-widget: sw_mod_renodx;
           use-markup: false;
+
+          [suffix]
+          Button btn_renodx_addon_reset {
+            icon-name: "edit-undo-symbolic";
+            tooltip-text: "Use automatic match";
+            valign: center;
+            visible: false;
+            styles ["flat"]
+
+            accessibility {
+              label: "Reset RenoDX addon to automatic match";
+            }
+          }
 
           [suffix]
           Button btn_renodx_browse {
@@ -174,35 +187,12 @@ Box detail_col_left {
             }
           }
 
-          Adw.ActionRow row_mod_renodx_addon {
-            title: "Addon";
-            subtitle: "Automatic";
-            activatable: true;
-            use-markup: false;
+          [suffix]
+          Switch sw_mod_renodx {
+            valign: center;
 
-            [suffix]
-            Box {
-              orientation: horizontal;
-              spacing: 6;
-              valign: center;
-
-              Button btn_renodx_addon_reset {
-                icon-name: "edit-undo-symbolic";
-                tooltip-text: "Use automatic match";
-                valign: center;
-                visible: false;
-                styles ["flat"]
-
-                accessibility {
-                  label: "Reset RenoDX addon to automatic match";
-                }
-              }
-
-              Image {
-                icon-name: "go-next-symbolic";
-                valign: center;
-                styles ["dimmed"]
-              }
+            accessibility {
+              label: "Enable RenoDX";
             }
           }
         }

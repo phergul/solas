@@ -238,6 +238,7 @@ func (p *renoDXPickerDialog) Present(
 		p.resettingText = false
 	}
 	p.applyFilter()
+	setDialogProportionalHeight(p.dialog, p.parentWindow, 0.70, 440, 680)
 	if !isDialogPresented(&p.dialog.Widget) {
 		p.dialog.Present(&p.parentWindow.Widget)
 	}

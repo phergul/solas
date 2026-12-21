@@ -49,6 +49,7 @@ type Detail struct {
 	btnEmptyRescan *gtk.Button
 	scroll         *gtk.ScrolledWindow
 
+	heroBackdrop   *gtk.Box
 	heroPicture    *gtk.Picture
 	heroLogoWrap   *gtk.Overlay
 	heroLogoSpacer *gtk.Box
@@ -165,6 +166,7 @@ func newDetail(
 	d.emptyPage = getWidget(builder, "detail_empty", adw.StatusPageNewFromInternalPtr)
 	d.btnEmptyRescan = getButton(builder, "btn_empty_rescan")
 	d.scroll = getWidget(builder, "detail_scroll", gtk.ScrolledWindowNewFromInternalPtr)
+	d.heroBackdrop = getWidget(builder, "hero_backdrop", gtk.BoxNewFromInternalPtr)
 	d.heroPicture = getWidget(builder, "hero_picture", gtk.PictureNewFromInternalPtr)
 	d.heroLogoWrap = getWidget(builder, "hero_logo_wrap", gtk.OverlayNewFromInternalPtr)
 	d.heroLogoSpacer = getWidget(builder, "hero_logo_spacer", gtk.BoxNewFromInternalPtr)

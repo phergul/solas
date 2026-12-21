@@ -60,9 +60,6 @@ func (h *screenshotHarness) setExpandedRows(expanded bool) {
 		a.detail.preview.rowLaunchPreview.SetExpanded(expanded)
 	}
 	if a.detail.controls != nil {
-		if a.detail.controls.rowModRenoDX != nil {
-			a.detail.controls.rowModRenoDX.SetExpanded(expanded)
-		}
 		if a.detail.controls.rowModOptiScaler != nil {
 			a.detail.controls.rowModOptiScaler.SetExpanded(expanded)
 		}
@@ -77,8 +74,33 @@ func (h *screenshotHarness) setExpandedRows(expanded bool) {
 	}
 }
 
+func (h *screenshotHarness) resetFilters() {
+	a := h.app
+	if a.sidebar != nil {
+		if a.sidebar.searchEntry != nil && a.sidebar.searchEntry.GetText() != "" {
+			a.sidebar.searchEntry.SetText("")
+		}
+		if a.sidebar.filterTabs != nil {
+			a.sidebar.filterTabs.SetActiveName(sidebarFilterAll)
+		}
+	}
+	if a.detail != nil && a.detail.controls != nil && a.detail.controls.tweaks != nil {
+		tb := a.detail.controls.tweaks
+		if tb.searchEntry != nil && tb.searchEntry.GetText() != "" {
+			tb.searchEntry.SetText("")
+		}
+		if tb.filterTabs != nil {
+			tb.filterTabs.SetActiveName(tweakFilterAll)
+		}
+	}
+	if a.preferences != nil && a.preferences.shadersSearch != nil && a.preferences.shadersSearch.GetText() != "" {
+		a.preferences.shadersSearch.SetText("")
+	}
+}
+
 func (h *screenshotHarness) dismissTransientUI() {
 	a := h.app
+	h.resetFilters()
 	if a.toastOverlay != nil {
 		a.toastOverlay.DismissAll()
 	}

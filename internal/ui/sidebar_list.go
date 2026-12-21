@@ -137,6 +137,7 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 		rw.badgesBox.SetVisible(false)
 		rw.badgeConfigured.SetVisible(false)
 		rw.badgeModded.SetVisible(false)
+		rw.badgeDrifted.SetVisible(false)
 		rw.badgeRenoDX.SetVisible(false)
 		rw.badgeLuma.SetVisible(false)
 		rw.driftIcon.SetVisible(false)
@@ -153,12 +154,23 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 
 	rw.nameLbl.SetText(entry.Game.Name)
 
+	showDrifted := entry.Applied && entry.Drifted
 	showModded := entry.Applied && !entry.Drifted
-	showConfigured := entry.Configured && !showModded
+	showConfigured := entry.Configured && !entry.Applied
 	showRenoDX := entry.RenoDX != nil
 	showLuma := entry.Luma != nil
 	rw.badgeConfigured.SetVisible(showConfigured)
 	rw.badgeModded.SetVisible(showModded)
+	rw.badgeDrifted.SetVisible(showDrifted)
+	if showDrifted {
+		tip := "Applied graphics mod files changed on disk. Select game to re-apply."
+		if entry.DriftSummary != "" {
+			tip = "Applied graphics mod files changed on disk (" + entry.DriftSummary + "). Select game to re-apply."
+		}
+		rw.badgeDrifted.SetTooltipText(tip)
+	} else {
+		rw.badgeDrifted.SetTooltipText("")
+	}
 	rw.badgeRenoDX.SetVisible(showRenoDX)
 	if showRenoDX {
 		tip := "RenoDX addon: " + entry.RenoDX.AddonName
@@ -179,7 +191,7 @@ func (s *Sidebar) bindRowWidgets(rw *sidebarRowWidgets, appID string) {
 	} else {
 		rw.badgeLuma.SetTooltipText("")
 	}
-	rw.badgesBox.SetVisible(showConfigured || showModded || showRenoDX || showLuma)
+	rw.badgesBox.SetVisible(showConfigured || showModded || showDrifted || showRenoDX || showLuma)
 
 	if entry.Drifted {
 		tip := "Applied graphics mod files changed on disk. Select game to re-apply."
@@ -280,6 +292,7 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 	}
 	badgeConfigured := makeBadge("Configured", "sidebar-badge-configured", "Has Solas tweaks or overrides")
 	badgeModded := makeBadge("Modded", "sidebar-badge-applied", "Graphics mods are applied")
+	badgeDrifted := makeBadge("Drifted", "sidebar-badge-drifted", "Applied graphics mod files changed on disk")
 	badgeRenoDX := makeBadge("RenoDX", "sidebar-badge-renodx", "")
 	badgeLuma := makeBadge("Luma", "sidebar-badge-luma", "")
 	textBox.Append(&badgesBox.Widget)
@@ -300,6 +313,7 @@ func buildSidebarRowWidgets() (*gtk.Box, *sidebarRowWidgets) {
 		badgesBox:       badgesBox,
 		badgeConfigured: badgeConfigured,
 		badgeModded:     badgeModded,
+		badgeDrifted:    badgeDrifted,
 		badgeRenoDX:     badgeRenoDX,
 		badgeLuma:       badgeLuma,
 		driftIcon:       driftIcon,

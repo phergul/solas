@@ -50,6 +50,7 @@ type sidebarRowWidgets struct {
 	badgesBox       *gtk.Box
 	badgeConfigured *gtk.Label
 	badgeModded     *gtk.Label
+	badgeDrifted    *gtk.Label
 	badgeRenoDX     *gtk.Label
 	badgeLuma       *gtk.Label
 	driftIcon       *gtk.Image

@@ -3,8 +3,7 @@ using Adw 1;
 
 Adw.Dialog renodx_picker_dialog {
   title: "Select RenoDX Addon";
-  content-width: 640;
-  content-height: 560;
+  content-width: 540;
 
   child: Adw.ToolbarView {
     [top]
@@ -41,13 +40,25 @@ Adw.Dialog renodx_picker_dialog {
           hscrollbar-policy: never;
           vexpand: true;
 
-          child: ListView renodx_picker_list {
-            single-click-activate: true;
-            show-separators: true;
-            margin-start: 12;
-            margin-end: 12;
-            margin-bottom: 12;
-            styles ["picker-list"]
+          child: Adw.Clamp {
+            maximum-size: 600;
+            tightening-threshold: 400;
+
+            child: Box {
+              orientation: vertical;
+              valign: start;
+              overflow: hidden;
+              margin-start: 12;
+              margin-end: 12;
+              margin-bottom: 12;
+              styles ["card", "picker-card"]
+
+              ListView renodx_picker_list {
+                single-click-activate: true;
+                show-separators: true;
+                styles ["picker-list"]
+              }
+            };
           };
         };
       }

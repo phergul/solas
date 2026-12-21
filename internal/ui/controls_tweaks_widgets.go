@@ -143,16 +143,32 @@ func (tb *tweakBindings) createWidget(def *tweaks.TweakDef) (*tweakWidget, *gtk.
 
 	switch def.Kind {
 	case tweaks.KindBool:
-		row := adw.NewSwitchRow()
+		row := adw.NewActionRow()
 		row.SetUseMarkup(false)
 		row.SetTitle(def.Title)
 		row.SetSubtitle(def.Subtitle)
-		tw.sw = row
+
+		pill := gtk.NewLabel("Preset")
+		pill.SetValign(gtk.AlignCenterValue)
+		pill.AddCssClass("caption")
+		pill.AddCssClass("preset-implied-pill")
+		pill.SetVisible(false)
+		row.AddSuffix(&pill.Widget)
+
+		sw := gtk.NewSwitch()
+		sw.SetValign(gtk.AlignCenterValue)
+		setAccessibleLabel(&sw.Widget, def.Title)
+		row.AddSuffix(&sw.Widget)
+		row.SetActivatableWidget(&sw.Widget)
+
+		tw.boolRow = row
+		tw.sw = sw
+		tw.impliedPill = pill
 		tw.lastSubtitle = def.Subtitle
 		tw.subtitleInit = true
-		tb.owner.connectProp(&row.Object, "active", func() {
+		tb.owner.connectProp(&sw.Object, "active", func() {
 			if !tb.lastStates[id].Implied {
-				tb.setUserValue(id, row.GetActive())
+				tb.setUserValue(id, sw.GetActive())
 			}
 			tb.owner.syncDependentSensitivity()
 			tb.owner.emitChanged()

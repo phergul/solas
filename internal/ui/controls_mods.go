@@ -15,7 +15,7 @@ func (c *detailControls) refreshRenoDXData(configuredAddon string, match *catalo
 		c.userRenoDXOverride = catalog.DeriveRenoDXOverride(configuredAddon, match)
 	}
 	c.renodxOptions = c.cachedRenoDXOptions(c.currentArch)
-	c.updateRenoDXAddonRow()
+	c.updateRenoDXActions()
 }
 
 func (c *detailControls) updateRenoDX(enabled bool, configuredAddon string, match *catalog.RenoDXMatch) {
@@ -27,28 +27,7 @@ func (c *detailControls) updateRenoDX(enabled bool, configuredAddon string, matc
 	c.updateRenoDXRowSubtitle(enabled)
 }
 
-func (c *detailControls) updateRenoDXAddonRow() {
-	if c.rowModRenoDXAddon == nil {
-		return
-	}
-	hasOptions := len(c.renodxOptions) > 0 || c.userRenoDXOverride != ""
-	c.rowModRenoDXAddon.SetSensitive(hasOptions)
-
-	switch {
-	case c.userRenoDXOverride != "":
-		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("%s (Manual override)", c.userRenoDXOverride))
-	case c.currentRenoDX != nil && c.currentRenoDX.Generic:
-		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("Automatic (%s, Generic %s)", c.currentRenoDX.AddonName, c.currentRenoDX.EngineLabel()))
-	case c.currentRenoDX != nil:
-		c.rowModRenoDXAddon.SetSubtitle(fmt.Sprintf("Automatic (%s)", c.currentRenoDX.AddonName))
-	case hasOptions:
-		c.rowModRenoDXAddon.SetSubtitle("None selected")
-	case !c.catalogIdx.HasRenoDXData():
-		c.rowModRenoDXAddon.SetSubtitle("Open Preferences and click Check for Updates to fetch addons")
-	default:
-		c.rowModRenoDXAddon.SetSubtitle("No catalog addons available")
-	}
-
+func (c *detailControls) updateRenoDXActions() {
 	if c.btnRenoDXAddonReset != nil {
 		c.btnRenoDXAddonReset.SetVisible(c.userRenoDXOverride != "")
 	}
@@ -219,7 +198,7 @@ func (c *detailControls) selectedReShadeMode() config.ReShadeMode {
 }
 
 func (c *detailControls) isRenoDXActive() bool {
-	return c.rowModRenoDX != nil && c.rowModRenoDX.GetEnableExpansion()
+	return c.swModRenoDX != nil && c.swModRenoDX.GetActive()
 }
 
 func (c *detailControls) isLumaActive() bool {
