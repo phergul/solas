@@ -111,7 +111,7 @@ func (p *D3DCompilerProvider) Resolve(ctx context.Context, rctx ResolveContext, 
 				return nil, fmt.Errorf("%w: fetch client is not configured", ErrArtifactUnavailable)
 			}
 			spec := p.specForArch(rctx.Arch)
-			res, err := p.Client.EnsureD3DCompiler47(ctx, spec, rctx.Arch)
+			res, err := p.Client.EnsureD3DCompiler47(ctx, spec, rctx.Arch, rctx.ExtractDir)
 			if err != nil {
 				return nil, wrapResolveErr(fmt.Sprintf("resolve d3dcompiler_47.dll (%s)", rctx.Arch), err)
 			}

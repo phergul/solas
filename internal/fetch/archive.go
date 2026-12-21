@@ -7,9 +7,9 @@ import (
 	"crypto/sha256"
 	"debug/pe"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
 	"os"
 	"path"
@@ -210,44 +210,33 @@ func checkPEMachine(machine uint16, want inspect.Arch) error {
 	return nil
 }
 
-// ensureExtractedDLL checks for a valid cached extracted DLL (sidecar SHA256 + PE arch),
-// or invokes extractFn to produce it atomically and records its sidecar digest.
-func (c *Client) ensureExtractedDLL(archiveRes Result, cacheName string, arch inspect.Arch, extractFn func(destPath string) (string, error)) (Result, error) {
-	prefix := archiveRes.SHA256
-	if len(prefix) > 16 {
-		prefix = prefix[:16]
+func makeTempExtractSubdir(destDir, prefix string) (string, error) {
+	clean := strings.TrimSpace(destDir)
+	if clean == "" {
+		return "", errors.New("extract directory must not be empty")
 	}
-	extractedPath := filepath.Join(c.CacheDir, "extracted", prefix+"-"+cacheName)
-
-	lockPath := extractedPath + ".lock"
-	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {
-		defer unlock()
-	} else {
-		slog.Warn("failed to acquire extracted DLL lock; continuing unlocked", "path", lockPath, "err", lockErr)
+	if err := os.MkdirAll(clean, 0o755); err != nil {
+		return "", fmt.Errorf("create extract directory %s: %w", clean, err)
 	}
-
-	if fi, statErr := os.Stat(extractedPath); statErr == nil && !fi.IsDir() && fi.Size() > 0 {
-		if actual, hashErr := SHA256File(extractedPath); hashErr == nil {
-			if sidecar, ok := readSidecarSHA256(extractedPath); ok && sidecar == actual {
-				if verifyPEArchFile(extractedPath, arch) == nil {
-					return Result{
-						Path:      extractedPath,
-						SHA256:    actual,
-						FromCache: archiveRes.FromCache,
-					}, nil
-				}
-			}
-		}
+	sub, err := os.MkdirTemp(clean, prefix+"-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp extract subdir: %w", err)
 	}
+	return sub, nil
+}
 
-	dllSHA, err := extractFn(extractedPath)
+// extractDLLToDir extracts a single DLL into a unique temp subdir under destDir.
+func extractDLLToDir(archiveRes Result, cacheName, destDir, prefix string, extractFn func(destPath string) (string, error)) (Result, error) {
+	subDir, err := makeTempExtractSubdir(destDir, prefix)
 	if err != nil {
 		return Result{}, err
 	}
-	if sidecarErr := writeSidecarSHA256(extractedPath, dllSHA); sidecarErr != nil {
-		slog.Warn("failed to write extracted DLL sha256 sidecar", "path", extractedPath, "err", sidecarErr)
+	extractedPath := filepath.Join(subDir, cacheName)
+	dllSHA, err := extractFn(extractedPath)
+	if err != nil {
+		_ = os.RemoveAll(subDir)
+		return Result{}, err
 	}
-
 	return Result{
 		Path:      extractedPath,
 		SHA256:    dllSHA,

@@ -20,11 +20,18 @@ type catalogRefreshResult struct {
 }
 
 type cacheOpResult struct {
-	wasClear bool
-	removed  int
-	summary  fetch.CacheSummary
-	hasSum   bool
-	err      error
+	wasClear    bool
+	deletedName string
+	removed     int
+	summary     fetch.CacheSummary
+	hasSum      bool
+	err         error
+}
+
+type cacheRowWidget struct {
+	name string
+	row  *adw.ActionRow
+	btn  *gtk.Button
 }
 
 type prefsOpenResult struct {
@@ -86,7 +93,8 @@ type PreferencesDialog struct {
 	reshadeValues    []string
 	optiValues       []string
 	specialKValues   []string
-	cacheRows        []*adw.ActionRow
+	cacheRows        []cacheRowWidget
+	cacheRowFiles    map[uintptr]string
 
 	openLoading        bool
 	dirtySinceOpen     bool
@@ -104,6 +112,7 @@ type PreferencesDialog struct {
 	// Retained GTK/GObject callbacks and confirmation dialogs.
 	cbRefreshClicked          func(gtk.Button)
 	cbClearClicked            func(gtk.Button)
+	cbCacheFileDelete         func(gtk.Button)
 	cbOpenCacheClicked        func(gtk.Button)
 	notifyCallbacks           []*func(gobject.Object, uintptr)
 	cbOpenShadersClicked      func(gtk.Button)
@@ -175,6 +184,18 @@ func (p *PreferencesDialog) wireSignals() {
 			p.startClearCache()
 		}
 		p.btnClearCache.ConnectClicked(&p.cbClearClicked)
+	}
+
+	p.cacheRowFiles = make(map[uintptr]string)
+	p.cbCacheFileDelete = func(btn gtk.Button) {
+		if p.cacheBusy {
+			return
+		}
+		name, ok := p.cacheRowFiles[btn.GoPointer()]
+		if !ok || name == "" {
+			return
+		}
+		p.startDeleteCacheFile(name)
 	}
 
 	if p.btnOpenCacheDir != nil {

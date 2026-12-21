@@ -65,6 +65,7 @@ type Actions struct {
 	LoadCatalog          func() (catalog.Index, error)
 	RefreshCatalog       func(ctx context.Context) (catalog.Index, error)
 	InspectCache         func() (fetch.CacheSummary, error)
+	DeleteCacheFile      func(name string) error
 	ClearCache           func() (int, error)
 	ShadersDir           func() string
 	OpenShadersDir       func() error

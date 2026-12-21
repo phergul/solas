@@ -47,7 +47,7 @@ func (p *LumaProvider) Resolve(ctx context.Context, rctx ResolveContext, files [
 			bundle, err := p.Client.EnsureLumaBundle(ctx, fetch.ArtifactSpec{
 				Name:      pf.Filename,
 				LocalPath: path,
-			}, rctx.Arch)
+			}, rctx.Arch, rctx.ExtractDir)
 			if err != nil {
 				return nil, wrapResolveErr(fmt.Sprintf("resolve Luma (%s)", pf.Filename), err)
 			}
@@ -62,7 +62,7 @@ func (p *LumaProvider) Resolve(ctx context.Context, rctx ResolveContext, files [
 		if err != nil {
 			return nil, wrapResolveErr(fmt.Sprintf("resolve Luma (%s)", pf.Filename), err)
 		}
-		bundle, err := p.Client.EnsureLumaBundle(ctx, spec, rctx.Arch)
+		bundle, err := p.Client.EnsureLumaBundle(ctx, spec, rctx.Arch, rctx.ExtractDir)
 		if err != nil {
 			return nil, wrapResolveErr(fmt.Sprintf("resolve Luma (%s)", pf.Filename), err)
 		}

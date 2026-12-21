@@ -233,10 +233,17 @@ func (m *Manager) Apply(ctx context.Context, req Request) (ApplyResult, error) {
 	if m.Registry == nil {
 		return ApplyResult{}, fmt.Errorf("%w: no mod provider registry configured", ErrArtifactUnavailable)
 	}
+	extractDir, err := os.MkdirTemp("", "solas-extract-*")
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("create temporary extract directory: %w", err)
+	}
+	defer os.RemoveAll(extractDir)
+
 	resolvedFiles, providerVersions, err := m.Registry.ResolvePlan(ctx, ResolveContext{
 		Arch:        arch,
 		Plan:        req.Plan,
 		ShadersDir:  m.ShadersDir,
+		ExtractDir:  extractDir,
 		RenoDXMatch: req.RenoDXMatch,
 		LumaMatch:   req.LumaMatch,
 	})

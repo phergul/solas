@@ -62,8 +62,8 @@ func DefaultD3DCompiler47Spec(arch inspect.Arch) ArtifactSpec {
 }
 
 // EnsureD3DCompiler47 guarantees a verified x64 or x86 d3dcompiler_47.dll is cached and ready.
-// Supports both raw PE DLL artifacts and ZIP archives containing d3dcompiler_47.dll.
-func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arch inspect.Arch) (Result, error) {
+// Supports both raw PE DLL artifacts and ZIP archives containing d3dcompiler_47.dll (extracted into destDir).
+func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arch inspect.Arch, destDir string) (Result, error) {
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
@@ -79,7 +79,7 @@ func (c *Client) EnsureD3DCompiler47(ctx context.Context, spec ArtifactSpec, arc
 	// If the cached/downloaded artifact is a ZIP (or SFX ZIP), extract the matching arch DLL without double-opening.
 	if zr, zipErr := zip.OpenReader(res.Path); zipErr == nil {
 		defer zr.Close()
-		out, err := c.ensureExtractedDLL(res, D3DCompiler47CacheName(arch), arch, func(destPath string) (string, error) {
+		out, err := extractDLLToDir(res, D3DCompiler47CacheName(arch), destDir, "d3dcompiler", func(destPath string) (string, error) {
 			return extractD3DCompiler47FromZipReader(zr, res.Path, arch, destPath)
 		})
 		if err != nil {

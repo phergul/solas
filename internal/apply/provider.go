@@ -47,6 +47,7 @@ type ResolveContext struct {
 	Arch        inspect.Arch
 	Plan        planner.Plan
 	ShadersDir  string
+	ExtractDir  string
 	RenoDXMatch *catalog.RenoDXMatch
 	LumaMatch   *catalog.LumaMatch
 	Overrides   map[string]string

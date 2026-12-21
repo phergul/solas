@@ -85,7 +85,7 @@ func (p *OptiScalerProvider) Resolve(ctx context.Context, rctx ResolveContext, f
 			}
 		}
 	} else {
-		b, err := p.resolveBundle(ctx, rctx.Arch, rctx.Overrides)
+		b, err := p.resolveBundle(ctx, rctx.Arch, rctx.ExtractDir, rctx.Overrides)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +165,7 @@ func (p *OptiScalerProvider) Resolve(ctx context.Context, rctx ResolveContext, f
 	return resolved, nil
 }
 
-func (p *OptiScalerProvider) resolveBundle(ctx context.Context, arch inspect.Arch, overrides map[string]string) (fetch.OptiScalerBundle, error) {
+func (p *OptiScalerProvider) resolveBundle(ctx context.Context, arch inspect.Arch, extractDir string, overrides map[string]string) (fetch.OptiScalerBundle, error) {
 	if path, ok, err := lookupOverrideStrict(overrides, planner.PlannedFile{Filename: "OptiScaler.dll", ProviderID: p.ID(), Provider: p.DisplayName()}, p.ID(), p.DisplayName()); err != nil {
 		return fetch.OptiScalerBundle{}, err
 	} else if ok {
@@ -178,7 +178,7 @@ func (p *OptiScalerProvider) resolveBundle(ctx context.Context, arch inspect.Arc
 	if err != nil {
 		return fetch.OptiScalerBundle{}, wrapResolveErr(fmt.Sprintf("resolve OptiScaler (%s)", arch), err)
 	}
-	bundle, err := p.Client.EnsureOptiScalerBundle(ctx, spec, arch)
+	bundle, err := p.Client.EnsureOptiScalerBundle(ctx, spec, arch, extractDir)
 	if err != nil {
 		return fetch.OptiScalerBundle{}, wrapResolveErr(fmt.Sprintf("resolve OptiScaler (%s)", arch), err)
 	}

@@ -239,15 +239,19 @@ func TestClientEnsureLumaBundleCacheReuse(t *testing.T) {
 		t.Fatalf("LumaSpec failed: %v", err)
 	}
 
-	b1, err := client.EnsureLumaBundle(t.Context(), spec, inspect.ArchX64)
+	extractDir := t.TempDir()
+	b1, err := client.EnsureLumaBundle(t.Context(), spec, inspect.ArchX64, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureLumaBundle first call failed: %v", err)
 	}
 	if b1.FromCache || len(b1.Files) != 3 {
 		t.Fatalf("unexpected first bundle: %+v", b1)
 	}
+	if _, err := os.Stat(filepath.Join(client.CacheDir, "extracted")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no persistent CacheDir/extracted directory, stat err=%v", err)
+	}
 
-	b2, err := client.EnsureLumaBundle(t.Context(), spec, inspect.ArchX64)
+	b2, err := client.EnsureLumaBundle(t.Context(), spec, inspect.ArchX64, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureLumaBundle second call failed: %v", err)
 	}
@@ -283,7 +287,8 @@ func TestEnsureSpecialKSevenZipArchSelectionAndCache(t *testing.T) {
 	}
 
 	// Extract x64 SpecialK64.dll.
-	res64, err := client.EnsureSpecialK(t.Context(), spec, inspect.ArchX64)
+	extractDir := t.TempDir()
+	res64, err := client.EnsureSpecialK(t.Context(), spec, inspect.ArchX64, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureSpecialK(x64) failed: %v", err)
 	}
@@ -293,7 +298,7 @@ func TestEnsureSpecialKSevenZipArchSelectionAndCache(t *testing.T) {
 	}
 
 	// Extract x86 SpecialK32.dll from the same cached .7z without re-downloading.
-	res32, err := client.EnsureSpecialK(t.Context(), spec, inspect.ArchX86)
+	res32, err := client.EnsureSpecialK(t.Context(), spec, inspect.ArchX86, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureSpecialK(x86) failed: %v", err)
 	}

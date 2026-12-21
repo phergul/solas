@@ -75,8 +75,8 @@ func (c *Client) FindCachedSpecialK(version string) (string, bool) {
 }
 
 // EnsureSpecialK downloads/caches a verified Special K .7z (or .zip) release into CacheDir
-// and extracts SpecialK64.dll or SpecialK32.dll matching arch.
-func (c *Client) EnsureSpecialK(ctx context.Context, spec ArtifactSpec, arch inspect.Arch) (Result, error) {
+// and extracts SpecialK64.dll or SpecialK32.dll matching arch into destDir.
+func (c *Client) EnsureSpecialK(ctx context.Context, spec ArtifactSpec, arch inspect.Arch, destDir string) (Result, error) {
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
@@ -95,7 +95,7 @@ func (c *Client) EnsureSpecialK(ctx context.Context, spec ArtifactSpec, arch ins
 		return archiveRes, nil
 	}
 
-	res, err := c.ensureExtractedDLL(archiveRes, SpecialKDLLName(arch), arch, func(destPath string) (string, error) {
+	res, err := extractDLLToDir(archiveRes, SpecialKDLLName(arch), destDir, "specialk", func(destPath string) (string, error) {
 		return ExtractSpecialKDLL(archiveRes.Path, arch, destPath)
 	})
 	if err != nil {

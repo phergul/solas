@@ -70,8 +70,8 @@ func ReShadeDLLName(arch inspect.Arch) string {
 }
 
 // EnsureReShade fetches/caches the ReShade SFX installer (or uses a pre-extracted DLL)
-// and extracts ReShade64.dll or ReShade32.dll for arch using stdlib archive/zip.
-func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch inspect.Arch) (Result, error) {
+// and extracts ReShade64.dll or ReShade32.dll for arch into destDir using stdlib archive/zip.
+func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch inspect.Arch, destDir string) (Result, error) {
 	if arch == "" || arch == inspect.ArchUnknown {
 		arch = inspect.ArchX64
 	}
@@ -90,7 +90,7 @@ func (c *Client) EnsureReShade(ctx context.Context, spec ArtifactSpec, arch insp
 		return archiveRes, nil
 	}
 
-	res, err := c.ensureExtractedDLL(archiveRes, ReShadeDLLName(arch), arch, func(destPath string) (string, error) {
+	res, err := extractDLLToDir(archiveRes, ReShadeDLLName(arch), destDir, "reshade", func(destPath string) (string, error) {
 		return ExtractReShadeDLL(archiveRes.Path, arch, destPath)
 	})
 	if err != nil {

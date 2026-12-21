@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/phergul/solas/internal/inspect"
-	"github.com/phergul/solas/internal/safeio"
 )
 
 // ExtractOptiScalerBundle extracts OptiScaler.dll, bundled companion backend DLLs, the default
@@ -144,10 +143,8 @@ func extractOptiScalerBundleContext(ctx context.Context, archivePath string, arc
 	slog.Info("extracting OptiScaler bundle", "archive", archivePath, "arch", arch, "entries", len(plan))
 
 	var (
-		meta            cachedOptiScalerBundle
 		bundle          OptiScalerBundle
 		fakeNVAPIINIDst string
-		fakeNVAPIINISHA string
 		mainBestRank    = -1
 		mainLastErr     error
 		fakeBestRank    = -1
@@ -173,8 +170,6 @@ func extractOptiScalerBundleContext(ctx context.Context, archivePath string, arc
 				return OptiScalerBundle{}, extErr
 			}
 			mainBestRank = item.rank
-			meta.MainDLL = item.base
-			meta.MainSHA256 = mainSHA
 			bundle.MainDLL = Result{
 				Path:   dst,
 				SHA256: mainSHA,
@@ -184,8 +179,7 @@ func extractOptiScalerBundleContext(ctx context.Context, archivePath string, arc
 			if prevRank, ok := compBestRank[item.slot]; ok && item.rank >= prevRank {
 				continue
 			}
-			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
-			if extErr != nil {
+			if _, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch); extErr != nil {
 				// Skip wrong-architecture or non-PE companion binaries if an archive ships multi-arch builds.
 				if errors.Is(extErr, ErrArchMismatch) || errors.Is(extErr, ErrInvalidPE) {
 					slog.Debug("skipping OptiScaler companion DLL", "entry", item.entry.name, "reason", extErr)
@@ -197,42 +191,31 @@ func extractOptiScalerBundleContext(ctx context.Context, archivePath string, arc
 			if bundle.CompanionDLLs == nil {
 				bundle.CompanionDLLs = make(map[string]string)
 			}
-			if meta.Companions == nil {
-				meta.Companions = make(map[string]string)
-			}
 			bundle.CompanionDLLs[item.base] = dst
-			meta.Companions[item.base] = sha
 
 		case kindINI:
-			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedINICap, nil)
-			if extErr != nil {
+			if _, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedINICap, nil); extErr != nil {
 				return OptiScalerBundle{}, extErr
 			}
 			bundle.DefaultINI = dst
-			meta.DefaultINI = item.base
-			meta.DefaultINISHA = sha
 
 		case kindFakeNVAPI:
 			if fakeBestRank >= 0 && item.rank >= fakeBestRank {
 				continue
 			}
-			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
+			_, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedDLLCap, &arch)
 			if extErr == nil {
 				fakeBestRank = item.rank
 				bundle.FakeNVAPIDLL = dst
-				meta.FakeNVAPIDLL = item.base
-				meta.FakeNVAPISHA = sha
 			} else if !errors.Is(extErr, ErrArchMismatch) && !errors.Is(extErr, ErrInvalidPE) {
 				return OptiScalerBundle{}, extErr
 			}
 
 		case kindFakeNVAPIINI:
-			sha, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedINICap, nil)
-			if extErr != nil {
+			if _, extErr := extractArchiveEntryAtomic(item.entry, archivePath, dst, maxExtractedINICap, nil); extErr != nil {
 				return OptiScalerBundle{}, extErr
 			}
 			fakeNVAPIINIDst = dst
-			fakeNVAPIINISHA = sha
 		}
 	}
 
@@ -246,15 +229,9 @@ func extractOptiScalerBundleContext(ctx context.Context, archivePath string, arc
 	if fakeNVAPIINIDst != "" {
 		if bundle.FakeNVAPIDLL != "" {
 			bundle.FakeNVAPIINI = fakeNVAPIINIDst
-			meta.FakeNVAPIINI = "fakenvapi.ini"
-			meta.FakeNVAPIISHA = fakeNVAPIINISHA
 		} else {
 			_ = os.Remove(fakeNVAPIINIDst)
 		}
-	}
-
-	if err := safeio.WriteJSONAtomic(filepath.Join(bundleDir, ".bundle.json"), meta, 0o644); err != nil {
-		return OptiScalerBundle{}, err
 	}
 
 	slog.Info("extracted OptiScaler bundle", "archive", filepath.Base(archivePath), "companions", len(bundle.CompanionDLLs), "default_ini", bundle.DefaultINI != "", "fakenvapi", bundle.FakeNVAPIDLL != "")

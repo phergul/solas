@@ -57,7 +57,7 @@ func (p *SpecialKProvider) Resolve(ctx context.Context, rctx ResolveContext, fil
 			if err != nil {
 				return nil, wrapResolveErr(fmt.Sprintf("resolve Special K (%s)", rctx.Arch), err)
 			}
-			res, err := p.Client.EnsureSpecialK(ctx, spec, rctx.Arch)
+			res, err := p.Client.EnsureSpecialK(ctx, spec, rctx.Arch, rctx.ExtractDir)
 			if err != nil {
 				return nil, wrapResolveErr(fmt.Sprintf("resolve Special K (%s)", rctx.Arch), err)
 			}

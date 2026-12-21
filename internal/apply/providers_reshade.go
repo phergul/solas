@@ -64,7 +64,7 @@ func (p *ReShadeProvider) Resolve(ctx context.Context, rctx ResolveContext, file
 			if err != nil {
 				return nil, wrapResolveErr(fmt.Sprintf("resolve %s (%s)", p.DisplayName(), rctx.Arch), err)
 			}
-			res, err := p.Client.EnsureReShade(ctx, spec, rctx.Arch)
+			res, err := p.Client.EnsureReShade(ctx, spec, rctx.Arch, rctx.ExtractDir)
 			if err != nil {
 				return nil, wrapResolveErr(fmt.Sprintf("resolve %s (%s)", p.DisplayName(), rctx.Arch), err)
 			}

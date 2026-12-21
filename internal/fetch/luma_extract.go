@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -70,7 +69,6 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 
 	var (
 		files        []LumaFile
-		meta         cachedLumaBundle
 		seenRel      = make(map[string]bool)
 		addonCount   int
 		addonArchErr error
@@ -174,12 +172,6 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 			SHA256:  sha,
 			Role:    role,
 		})
-		meta.Files = append(meta.Files, cachedLumaFile{
-			RelPath:   rel,
-			CacheFile: cacheName,
-			SHA256:    sha,
-			Role:      role,
-		})
 	}
 
 	if addonCount == 0 {
@@ -195,64 +187,9 @@ func extractLumaBundleContext(ctx context.Context, archivePath string, arch insp
 		}
 		return cmp.Compare(strings.ToLower(a.RelPath), strings.ToLower(b.RelPath))
 	})
-	slices.SortFunc(meta.Files, func(a, b cachedLumaFile) int {
-		if c := cmp.Compare(lumaRoleOrder(a.Role), lumaRoleOrder(b.Role)); c != 0 {
-			return c
-		}
-		return cmp.Compare(strings.ToLower(a.RelPath), strings.ToLower(b.RelPath))
-	})
-
-	if err := safeio.WriteJSONAtomic(filepath.Join(bundleDir, ".bundle.json"), meta, 0o644); err != nil {
-		return LumaBundle{}, err
-	}
 
 	slog.Info("extracted Luma bundle", "archive", filepath.Base(archivePath), "addons", addonCount, "files", len(files))
 	return LumaBundle{Files: files}, nil
-}
-
-func loadCachedLumaBundle(bundleDir string, arch inspect.Arch, fromCache bool) (LumaBundle, bool) {
-	raw, err := os.ReadFile(filepath.Join(bundleDir, ".bundle.json"))
-	if err != nil {
-		return LumaBundle{}, false
-	}
-	var meta cachedLumaBundle
-	if err := json.Unmarshal(raw, &meta); err != nil || len(meta.Files) == 0 {
-		return LumaBundle{}, false
-	}
-
-	files := make([]LumaFile, 0, len(meta.Files))
-	addonCount := 0
-	for _, f := range meta.Files {
-		normRel := safeio.NormalizeRelPath(f.RelPath)
-		if normRel == "" || f.SHA256 == "" {
-			return LumaBundle{}, false
-		}
-		if _, err := validateCacheFilename(f.CacheFile); err != nil {
-			return LumaBundle{}, false
-		}
-		p := filepath.Join(bundleDir, f.CacheFile)
-		if _, err := VerifySHA256(p, f.SHA256); err != nil {
-			return LumaBundle{}, false
-		}
-		if f.Role == "addon" || f.Role == "companion" {
-			if verifyPEArchFile(p, arch) != nil {
-				return LumaBundle{}, false
-			}
-		}
-		if f.Role == "addon" {
-			addonCount++
-		}
-		files = append(files, LumaFile{
-			RelPath: normRel,
-			Path:    p,
-			SHA256:  f.SHA256,
-			Role:    f.Role,
-		})
-	}
-	if addonCount == 0 {
-		return LumaBundle{}, false
-	}
-	return LumaBundle{Files: files, FromCache: fromCache}, true
 }
 
 func normalizeZipEntryRelPath(raw string) (string, bool) {

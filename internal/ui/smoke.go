@@ -316,8 +316,9 @@ func smokeActions() Actions {
 				OptiScalerVersions: []string{"0.7.7-pre8"},
 			}, nil
 		},
-		ClearCache: func() (int, error) { return 0, nil },
-		ShadersDir: func() string { return "/tmp/solas-smoke/shaders" },
+		DeleteCacheFile: func(string) error { return nil },
+		ClearCache:      func() (int, error) { return 0, nil },
+		ShadersDir:      func() string { return "/tmp/solas-smoke/shaders" },
 		ListInstalledShaders: func() ([]fetch.InstalledShaderPack, error) {
 			return []fetch.InstalledShaderPack{
 				{ID: "standard-effects", Name: "Standard effects", Files: []string{"Shaders/ReShade.fxh"}},

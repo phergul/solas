@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/phergul/solas/internal/catalog"
+	"github.com/phergul/solas/internal/safeio"
 )
 
 // CachedFile describes an artifact currently stored in the downloads cache.
@@ -54,17 +55,6 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() {
-			if name == "extracted" {
-				_ = filepath.WalkDir(filepath.Join(c.CacheDir, name), func(_ string, d fs.DirEntry, walkErr error) error {
-					if walkErr != nil || d.IsDir() {
-						return nil
-					}
-					if fi, infoErr := d.Info(); infoErr == nil {
-						summary.TotalBytes += fi.Size()
-					}
-					return nil
-				})
-			}
 			continue
 		}
 		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".sha256") {
@@ -118,7 +108,46 @@ func (c *Client) InspectCache() (CacheSummary, error) {
 	return summary, nil
 }
 
-// ClearCache removes all cached downloads, sidecars, and extracted DLLs inside CacheDir.
+// RemoveLegacyExtracted removes any leftover CacheDir/extracted directory created by older
+// versions of Solas.
+func (c *Client) RemoveLegacyExtracted() {
+	if strings.TrimSpace(c.CacheDir) == "" {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(c.CacheDir, "extracted"))
+}
+
+// DeleteCachedFile removes a single cached download and its SHA256 sidecar from CacheDir.
+func (c *Client) DeleteCachedFile(name string) error {
+	clean, err := validateCacheFilename(name)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(clean, ".") || strings.HasSuffix(clean, ".sha256") {
+		return fmt.Errorf("invalid artifact cache name %q", name)
+	}
+
+	target := filepath.Join(c.CacheDir, clean)
+	lockPath := filepath.Join(c.CacheDir, ".locks", clean+".lock")
+	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {
+		defer unlock()
+	} else {
+		slog.Warn("failed to acquire cache lock for delete; continuing unlocked", "path", lockPath, "err", lockErr)
+	}
+
+	if fi, statErr := os.Lstat(target); statErr == nil && fi.IsDir() {
+		return fmt.Errorf("cache target %q is a directory", clean)
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove cached file %s: %w", clean, err)
+	}
+	if err := os.Remove(sidecarPath(target)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove sidecar for %s: %w", clean, err)
+	}
+	return nil
+}
+
+// ClearCache removes all cached downloads, sidecars, and any legacy extracted files inside CacheDir.
 func (c *Client) ClearCache() (int, error) {
 	entries, err := os.ReadDir(c.CacheDir)
 	if err != nil {

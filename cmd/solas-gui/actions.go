@@ -36,6 +36,7 @@ func buildUIActions(logPath string) ui.Actions {
 		LoadCatalog:          loadCatalogIndex,
 		RefreshCatalog:       refreshCatalogIndex,
 		InspectCache:         inspectDownloadCache,
+		DeleteCacheFile:      deleteDownloadCacheFile,
 		ClearCache:           clearDownloadCache,
 		ShadersDir:           resolveShadersDirForUI,
 		OpenShadersDir:       openShadersDir,
@@ -185,7 +186,16 @@ func inspectDownloadCache() (fetch.CacheSummary, error) {
 	if err != nil {
 		return fetch.CacheSummary{}, err
 	}
+	c.RemoveLegacyExtracted()
 	return c.InspectCache()
+}
+
+func deleteDownloadCacheFile(name string) error {
+	c, err := fetch.DefaultClient()
+	if err != nil {
+		return err
+	}
+	return c.DeleteCachedFile(name)
 }
 
 func clearDownloadCache() (int, error) {

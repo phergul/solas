@@ -158,6 +158,7 @@ func (c *Client) Ensure(ctx context.Context, spec ArtifactSpec) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
+	c.RemoveLegacyExtracted()
 
 	lockPath := filepath.Join(c.CacheDir, ".locks", filepath.Base(cachedPath)+".lock")
 	if unlock, lockErr := safeio.AcquireFileLock(lockPath); lockErr == nil {

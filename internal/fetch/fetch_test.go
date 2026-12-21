@@ -7,7 +7,6 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -224,8 +223,9 @@ func TestEnsureReShadeSFXExtraction(t *testing.T) {
 		SHA256: sfxHash,
 	}
 
-	// Extract x64 DLL from SFX .exe.
-	res64, err := client.EnsureReShade(t.Context(), spec, inspect.ArchX64)
+	// Extract x64 DLL from SFX .exe into temp extract dir (no persistent CacheDir/extracted).
+	extractDir := t.TempDir()
+	res64, err := client.EnsureReShade(t.Context(), spec, inspect.ArchX64, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureReShade(x64) failed: %v", err)
 	}
@@ -239,9 +239,12 @@ func TestEnsureReShadeSFXExtraction(t *testing.T) {
 	if !bytes.Equal(got64, reshade64) {
 		t.Errorf("extracted x64 DLL bytes mismatch")
 	}
+	if _, err := os.Stat(filepath.Join(client.CacheDir, "extracted")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected no persistent CacheDir/extracted directory, stat err=%v", err)
+	}
 
 	// Extract x86 DLL from same cached SFX .exe without a second HTTP download.
-	res32, err := client.EnsureReShade(t.Context(), spec, inspect.ArchX86)
+	res32, err := client.EnsureReShade(t.Context(), spec, inspect.ArchX86, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureReShade(x86) failed: %v", err)
 	}
@@ -271,7 +274,7 @@ func TestEnsureD3DCompiler47DirectAndMultiArchZip(t *testing.T) {
 			SHA256: sha256Hex(dll64),
 		}
 
-		res, err := client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX64)
+		res, err := client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX64, "")
 		if err != nil {
 			t.Fatalf("EnsureD3DCompiler47(x64) failed: %v", err)
 		}
@@ -280,7 +283,7 @@ func TestEnsureD3DCompiler47DirectAndMultiArchZip(t *testing.T) {
 		}
 
 		// Asking for x86 with an x64 PE binary must fail with ErrArchMismatch.
-		_, err = client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX86)
+		_, err = client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX86, "")
 		if !errors.Is(err, ErrArchMismatch) {
 			t.Errorf("err = %v, want ErrArchMismatch", err)
 		}
@@ -300,7 +303,8 @@ func TestEnsureD3DCompiler47DirectAndMultiArchZip(t *testing.T) {
 			SHA256: sha256Hex(bundle),
 		}
 
-		res64, err := client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX64)
+		extractDir := t.TempDir()
+		res64, err := client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX64, extractDir)
 		if err != nil {
 			t.Fatalf("zip x64 failed: %v", err)
 		}
@@ -308,7 +312,7 @@ func TestEnsureD3DCompiler47DirectAndMultiArchZip(t *testing.T) {
 			t.Errorf("zip x64 SHA256 = %s, want %s", res64.SHA256, sha256Hex(dll64))
 		}
 
-		res32, err := client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX86)
+		res32, err := client.EnsureD3DCompiler47(t.Context(), spec, inspect.ArchX86, extractDir)
 		if err != nil {
 			t.Fatalf("zip x86 failed: %v", err)
 		}
@@ -458,7 +462,8 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OptiScalerSpec(v0.7.7) failed: %v", err)
 	}
-	bundle1, err := client.EnsureOptiScalerBundle(t.Context(), spec77, inspect.ArchX64)
+	extractDir := t.TempDir()
+	bundle1, err := client.EnsureOptiScalerBundle(t.Context(), spec77, inspect.ArchX64, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureOptiScalerBundle(v0.7.7) failed: %v", err)
 	}
@@ -506,9 +511,9 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 		t.Errorf("extracted fakenvapi DLL bytes mismatch (err=%v)", err)
 	}
 
-	// Second call hits cache with zero extra HTTP requests and returns full bundle.
-	bundle2, err := client.EnsureOptiScalerBundle(t.Context(), spec77, inspect.ArchX64)
-	if err != nil || !bundle2.MainDLL.FromCache || bundle2.MainDLL.Path != bundle1.MainDLL.Path {
+	// Second call reuses the cached archive with zero extra HTTP requests and extracts full bundle into destDir.
+	bundle2, err := client.EnsureOptiScalerBundle(t.Context(), spec77, inspect.ArchX64, t.TempDir())
+	if err != nil || !bundle2.MainDLL.FromCache || bundle2.MainDLL.SHA256 != bundle1.MainDLL.SHA256 {
 		t.Fatalf("second EnsureOptiScalerBundle = (%+v, %v), want cache hit", bundle2, err)
 	}
 	if len(bundle2.CompanionDLLs) != len(wantCompanions) || bundle2.DefaultINI == "" || bundle2.FakeNVAPIDLL == "" {
@@ -517,9 +522,12 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Errorf("HTTP hits = %d, want 1", hits.Load())
 	}
+	if _, err := os.Stat(filepath.Join(client.CacheDir, "extracted")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected no persistent CacheDir/extracted directory, stat err=%v", err)
+	}
 
 	// 2. Requesting x86 arch against x64 OptiScaler archive fails with ErrArchMismatch and keeps valid archive cached.
-	if _, err := client.EnsureOptiScaler(t.Context(), spec77, inspect.ArchX86); !errors.Is(err, ErrArchMismatch) {
+	if _, err := client.EnsureOptiScaler(t.Context(), spec77, inspect.ArchX86, extractDir); !errors.Is(err, ErrArchMismatch) {
 		t.Errorf("EnsureOptiScaler(x86) err = %v, want ErrArchMismatch", err)
 	}
 
@@ -528,7 +536,7 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OptiScalerSpec(v0.7.6) failed: %v", err)
 	}
-	res76, err := client.EnsureOptiScaler(t.Context(), spec76, inspect.ArchX64)
+	res76, err := client.EnsureOptiScaler(t.Context(), spec76, inspect.ArchX64, extractDir)
 	if err != nil {
 		t.Fatalf("EnsureOptiScaler(v0.7.6 nested) failed: %v", err)
 	}
@@ -541,7 +549,7 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OptiScalerSpec(zip) failed: %v", err)
 	}
-	resZip, err := client.EnsureOptiScaler(t.Context(), specZip, inspect.ArchX64)
+	resZip, err := client.EnsureOptiScaler(t.Context(), specZip, inspect.ArchX64, extractDir)
 	if err != nil || resZip.SHA256 != sha256Hex(zipDLL) {
 		t.Fatalf("EnsureOptiScaler(zip) = (%+v, %v), want SHA %s", resZip, err, sha256Hex(zipDLL))
 	}
@@ -563,88 +571,11 @@ func TestEnsureOptiScaler7zExtractionAndVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OptiScalerSpec(bad) failed: %v", err)
 	}
-	if _, err := client.EnsureOptiScaler(t.Context(), badSpec, inspect.ArchX64); err == nil {
+	if _, err := client.EnsureOptiScaler(t.Context(), badSpec, inspect.ArchX64, extractDir); err == nil {
 		t.Fatalf("expected corrupt OptiScaler archive to fail")
 	}
 	if _, statErr := os.Stat(filepath.Join(client.CacheDir, "OptiScaler_v0.0.0-bad.7z")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("corrupt OptiScaler download must be evicted from cache, statErr=%v", statErr)
-	}
-}
-
-func TestLoadCachedOptiScalerBundleRejectsTraversalFilenames(t *testing.T) {
-	root := t.TempDir()
-	bundleDir := filepath.Join(root, "bundle")
-	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
-		t.Fatalf("mkdir bundleDir: %v", err)
-	}
-
-	peBytes := buildMinimalPE(true, "optiscaler-main")
-	iniBytes := []byte("[OptiScaler]\n")
-	outsideDLL := filepath.Join(root, "outside.dll")
-	outsideINI := filepath.Join(root, "outside.ini")
-	if err := os.WriteFile(outsideDLL, peBytes, 0o644); err != nil {
-		t.Fatalf("write outside.dll: %v", err)
-	}
-	if err := os.WriteFile(outsideINI, iniBytes, 0o644); err != nil {
-		t.Fatalf("write outside.ini: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(bundleDir, "OptiScaler.dll"), peBytes, 0o644); err != nil {
-		t.Fatalf("write OptiScaler.dll: %v", err)
-	}
-
-	peSHA := sha256Hex(peBytes)
-	iniSHA := sha256Hex(iniBytes)
-
-	cases := []struct {
-		name string
-		meta cachedOptiScalerBundle
-	}{
-		{
-			name: "MainDLL traversal",
-			meta: cachedOptiScalerBundle{MainDLL: "../outside.dll", MainSHA256: peSHA},
-		},
-		{
-			name: "DefaultINI traversal",
-			meta: cachedOptiScalerBundle{
-				MainDLL:       "OptiScaler.dll",
-				MainSHA256:    peSHA,
-				DefaultINI:    "../outside.ini",
-				DefaultINISHA: iniSHA,
-			},
-		},
-		{
-			name: "FakeNVAPIDLL traversal",
-			meta: cachedOptiScalerBundle{
-				MainDLL:      "OptiScaler.dll",
-				MainSHA256:   peSHA,
-				FakeNVAPIDLL: "../outside.dll",
-				FakeNVAPISHA: peSHA,
-			},
-		},
-		{
-			name: "FakeNVAPIINI traversal",
-			meta: cachedOptiScalerBundle{
-				MainDLL:       "OptiScaler.dll",
-				MainSHA256:    peSHA,
-				FakeNVAPIINI:  "../outside.ini",
-				FakeNVAPIISHA: iniSHA,
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(tc.meta)
-			if err != nil {
-				t.Fatalf("marshal meta: %v", err)
-			}
-			if err := os.WriteFile(filepath.Join(bundleDir, ".bundle.json"), raw, 0o644); err != nil {
-				t.Fatalf("write .bundle.json: %v", err)
-			}
-			if _, ok := loadCachedOptiScalerBundle(bundleDir, inspect.ArchX64, true); ok {
-				t.Fatalf("expected loadCachedOptiScalerBundle to reject %s", tc.name)
-			}
-		})
 	}
 }
 
@@ -698,7 +629,7 @@ func TestCachePoisoningEvictionAndValidation(t *testing.T) {
 		Name: "ReShade_Setup_6.5.1.exe",
 		URL:  srv.URL + "/reshade.exe",
 	}
-	if _, err := client.EnsureReShade(t.Context(), rsSpec, inspect.ArchX64); err == nil {
+	if _, err := client.EnsureReShade(t.Context(), rsSpec, inspect.ArchX64, t.TempDir()); err == nil {
 		t.Fatalf("expected EnsureReShade to fail on HTML body")
 	}
 	rsPath, _ := client.ArtifactPath(rsSpec.Name)
@@ -711,7 +642,7 @@ func TestCachePoisoningEvictionAndValidation(t *testing.T) {
 		Name: "d3dcompiler_47_x64.dll",
 		URL:  srv.URL + "/d3d.dll",
 	}
-	if _, err := client.EnsureD3DCompiler47(t.Context(), d3dSpec, inspect.ArchX64); err == nil {
+	if _, err := client.EnsureD3DCompiler47(t.Context(), d3dSpec, inspect.ArchX64, t.TempDir()); err == nil {
 		t.Fatalf("expected EnsureD3DCompiler47 to fail on HTML body")
 	}
 	d3dPath, _ := client.ArtifactPath(d3dSpec.Name)
@@ -744,82 +675,69 @@ func TestCachePoisoningEvictionAndValidation(t *testing.T) {
 	}
 }
 
-func TestInspectCacheIncludesExtractedBytes(t *testing.T) {
+func TestDeleteCachedFileAndRemoveLegacyExtracted(t *testing.T) {
 	cacheDir := t.TempDir()
 	client := NewClient(cacheDir)
 
-	if err := os.WriteFile(filepath.Join(cacheDir, "ReShade_Setup_6.5.1.exe"), make([]byte, 100), 0o644); err != nil {
-		t.Fatal(err)
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	extDir := filepath.Join(cacheDir, "extracted", "abc123-optiscaler-x64")
-	if err := os.MkdirAll(extDir, 0o755); err != nil {
-		t.Fatal(err)
+
+	lumaPath := filepath.Join(cacheDir, "Luma-Test.zip")
+	rsPath := filepath.Join(cacheDir, "ReShade_Setup_6.9.1_Addon.exe")
+	write(lumaPath, make([]byte, 100))
+	write(sidecarPath(lumaPath), []byte(sha256Hex(make([]byte, 100))+"\n"))
+	write(rsPath, make([]byte, 200))
+	write(sidecarPath(rsPath), []byte(sha256Hex(make([]byte, 200))+"\n"))
+	write(filepath.Join(cacheDir, "extracted", "0123456789abcdef-luma-x64", "Luma.addon64"), make([]byte, 250))
+
+	// Legacy extracted directory is cleaned up without disturbing cached downloads.
+	client.RemoveLegacyExtracted()
+	if _, err := os.Stat(filepath.Join(cacheDir, "extracted")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected legacy extracted dir to be removed, stat err=%v", err)
 	}
-	if err := os.WriteFile(filepath.Join(extDir, "OptiScaler.dll"), make([]byte, 250), 0o644); err != nil {
-		t.Fatal(err)
+
+	// Deleting one cached file removes it and its sidecar while leaving other downloads intact.
+	if err := client.DeleteCachedFile("Luma-Test.zip"); err != nil {
+		t.Fatalf("DeleteCachedFile failed: %v", err)
+	}
+	if _, err := os.Stat(lumaPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s to be deleted, stat err=%v", lumaPath, err)
+	}
+	if _, err := os.Stat(sidecarPath(lumaPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected sidecar for %s to be deleted, stat err=%v", lumaPath, err)
+	}
+	if _, err := os.Stat(rsPath); err != nil {
+		t.Fatalf("unrelated cached file should remain intact: %v", err)
 	}
 
 	summary, err := client.InspectCache()
 	if err != nil {
 		t.Fatalf("InspectCache failed: %v", err)
 	}
-	if summary.TotalBytes != 350 {
-		t.Fatalf("TotalBytes = %d, want 350 (100 top-level + 250 extracted)", summary.TotalBytes)
-	}
-}
-
-func TestEnsureExtractedDLLRequiresValidSidecar(t *testing.T) {
-	dllBytes := buildMinimalPE(true, "reshade-64-sidecar-test")
-	client := NewClient(t.TempDir())
-	archiveRes := Result{
-		Path:      filepath.Join(client.CacheDir, "dummy.exe"),
-		SHA256:    sha256Hex([]byte("archive-content")),
-		FromCache: true,
+	if len(summary.Files) != 1 || summary.Files[0].Name != "ReShade_Setup_6.9.1_Addon.exe" || summary.TotalBytes != 200 {
+		t.Fatalf("unexpected cache summary after delete: %+v", summary)
 	}
 
-	var extractCalls atomic.Int32
-	extractFn := func(destPath string) (string, error) {
-		extractCalls.Add(1)
-		return extractReaderAtomic(bytes.NewReader(dllBytes), "ReShade64.dll", destPath, maxExtractedDLLCap, nil)
+	// Deleting an already-absent file is idempotent.
+	if err := client.DeleteCachedFile("Luma-Test.zip"); err != nil {
+		t.Fatalf("second DeleteCachedFile failed: %v", err)
 	}
 
-	// 1. Initial extraction writes DLL and sidecar.
-	res1, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn)
-	if err != nil {
-		t.Fatalf("initial ensureExtractedDLL failed: %v", err)
+	// Invalid names, dotfiles, sidecars, traversal, and directories must be rejected.
+	if err := os.MkdirAll(filepath.Join(cacheDir, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if extractCalls.Load() != 1 {
-		t.Fatalf("extractCalls = %d, want 1", extractCalls.Load())
-	}
-
-	// 2. Valid sidecar hits cache without re-extracting.
-	if _, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn); err != nil {
-		t.Fatalf("cached ensureExtractedDLL failed: %v", err)
-	}
-	if extractCalls.Load() != 1 {
-		t.Fatalf("extractCalls after cache hit = %d, want 1", extractCalls.Load())
-	}
-
-	// 3. Missing sidecar MUST trigger re-extraction.
-	if err := os.Remove(sidecarPath(res1.Path)); err != nil {
-		t.Fatalf("remove sidecar: %v", err)
-	}
-	if _, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn); err != nil {
-		t.Fatalf("ensureExtractedDLL after missing sidecar failed: %v", err)
-	}
-	if extractCalls.Load() != 2 {
-		t.Fatalf("extractCalls after missing sidecar = %d, want 2", extractCalls.Load())
-	}
-
-	// 4. Tampered sidecar MUST trigger re-extraction.
-	if err := os.WriteFile(sidecarPath(res1.Path), []byte(sha256Hex([]byte("wrong"))+"\n"), 0o644); err != nil {
-		t.Fatalf("tamper sidecar: %v", err)
-	}
-	if _, err := client.ensureExtractedDLL(archiveRes, "ReShade64.dll", inspect.ArchX64, extractFn); err != nil {
-		t.Fatalf("ensureExtractedDLL after tampered sidecar failed: %v", err)
-	}
-	if extractCalls.Load() != 3 {
-		t.Fatalf("extractCalls after tampered sidecar = %d, want 3", extractCalls.Load())
+	for _, bad := range []string{"", ".", "..", "../escape.zip", "a/b.zip", ".hidden", "ReShade_Setup_6.9.1_Addon.exe.sha256", "subdir"} {
+		if err := client.DeleteCachedFile(bad); err == nil {
+			t.Errorf("DeleteCachedFile(%q) succeeded, want error", bad)
+		}
 	}
 }
 
@@ -885,7 +803,7 @@ func TestNoDowngradeHTTPClientWrapsCallerCheckRedirectAndCacheValidation(t *test
 		Name: "OptiScaler.dll",
 		URL:  srv.URL + "/OptiScaler.dll",
 	}
-	if _, err := client.EnsureOptiScalerBundle(t.Context(), spec, inspect.ArchX64); !errors.Is(err, ErrInvalidPE) {
+	if _, err := client.EnsureOptiScalerBundle(t.Context(), spec, inspect.ArchX64, t.TempDir()); !errors.Is(err, ErrInvalidPE) {
 		t.Fatalf("expected ErrInvalidPE for corrupt direct OptiScaler.dll, got %v", err)
 	}
 	dllPath, _ := client.ArtifactPath(spec.Name)

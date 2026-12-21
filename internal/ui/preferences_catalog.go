@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"github.com/phergul/solas/internal/catalog"
 	"github.com/phergul/solas/internal/fetch"
 )
@@ -74,14 +75,23 @@ func (p *PreferencesDialog) saveSelection() {
 	}
 }
 
+func (p *PreferencesDialog) setCacheControlsBusy(busy bool) {
+	p.cacheBusy = busy
+	if p.btnClearCache != nil {
+		p.btnClearCache.SetSensitive(!busy && len(p.currentCache.Files) > 0 && p.actions.ClearCache != nil)
+	}
+	for _, r := range p.cacheRows {
+		if r.btn != nil {
+			r.btn.SetSensitive(!busy && p.actions.DeleteCacheFile != nil)
+		}
+	}
+}
+
 func (p *PreferencesDialog) startClearCache() {
 	if p.cacheBusy || p.actions.ClearCache == nil {
 		return
 	}
-	p.cacheBusy = true
-	if p.btnClearCache != nil {
-		p.btnClearCache.SetSensitive(false)
-	}
+	p.setCacheControlsBusy(true)
 	gen := p.cacheSlot.nextGen()
 	ctx := p.appCtx
 	if ctx == nil {
@@ -112,13 +122,52 @@ func (p *PreferencesDialog) startClearCache() {
 	}()
 }
 
-func (p *PreferencesDialog) handlePendingCacheOp(res cacheOpResult) {
-	if res.wasClear {
-		p.cacheBusy = false
+func (p *PreferencesDialog) startDeleteCacheFile(name string) {
+	if p.cacheBusy || p.actions.DeleteCacheFile == nil || strings.TrimSpace(name) == "" {
+		return
 	}
+	p.setCacheControlsBusy(true)
+	gen := p.cacheSlot.nextGen()
+	ctx := p.appCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		err := p.actions.DeleteCacheFile(name)
+		if ctx.Err() != nil {
+			return
+		}
+		var (
+			summary fetch.CacheSummary
+			hasSum  bool
+		)
+		if p.actions.InspectCache != nil {
+			if s, iErr := p.actions.InspectCache(); iErr == nil {
+				summary = s
+				hasSum = true
+			}
+		}
+		p.cacheSlot.deliver(gen, cacheOpResult{
+			deletedName: name,
+			summary:     summary,
+			hasSum:      hasSum,
+			err:         err,
+		})
+	}()
+}
+
+func (p *PreferencesDialog) handlePendingCacheOp(res cacheOpResult) {
+	p.cacheBusy = false
 	if res.err != nil {
-		if res.wasClear {
+		switch {
+		case res.wasClear:
 			p.toast("Failed to clear cache: " + res.err.Error())
+		case res.deletedName != "":
+			p.toast("Failed to remove " + res.deletedName + ": " + res.err.Error())
+		}
+		if res.hasSum {
+			p.currentCache = res.summary
+			p.renderControls()
 		}
 		p.renderCache()
 		return
@@ -127,8 +176,11 @@ func (p *PreferencesDialog) handlePendingCacheOp(res cacheOpResult) {
 		p.currentCache = res.summary
 		p.renderControls()
 		p.renderCache()
+	} else {
+		p.setCacheControlsBusy(false)
 	}
-	if res.wasClear {
+	switch {
+	case res.wasClear:
 		if res.removed == 0 {
 			p.toast("Download cache is already empty")
 		} else if res.removed == 1 {
@@ -136,6 +188,8 @@ func (p *PreferencesDialog) handlePendingCacheOp(res cacheOpResult) {
 		} else {
 			p.toast(fmt.Sprintf("Cleared %d cached downloads", res.removed))
 		}
+	case res.deletedName != "":
+		p.toast("Removed " + res.deletedName + " from cache")
 	}
 }
 
@@ -168,9 +222,10 @@ func (p *PreferencesDialog) renderCache() {
 	}
 
 	for _, r := range p.cacheRows {
-		p.rowCacheFiles.Remove(&r.Widget)
+		p.rowCacheFiles.Remove(&r.row.Widget)
 	}
 	p.cacheRows = p.cacheRows[:0]
+	clear(p.cacheRowFiles)
 
 	if len(summary.Files) == 0 {
 		p.rowCacheFiles.SetSubtitle("No cached downloads")
@@ -181,11 +236,14 @@ func (p *PreferencesDialog) renderCache() {
 
 	p.rowCacheFiles.SetSensitive(true)
 	if len(summary.Files) == 1 {
-		p.rowCacheFiles.SetSubtitle(fmt.Sprintf("1 cached file (%s)", formatBytes(summary.TotalBytes)))
+		p.rowCacheFiles.SetSubtitle(fmt.Sprintf("1 download (%s)", formatBytes(summary.TotalBytes)))
 	} else {
-		p.rowCacheFiles.SetSubtitle(fmt.Sprintf("%d cached files (%s)", len(summary.Files), formatBytes(summary.TotalBytes)))
+		p.rowCacheFiles.SetSubtitle(fmt.Sprintf("%d downloads (%s)", len(summary.Files), formatBytes(summary.TotalBytes)))
 	}
 
+	if p.cacheRowFiles == nil {
+		p.cacheRowFiles = make(map[uintptr]string, len(summary.Files))
+	}
 	for _, f := range summary.Files {
 		row := adw.NewActionRow()
 		row.SetUseMarkup(false)
@@ -195,8 +253,23 @@ func (p *PreferencesDialog) renderCache() {
 			sub = fmt.Sprintf("%s (%s)", f.Kind, sub)
 		}
 		row.SetSubtitle(sub)
+
+		btn := gtk.NewButtonFromIconName("user-trash-symbolic")
+		btn.SetValign(gtk.AlignCenterValue)
+		btn.AddCssClass("flat")
+		btn.SetTooltipText("Remove " + f.Name + " from cache")
+		setAccessibleLabel(&btn.Widget, "Remove "+f.Name+" from cache")
+		btn.SetSensitive(!p.cacheBusy && p.actions.DeleteCacheFile != nil)
+		btn.ConnectClicked(&p.cbCacheFileDelete)
+		p.cacheRowFiles[btn.GoPointer()] = f.Name
+		row.AddSuffix(&btn.Widget)
+
 		p.rowCacheFiles.AddRow(&row.Widget)
-		p.cacheRows = append(p.cacheRows, row)
+		p.cacheRows = append(p.cacheRows, cacheRowWidget{
+			name: f.Name,
+			row:  row,
+			btn:  btn,
+		})
 	}
 }
 
