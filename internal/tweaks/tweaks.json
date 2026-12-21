@@ -223,6 +223,16 @@
       }
     },
     {
+      "id": "sdl_input",
+      "group": "runtime",
+      "title": "Proton SDL Input",
+      "subtitle": "Use SDL instead of hidraw for controllers",
+      "kind": "bool",
+      "env": {
+        "PROTON_USE_SDL": "1"
+      }
+    },
+    {
       "id": "gamemode",
       "group": "runtime",
       "title": "GameMode",

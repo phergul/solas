@@ -41,18 +41,8 @@ See [Mod Providers & Chaining](mod-providers.md#5-mod-chaining-and-conflict-matr
 - **Luma Framework:** Per-game `.zip` releases from `https://api.github.com/repos/Filoppi/Luma-Framework/releases?per_page=30`; extracted via stdlib `archive/zip`, preserving allowlisted root-level upscaler companion DLLs (`amd_fidelityfx_*`, `libxess*`, `libxell.dll`, `nvngx_dlss*`) and Luma-scoped HLSL compiler DLLs (`Luma/d3dcompiler_47.dll`, `Luma/dxcompiler.dll`, `Luma/dxil.dll`) verified for target architecture while stripping bundled root proxy/ReShade binaries (`dxgi.dll`, `ReShade64.dll`/`ReShade32.dll`, `ReShade.ini`, root `d3dcompiler_47.dll`) and license/documentation directories so Solas's `reshade-addon` provider owns ReShade and `ReShade.ini`.
 - **Proton Prefix VC++ Runtime Check:** `internal/inspect.InspectPrefixVCRuntime` reads the PE `VS_FIXEDFILEINFO` version of `<pfx>/drive_c/windows/{system32,syswow64}/msvcp140.dll` and `internal/planner` warns when `< 14.40` while Luma or RenoDX is enabled (MSVC 17.10+ addons require `vcrun2022`).
 
-## Linux HDR & Runtime Environment Matrix
+## Launch Wrapper & Runtime Tweaks
 
-| Feature | Env Vars | Command Wrapper |
-| :--- | :--- | :--- |
-| HDR (Wayland Native) | `PROTON_ENABLE_WAYLAND=1 PROTON_ENABLE_HDR=1 DXVK_HDR=1` | - |
-| HDR (Gamescope) | `DXVK_HDR=1` | `gamescope -W <w> -H <h> -r <hz> -f --hdr-enabled [--adaptive-sync] --` |
-| Native Wayland Driver | `PROTON_ENABLE_WAYLAND=1` | - |
-| Proton NTSync | `PROTON_USE_NTSYNC=1` | - |
-| FSR 4 Upgrade (FSR 3.1+ DX12 games) | `PROTON_FSR4_UPGRADE=1` | - |
-| Lossless Scaling (`lsfg-vk`) | `ENABLE_LSFG=1` | - |
-| OptiScaler DLSS Spoofing | `PROTON_ENABLE_NVAPI=1 PROTON_FORCE_NVAPI=1` | - |
-| GameMode | - | `gamemoderun` |
-| MangoHud | - | `mangohud` |
+Runtime environment variables, wrappers, host requirements, and conflict rules are defined declaratively in `internal/tweaks/tweaks.json` (see [CLI & Configuration Reference](cli-and-config.md#tweaks-registry-schema-internaltweakstweaksjson)).
 
 Launch wrapper (`solas run`) resolves AppID from `--app-id`, `STEAM_COMPAT_APP_ID`, `SteamAppId`, or `SteamGameId`, merges `WINEDLLOVERRIDES` by `;`-appending instead of clobbering, and executes via `syscall.Exec`.
