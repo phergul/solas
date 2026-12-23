@@ -11,8 +11,8 @@ Running `solas` with no arguments execs `solas-gui`. Running `solas -v` / `solas
 | :--- | :--- | :--- | :--- |
 | `solas scan` | Game | Scan Steam libraries, inspect binaries, report RenoDX/Luma matches and mod status | `-j/--json`, `--steam-root PATH`, `--config-dir PATH`, `--backup-dir PATH` |
 | `solas preview <appid>` | Game | Preview DLL chain, INI edits, `WINEDLLOVERRIDES`, env vars, warnings, and command | `-j/--json`, `--steam-root PATH`, `--config-dir PATH`, `--backup-dir PATH` |
-| `solas apply <appid>` | Game | Download artifacts, back up originals, deploy mods/INIs, patch prefix `user.reg` | `-j/--json`, `-f/--force`, `--steam-root PATH`, `--config-dir PATH`, `--backup-dir PATH`, `--cache-dir PATH`, `--shaders-dir PATH` |
-| `solas restore <appid>` | Game | Remove deployed mods, restore original backups, revert prefix `user.reg` | `-j/--json`, `--backup-dir PATH` |
+| `solas apply <appid>` | Game | Download artifacts, back up originals, apply mods/INIs, patch prefix `user.reg` | `-j/--json`, `-f/--force`, `--steam-root PATH`, `--config-dir PATH`, `--backup-dir PATH`, `--cache-dir PATH`, `--shaders-dir PATH` |
+| `solas restore <appid>` | Game | Remove applied mods, restore original backups, revert prefix `user.reg` | `-j/--json`, `--backup-dir PATH` |
 | `solas run [--app-id APPID] -- <cmd> [args...]` | Steam | `<2ms` Steam launch wrapper (`syscall.Exec`) | `--app-id APPID`, `--color WHEN` (before `--`) |
 | `solas hook <appid>` | Steam | Back up `localconfig.vdf` and set `LaunchOptions` to `solas run -- %command%` (Steam must be stopped) | `-j/--json`, `--steam-root PATH`, `--config-dir PATH`, `--solas-bin PATH` |
 | `solas unhook <appid>` | Steam | Remove Solas from `localconfig.vdf` and restore saved custom `LaunchOptions` (Steam must be stopped) | `-j/--json`, `--clear`, `--steam-root PATH`, `--config-dir PATH` |

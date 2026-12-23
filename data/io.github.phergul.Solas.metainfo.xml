@@ -11,7 +11,7 @@
     </p>
     <ul>
       <li>Configure per-game launch options including environment variables, command wrappers, and extra game arguments</li>
-      <li>ReShade, RenoDX, Luma Framework, OptiScaler, Special K, and shared ReShade shader pack deployment with DLL chaining and Wine overrides</li>
+      <li>Apply ReShade, RenoDX, Luma Framework, OptiScaler, Special K, and shared ReShade shader packs with DLL chaining and Wine overrides</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.phergul.Solas.desktop</launchable>
@@ -33,13 +33,24 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.0" date="2026-12-23">
+      <description>
+        <ul>
+          <li>Special K and Luma Framework mod providers with catalog matching, apply support, and a Luma column in solas scan</li>
+          <li>Proton NVAPI tweaks implied by OptiScaler DLSS spoofing with dynamic implied pills, plus PROTON_USE_SDL</li>
+          <li>Per-file cache removal in Preferences</li>
+          <li>Outdated prefix VC++ runtime warnings, upgraded default d3dcompiler_47, and improved RenoDX generic addon matching</li>
+          <li>Stability, safety, and UI polish across the CLI and desktop app</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-19">
       <description>
         <ul>
           <li>Schema-driven tweaks registry grouped into labeled sections</li>
           <li>Split headless solas CLI and solas-gui binaries with Cobra CLI and shell completions</li>
           <li>Symmetric Steam unhook, Snap discovery, custom launch options popover, and replace-hook confirmation</li>
-          <li>Multi-executable target selector and deployed mod drift detection</li>
+          <li>Multi-executable target selector and applied mod drift detection</li>
           <li>Sidebar filters, simplified game rows, and host debug info in About dialog</li>
         </ul>
       </description>
@@ -48,7 +59,7 @@
       <description>
         <ul>
           <li>ReShade shader pack catalog and Preferences management</li>
-          <li>Live operation progress bars for downloads, shader updates, and mod deployment</li>
+          <li>Live operation progress bars for downloads, shader updates, and applying mods</li>
         </ul>
       </description>
     </release>

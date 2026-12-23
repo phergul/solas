@@ -12,7 +12,7 @@ Two `CGO_ENABLED=0` Go binaries keep GTK4/Libadwaita out of the launch-wrapper a
 | :--- | :--- | :--- |
 | **Discovery & Inspection** | Steam libraries, artwork, `compatdata`, PE binary analysis, Linux host probe | Nothing (read-only) |
 | **Catalog & Artifacts** | Remote manifests (`EffectPackages.ini`, RenoDX/Luma indices, GitHub releases), ReShade/OptiScaler/Special K/Luma/shader pack/`d3dcompiler_47` fetch, SHA256 verify, extract | `~/.cache/solas/`, `~/.local/share/solas/shaders/` |
-| **Game Files & DLL Injection** | Mod provider registry, proxy chaining, `OptiScaler.ini` / `ReShade.ini` / Special K `<proxy>.ini` patching, subpath deployment, atomic backup, drift detection & restore | Game install dir, `~/.local/share/solas/backups/` |
+| **Game Files & DLL Injection** | Mod provider registry, proxy chaining, `OptiScaler.ini` / `ReShade.ini` / Special K `<proxy>.ini` patching, subpath apply, atomic backup, drift detection & restore | Game install dir, `~/.local/share/solas/backups/` |
 | **Wine / Proton Prefix** | `user.reg` `[Software\\Wine\\DllOverrides]` surgical patching and backup/revert | `compatdata/<appid>/pfx/user.reg` |
 | **Launch Environment & Wrappers** | HDR/Proton env vars, `gamescope`/`gamemoderun`/`mangohud`, extra game args | Nothing (runtime `execve`) |
 | **Steam Launch Integration** | `localconfig.vdf` `LaunchOptions` surgical hook and symmetric unhook | Steam `localconfig.vdf` (explicit user action, Steam stopped) |
@@ -38,7 +38,7 @@ internal/
 ├── tweaks/                 # Embedded JSON tweak schema, validation, and registry
 ├── config/                 # XDG JSON game config, global preferences, Steam hook backups, structured logging
 ├── planner/                # Pure 5-mod DLL chain + mod rules + tweak evaluation + env/wrapper plan builder
-├── apply/                  # ModProvider registry, transactional subpath deploy/restore, drift check, INI & user.reg edits
+├── apply/                  # ModProvider registry, transactional subpath apply/restore, drift check, INI & user.reg edits
 ├── runner/                 # Steam launch wrapper (syscall.Exec)
 └── ui/                     # GTK4 / Libadwaita shell + Blueprint .blp + style.css
 ```
